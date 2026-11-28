@@ -50,18 +50,37 @@ def wrap(text, width):
     return lines
 
 
-def draw_icon(app, x, y, size, fg, bg):
-    """アプリのアイコンを描く。読めなければ頭文字の四角で代わりにする。"""
-    lcd = M5.Lcd
+def load_icon(app):
+    """アイコンの中身（bytes）を読む。読めなければ None。
+
+    M5Paper / M5Core2 では microSD と画面が同じ SPI バスにつながっている。
+    画面の startWrite() 中に microSD を読むとバスを取り合って止まるため、
+    描き始める前にこの関数で読んでおき、draw_icon に data として渡すこと。
+    """
     path = app["dir"] + "/" + app["icon"]
     try:
         with open(path, "rb") as f:
-            data = f.read()
-        # SD 上のファイルも確実に読めるよう、パスではなく中身を渡す
-        lcd.drawImage(data, x, y, size, size)
-        return
+            return f.read()
     except Exception as e:  # noqa: BLE001
         print("icon:", path, e)
+        return None
+
+
+def draw_icon(app, x, y, size, fg, bg, data=False):
+    """アプリのアイコンを描く。読めなければ頭文字の四角で代わりにする。
+
+    data に load_icon() の結果を渡すと、ここではファイルを読まない。
+    """
+    lcd = M5.Lcd
+    if data is False:
+        data = load_icon(app)
+    if data:
+        try:
+            # SD 上のファイルも確実に読めるよう、パスではなく中身を渡す
+            lcd.drawImage(data, x, y, size, size)
+            return
+        except Exception as e:  # noqa: BLE001
+            print("icon:", app["id"], e)
     lcd.fillRoundRect(x, y, size, size, size // 8, fg)
     lcd.setFont(lcd.FONTS.EFontJA24)
     lcd.setTextSize(2)

@@ -62,11 +62,11 @@ def _tile_rect(slot):
     return col * TILE_W, GRID_Y + row * TILE_H, TILE_W, TILE_H
 
 
-def _tile(app, slot):
+def _tile(app, slot, icon):
     lcd = M5.Lcd
     x, y, w, h = _tile_rect(slot)
     lcd.drawRoundRect(x + 8, y + 8, w - 16, h - 16, 16, GRAY)
-    gfx.draw_icon(app, x + (w - ICON) // 2, y + 28, ICON, BLACK, WHITE)
+    gfx.draw_icon(app, x + (w - ICON) // 2, y + 28, ICON, BLACK, WHITE, icon)
     lcd.setFont(lcd.FONTS.EFontJA24)
     lcd.setTextColor(BLACK, WHITE)
     lines = gfx.wrap(app["name"], w - 28)
@@ -102,12 +102,16 @@ def _button(x, label, left, enabled):
 
 def _page(apps, page, pages):
     lcd = M5.Lcd
+    shown = apps[page * PER_PAGE : (page + 1) * PER_PAGE]
+    # microSD は画面と同じ SPI バスにあり、startWrite() 中に読むと止まる。
+    # アイコンは描き始める前にまとめて読んでおく。
+    icons = [gfx.load_icon(app) for app in shown]
     gfx.epd_mode("quality")
     lcd.startWrite()
     lcd.fillScreen(WHITE)
     _header()
-    for slot, app in enumerate(apps[page * PER_PAGE : (page + 1) * PER_PAGE]):
-        _tile(app, slot)
+    for slot, app in enumerate(shown):
+        _tile(app, slot, icons[slot])
     lcd.fillRect(0, H - FOOTER_H, W, 3, BLACK)
     _button(PREV_X, "前へ", True, page > 0)
     _button(NEXT_X, "次へ", False, page < pages - 1)
