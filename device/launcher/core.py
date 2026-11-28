@@ -160,6 +160,10 @@ def launch(app):
     _current_app = app
     set_last(app["id"])
 
+    # アプリや _show_error が使うサブモジュールは chdir の前に読み込んでおく
+    # （launcher が相対パスで読み込まれていると、chdir 後は見つからないため）
+    from . import console  # noqa: F401
+
     d = app["dir"]
     entry = app["entry"]
     sys.path.insert(0, d)
