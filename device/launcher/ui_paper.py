@@ -89,14 +89,15 @@ def _hit_power(x, y):
 def _shutdown():
     """終了画面（/config/shutdown.jpg か白い画面）を出してから電源を切る。"""
     lcd = M5.Lcd
-    gfx.epd_mode("quality")
-    lcd.startWrite()
-    lcd.fillScreen(WHITE)
+    # microSD は画面と同じ SPI バスにあり、startWrite() 中に読むと止まるので先に読む
     try:
         with open(SHUTDOWN_IMAGE, "rb") as f:
             data = f.read()
     except OSError:
         data = None
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    lcd.fillScreen(WHITE)
     if data:
         try:
             # SD 上のファイルも確実に読めるよう、パスではなく中身を渡す
