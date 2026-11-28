@@ -1,7 +1,7 @@
 # m5-launcher: M5Paper 用の画面（540x960、縦向き）
 #
 #   ┌───────────────────────────┐
-#   │ M5 Launcher         87%   │ ← ヘッダー
+#   │ M5 Launcher     87%  [⏻] │ ← ヘッダー。右端は電源ボタン
 #   ├───────────────────────────┤
 #   │ ┌─────┐ ┌─────┐ ┌─────┐   │
 #   │ │icon │ │icon │ │icon │   │
@@ -14,6 +14,10 @@
 #
 # 電子ペーパーなのでスワイプは使わず、ボタンを触ってページを切り替える。
 # 本体側面のダイヤル（上 / 下）でもページを切り替えられる。
+#
+# 電源ボタンを触ると、microSD の /config/shutdown.jpg があればそれを、
+# 無ければ真っ白な画面を表示してから電源を切る（電子ペーパーなので
+# 電源を切った後も最後の画面が残る）。
 
 import M5
 import time
@@ -43,6 +47,12 @@ BTN_Y = H - FOOTER_H + (FOOTER_H - BTN_H) // 2
 PREV_X = 20
 NEXT_X = W - 20 - BTN_W
 
+PWR_W = 64
+PWR_H = 52
+PWR_X = W - 12 - PWR_W
+PWR_Y = (HEADER_H - 3 - PWR_H) // 2
+SHUTDOWN_IMAGE = core.SD_MOUNT + "/config/shutdown.jpg"
+
 
 def _header(text=None):
     lcd = M5.Lcd
@@ -52,8 +62,63 @@ def _header(text=None):
     lcd.drawString(text or "M5 Launcher", 20, 24)
     bat = gfx.battery()
     if bat is not None:
-        lcd.drawRightString("%d%%" % bat, W - 20, 24)
+        lcd.drawRightString("%d%%" % bat, PWR_X - 16, 24)
+    _power_button()
     lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
+
+
+def _power_button():
+    """ヘッダー右端の電源ボタン。フォントに ⏻ が無いので図形で描く。"""
+    lcd = M5.Lcd
+    lcd.drawRoundRect(PWR_X, PWR_Y, PWR_W, PWR_H, 12, BLACK)
+    lcd.drawRoundRect(PWR_X + 1, PWR_Y + 1, PWR_W - 2, PWR_H - 2, 11, BLACK)
+    cx = PWR_X + PWR_W // 2
+    cy = PWR_Y + PWR_H // 2 + 2
+    r = 14
+    lcd.fillCircle(cx, cy, r, BLACK)  # 輪
+    lcd.fillCircle(cx, cy, r - 3, WHITE)
+    lcd.fillRect(cx - 6, cy - r - 1, 12, r, WHITE)  # 輪の上を切り欠く
+    lcd.fillRect(cx - 1, cy - r - 4, 3, r + 2, BLACK)  # 縦棒
+
+
+def _hit_power(x, y):
+    # 小さいボタンなので、ヘッダーの右端は少し広めに反応させる
+    return _hit(x, y, PWR_X - 12, 0, W - PWR_X + 12, HEADER_H)
+
+
+def _shutdown():
+    """終了画面（/config/shutdown.jpg か白い画面）を出してから電源を切る。"""
+    lcd = M5.Lcd
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    lcd.fillScreen(WHITE)
+    try:
+        with open(SHUTDOWN_IMAGE, "rb") as f:
+            data = f.read()
+    except OSError:
+        data = None
+    if data:
+        try:
+            # SD 上のファイルも確実に読めるよう、パスではなく中身を渡す
+            lcd.drawImage(data, 0, 0)
+        except Exception as e:  # noqa: BLE001  壊れた画像なら白い画面のまま
+            print("shutdown:", SHUTDOWN_IMAGE, e)
+    data = None
+    lcd.endWrite()
+
+    # 書き換えが終わる前に電源を切ると画面が中途半端に残るので待つ
+    try:
+        lcd.waitDisplay()
+    except Exception:  # noqa: BLE001
+        time.sleep_ms(2000)
+    time.sleep_ms(300)
+
+    M5.Power.powerOff()
+    # USB 給電中は電源が切れないので、代わりに眠らせる（リセットで起きる）
+    time.sleep_ms(1000)
+    import machine
+
+    machine.deepsleep()
 
 
 def _tile_rect(slot):
@@ -176,7 +241,9 @@ def run(apps, dev, sd_ok):
 
     if not apps:
         _empty(sd_ok)
-        _wait_touch()
+        x, y = _wait_touch()
+        if x != "btn" and _hit_power(x, y):
+            _shutdown()
         core.home()
 
     pages = (len(apps) + PER_PAGE - 1) // PER_PAGE
@@ -192,6 +259,9 @@ def run(apps, dev, sd_ok):
         x, y = _wait_touch()
         if x == "btn":
             move = y
+        elif _hit_power(x, y):
+            _shutdown()
+            move = 0
         elif _hit(x, y, PREV_X, BTN_Y, BTN_W, BTN_H):
             move = -1
         elif _hit(x, y, NEXT_X, BTN_Y, BTN_W, BTN_H):
