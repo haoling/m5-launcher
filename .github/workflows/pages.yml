@@ -1,7 +1,8 @@
 name: Build and deploy Pages
 
 # main に push すると、ファームのビルド → サイトの組み立て → GitHub Pages への公開 を行う。
-# ファームは device/・内蔵アプリ・firmware/ が変わったときだけ作り直す（それ以外はキャッシュを使う）。
+# ファームは device/・内蔵アプリ（app.json に "builtin": true のもの）・firmware/ が変わったときだけ
+# 作り直す（それ以外はキャッシュを使う）。内蔵でないアプリは Pages から配信するのでファームには入らない。
 
 on:
   push:
@@ -31,12 +32,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # 内蔵アプリの一覧と中身のハッシュ。内蔵アプリの追加・削除・変更でファームを作り直す。
+      - name: Hash builtin apps
+        id: builtin
+        shell: bash
+        run: |
+          firmware/builtin-apps.sh | tee /dev/stderr \
+            | xargs -I{} find {} -type f -not -path '*/__pycache__/*' -print0 \
+            | sort -z | xargs -0 -r sha256sum > "$RUNNER_TEMP/builtin-apps.sha256"
+          firmware/builtin-apps.sh >> "$RUNNER_TEMP/builtin-apps.sha256"
+          echo "hash=$(sha256sum "$RUNNER_TEMP/builtin-apps.sha256" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Cache firmware
         id: fw-cache
         uses: actions/cache@v4
         with:
           path: build/firmware/${{ matrix.device }}.bin
-          key: fw-${{ matrix.device }}-${{ hashFiles('device/**', 'apps/sync/**', 'firmware/**') }}
+          key: fw-${{ matrix.device }}-${{ steps.builtin.outputs.hash }}-${{ hashFiles('device/**', 'firmware/**') }}
 
       - name: Set up Python
         if: steps.fw-cache.outputs.cache-hit != 'true'
