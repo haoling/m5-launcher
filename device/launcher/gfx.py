@@ -70,6 +70,15 @@ def draw_icon(app, x, y, size, fg, bg):
     lcd.setTextSize(1)
 
 
+def arrow(cx, cy, size, left, color):
+    """左右の三角形を描く。日本語フォントに ◀ ▶ の字形が無いため図形で描く。"""
+    half = size // 2
+    if left:
+        M5.Lcd.fillTriangle(cx - half, cy, cx + half, cy - half, cx + half, cy + half, color)
+    else:
+        M5.Lcd.fillTriangle(cx + half, cy, cx - half, cy - half, cx - half, cy + half, color)
+
+
 def battery():
     """電池残量（%）。取れなければ None。"""
     try:

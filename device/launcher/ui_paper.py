@@ -78,7 +78,8 @@ def _tile(app, slot):
         ty += 28
 
 
-def _button(x, label, enabled):
+def _button(x, label, left, enabled):
+    """ページ切り替えボタン。left なら左向きの三角を文字の左に、そうでなければ右に置く。"""
     lcd = M5.Lcd
     color = BLACK if enabled else LIGHT
     lcd.fillRoundRect(x, BTN_Y, BTN_W, BTN_H, 14, WHITE)
@@ -86,7 +87,17 @@ def _button(x, label, enabled):
     lcd.drawRoundRect(x + 1, BTN_Y + 1, BTN_W - 2, BTN_H - 2, 13, color)
     lcd.setFont(lcd.FONTS.EFontJA24)
     lcd.setTextColor(color, WHITE)
-    lcd.drawCenterString(label, x + BTN_W // 2, BTN_Y + (BTN_H - 24) // 2)
+    size = 20
+    gap = 10
+    total = size + gap + lcd.textWidth(label)
+    sx = x + (BTN_W - total) // 2
+    cy = BTN_Y + BTN_H // 2
+    if left:
+        gfx.arrow(sx + size // 2, cy, size, True, color)
+        lcd.drawString(label, sx + size + gap, BTN_Y + (BTN_H - 24) // 2)
+    else:
+        lcd.drawString(label, sx, BTN_Y + (BTN_H - 24) // 2)
+        gfx.arrow(x + (BTN_W + total) // 2 - size // 2, cy, size, False, color)
 
 
 def _page(apps, page, pages):
@@ -98,8 +109,8 @@ def _page(apps, page, pages):
     for slot, app in enumerate(apps[page * PER_PAGE : (page + 1) * PER_PAGE]):
         _tile(app, slot)
     lcd.fillRect(0, H - FOOTER_H, W, 3, BLACK)
-    _button(PREV_X, "◀ 前へ", page > 0)
-    _button(NEXT_X, "次へ ▶", page < pages - 1)
+    _button(PREV_X, "前へ", True, page > 0)
+    _button(NEXT_X, "次へ", False, page < pages - 1)
     lcd.setFont(lcd.FONTS.EFontJA24)
     lcd.setTextColor(BLACK, WHITE)
     lcd.drawCenterString("%d / %d" % (page + 1, pages), W // 2, BTN_Y + (BTN_H - 24) // 2)

@@ -57,8 +57,8 @@ def _footer(launch_label="起動"):
     lcd.fillRect(0, FOOTER_Y - 2, W, H - FOOTER_Y + 2, BG)
     lcd.setFont(lcd.FONTS.EFontJA24)
     lcd.setTextColor(SUB, BG)
-    lcd.drawCenterString("◀", BTN_X[0], FOOTER_Y - 4)
-    lcd.drawCenterString("▶", BTN_X[2], FOOTER_Y - 4)
+    gfx.arrow(BTN_X[0], FOOTER_Y + 8, 16, True, SUB)
+    gfx.arrow(BTN_X[2], FOOTER_Y + 8, 16, False, SUB)
     lcd.setTextColor(ACCENT, BG)
     lcd.drawCenterString(launch_label, BTN_X[1], FOOTER_Y - 4)
 
