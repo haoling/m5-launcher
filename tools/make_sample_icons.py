@@ -28,3 +28,9 @@ d.ellipse([c-r,c-r,c+r,c+r],outline=W,width=9*S)
 d.ellipse([c-7*S,c-28*S,c+7*S,c-14*S],fill=W)
 d.rounded_rectangle([c-6*S,c-6*S,c+6*S,c+26*S],radius=4*S,fill=W)
 save(im,"apps/sysinfo/icon.png")
+# wifiscan: Wi-Fi の扇形
+im,d=base((86,204,242)); cy=c+30*S
+for r in (60,42,24):
+    rr=r*S; d.arc([c-rr,cy-rr,c+rr,cy+rr],225,315,fill=W,width=11*S)
+d.ellipse([c-8*S,cy-8*S,c+8*S,cy+8*S],fill=W)
+save(im,"apps/wifiscan/icon.png")
