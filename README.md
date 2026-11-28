@@ -20,6 +20,7 @@ M5Core2 / M5Paper 用の MicroPython ランチャーです。
 
 - アプリを 3×3 のタイルで並べ、触ると起動します。
 - 画面下の「◀ 前へ」「次へ ▶」でページを切り替えます。本体側面のダイヤル（上 / 下）でも切り替えられます。
+- 画面右上の電源ボタンを触ると電源を切ります。microSD に `/config/shutdown.jpg` があればそれを表示してから、無ければ白い画面にしてから切ります（電子ペーパーなので、切った後もその画面が残ります）。画像は 540x960 の縦長にしてください（左上に合わせて描きます）。
 - 電子ペーパーなので、スワイプ操作は使いません。
 
 ## リポジトリの構成
@@ -92,6 +93,7 @@ apps/clock/
 /apps/<id>/              アプリ（同期アプリが入れる・手で置いてもよい）
 /config/wifi.json        Wi-Fi の設定（同期アプリが使う）
 /config/launcher.json    配信元の URL（省略時は https://haoling.github.io/m5-launcher/）
+/config/shutdown.jpg     M5Paper で電源を切るときに表示する画像（省略可）
 /launcher_error.txt      最後に起きたアプリのエラー
 ```
 
