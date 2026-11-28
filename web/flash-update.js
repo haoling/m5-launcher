@@ -1,0 +1,203 @@
+// ブラウザから USB シリアル（Web Serial）経由で、端末の /flash にあるランチャーを書き換える。
+// tools/push.sh launcher と同じことを、MicroPython の raw REPL を使って行う。
+//
+// 流れ:
+//   1. Ctrl-C で動いているランチャー・アプリを止め、Ctrl-A で raw REPL に入る
+//   2. device/files.json のファイルを「<名前>.tmp」として書き込み、端末側で sha256 を確かめる
+//   3. すべて揃ったら本来の名前に置き換え、一覧に無い古いファイルを消して再起動する
+//
+// 途中で失敗しても、置き換え前なら元のランチャーはそのまま残る。
+
+const enc = new TextEncoder();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export class RawRepl {
+  // readable / writable は Web Streams（SerialPort の readable / writable と同じもの）
+  constructor(readable, writable) {
+    this.buf = "";
+    this.closed = false;
+    this.wake = null;
+    this.reader = readable.getReader();
+    this.writer = writable.getWriter();
+    this._pump();
+  }
+
+  async _pump() {
+    try {
+      for (;;) {
+        const { value, done } = await this.reader.read();
+        if (done) break;
+        let s = "";
+        for (const b of value) s += String.fromCharCode(b);
+        this.buf += s;
+        this._notify();
+      }
+    } catch (e) {
+      this.error = e;
+    }
+    this.closed = true;
+    this._notify();
+  }
+
+  _notify() {
+    const w = this.wake;
+    this.wake = null;
+    if (w) w();
+  }
+
+  // 端末の受信バッファがあふれないよう、少しずつ送る（mpremote と同じやり方）
+  async write(s) {
+    const data = enc.encode(s);
+    for (let i = 0; i < data.length; i += 256) {
+      await this.writer.write(data.subarray(i, i + 256));
+      if (data.length > 256) await sleep(10);
+    }
+  }
+
+  async readUntil(marker, timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const i = this.buf.indexOf(marker);
+      if (i >= 0) {
+        const out = this.buf.slice(0, i);
+        this.buf = this.buf.slice(i + marker.length);
+        return out;
+      }
+      if (this.closed) throw new Error("シリアルが切れました");
+      const left = end - Date.now();
+      if (left <= 0) throw new Error("端末から応答がありません");
+      await new Promise((r) => {
+        this.wake = r;
+        setTimeout(r, left);
+      });
+    }
+  }
+
+  async enter() {
+    for (let i = 0; i < 15; i++) {
+      await this.write("\r\x03\x03");
+      await sleep(150);
+      this.buf = "";
+      await this.write("\x01");
+      try {
+        await this.readUntil("raw REPL; CTRL-B to exit\r\n>", 800);
+        return;
+      } catch (e) {
+        if (this.closed) throw e;
+      }
+    }
+    throw new Error("REPL に入れませんでした（他のソフトがポートを使っていないか確認してください）");
+  }
+
+  // コードを実行して、標準出力を返す。例外が出たら Error にする
+  async exec(code, timeoutMs = 20000) {
+    await this.write(code);
+    await this.write("\x04");
+    await this.readUntil("OK", 3000);
+    const out = await this.readUntil("\x04", timeoutMs);
+    const err = await this.readUntil("\x04", 3000);
+    await this.readUntil(">", 3000);
+    if (err.trim()) throw new Error(err.trim());
+    return out;
+  }
+
+  // 返事を待たずに送る（再起動など）
+  async send(code) {
+    await this.write(code + "\x04");
+  }
+
+  async release() {
+    try {
+      await this.reader.cancel();
+    } catch (e) {
+      /* 閉じ済み */
+    }
+    this.reader.releaseLock();
+    this.writer.releaseLock();
+  }
+}
+
+function toBase64(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+
+const py = (s) => JSON.stringify(s); // ASCII のパスだけなので JSON 文字列はそのまま Python の文字列になる
+
+const HELPERS = `
+import os, binascii, hashlib
+def _mk(p):
+    try:
+        os.mkdir(p)
+    except OSError:
+        pass
+def _sha(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        while True:
+            b = f.read(1024)
+            if not b:
+                break
+            h.update(b)
+    print(binascii.hexlify(h.digest()).decode())
+def _mv(a, b):
+    try:
+        os.remove(b)
+    except OSError:
+        pass
+    os.rename(a, b)
+def _clean(d, keep):
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for n in names:
+        p = d + '/' + n
+        if p not in keep and not os.stat(p)[0] & 0x4000:
+            os.remove(p)
+            print(p)
+`;
+
+// root: 端末側の置き場所（既定 /flash）
+// fetchFile(path) -> Uint8Array、log(text) は進み具合の表示
+export async function updateLauncher(repl, listing, fetchFile, log, root = "/flash") {
+  log("端末に接続中…");
+  await repl.enter();
+  await repl.exec(HELPERS);
+
+  const dirs = new Set();
+  for (const f of listing.files) {
+    const parts = f.path.split("/").slice(0, -1);
+    for (let i = 1; i <= parts.length; i++) dirs.add(root + "/" + parts.slice(0, i).join("/"));
+  }
+  for (const d of [...dirs].sort()) await repl.exec(`_mk(${py(d)})`);
+
+  for (const f of listing.files) {
+    log(`書き込み中: ${f.path}`);
+    const data = await fetchFile(f.path);
+    const tmp = `${root}/${f.path}.tmp`;
+    await repl.exec(`_f = open(${py(tmp)}, 'wb')`);
+    for (let i = 0; i < data.length; i += 768) {
+      await repl.exec(`_f.write(binascii.a2b_base64(${py(toBase64(data.subarray(i, i + 768)))}))`);
+    }
+    await repl.exec("_f.close()");
+    const got = (await repl.exec(`_sha(${py(tmp)})`)).trim();
+    if (got !== f.sha256) throw new Error(`${f.path} の中身が一致しません（もう一度試してください）`);
+  }
+
+  log("置き換え中…");
+  for (const f of listing.files) {
+    await repl.exec(`_mv(${py(`${root}/${f.path}.tmp`)}, ${py(`${root}/${f.path}`)})`);
+  }
+  const keep = listing.files.map((f) => `${root}/${f.path}`);
+  for (const d of listing.clean || []) {
+    const removed = (await repl.exec(`_clean(${py(`${root}/${d}`)}, ${py(keep)})`)).trim();
+    if (removed) log("削除: " + removed.split(/\r?\n/).join(", "));
+  }
+}
+
+export async function rebootDevice(repl) {
+  await repl.send("import machine\nmachine.reset()");
+  await sleep(300);
+}

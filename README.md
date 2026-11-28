@@ -111,6 +111,8 @@ pip install mpremote
 tools/push.sh launcher
 ```
 
+`main` に入った後なら、Pages の「ランチャーを更新」ボタンでも同じことができます（Chrome / Edge の Web Serial を使い、`device/files.json` のファイルを raw REPL で書き込みます。中身は `web/flash-update.js`）。
+
 アプリを microSD に入れて、そのまま動かすとき:
 
 ```bash
