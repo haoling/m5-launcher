@@ -19,11 +19,9 @@ rm -rf "$DEST/launcher"
 cp -r "$ROOT/device/launcher" "$DEST/launcher"
 find "$DEST/launcher" -name '__pycache__' -prune -exec rm -rf {} +
 
-for app in "$ROOT"/apps/*/; do
+"$ROOT/firmware/builtin-apps.sh" | while read -r app; do
   id="$(basename "$app")"
-  if python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("builtin") else 1)' "$app/app.json"; then
-    rm -rf "$DEST/apps/$id"
-    cp -r "$app" "$DEST/apps/$id"
-    echo "builtin app: $id"
-  fi
+  rm -rf "$DEST/apps/$id"
+  cp -r "$ROOT/$app" "$DEST/apps/$id"
+  echo "builtin app: $id"
 done
