@@ -7,6 +7,8 @@
   apps/<id>/...             アプリのファイル
   firmware/<device>/        ファームと ESP Web Tools 用の manifest.json
   firmware/info.json        ファームの有無と版（ページ表示用）
+  device/files.json         ランチャー（/flash に入るファイル）の一覧（ページの「ランチャーだけ更新」用）
+  device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス）
 
 使い方:
   python3 tools/build_site.py --firmware-dir build/firmware --out _site
@@ -101,6 +103,38 @@ def build_apps(out):
     )
 
 
+def build_device(out, version):
+    """ファームの /flash に入るファイル（firmware/overlay.sh と同じもの）を並べる。"""
+    files = []  # (/flash からの相対パス, 元ファイル)
+    for name in ("boot.py", "main.py"):
+        files.append((name, ROOT / "device" / name))
+    clean = ["launcher"]
+    for p in sorted((ROOT / "device" / "launcher").rglob("*")):
+        if p.is_file() and not any(part in SKIP for part in p.parts):
+            files.append(("launcher/" + p.relative_to(ROOT / "device" / "launcher").as_posix(), p))
+    for app_dir in sorted((ROOT / "apps").iterdir()):
+        if not (app_dir / "app.json").exists():
+            continue
+        app_id, meta, app_files = load_app(app_dir)
+        if not meta.get("builtin"):
+            continue
+        clean.append("apps/" + app_id)
+        for f in app_files:
+            files.append((f"apps/{app_id}/{f['path']}", app_dir / f["path"]))
+
+    listing = []
+    for rel, src in files:
+        if not SAFE_PATH.match(rel):
+            fail(f"ファイル名は ASCII にしてください: {rel}")
+        dest = out / "device" / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        listing.append({"path": rel, "sha256": sha256(src), "size": src.stat().st_size})
+    data = {"format": 1, "version": version, "files": listing, "clean": clean}
+    (out / "device" / "files.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+    print(f"device: {len(listing)} files")
+
+
 def build_firmware(out, fw_dir, version):
     info = {"version": version, "devices": {}}
     for dev, d in DEVICES.items():
@@ -139,6 +173,7 @@ def main():
     shutil.copytree(ROOT / "web", out)
     (out / ".nojekyll").write_text("")
     build_apps(out)
+    build_device(out, args.version)
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
 
 

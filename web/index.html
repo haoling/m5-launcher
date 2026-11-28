@@ -38,6 +38,7 @@
   .btn[disabled] { opacity: .45; cursor: not-allowed; }
   ol li { margin-bottom: 6px; }
   code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88rem; }
+  .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
   pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
   .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
   .app { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; text-align: center; }
@@ -77,6 +78,15 @@
     <li>書き込みが始まらない場合は、端末の電源を入れ直してからもう一度試してください。</li>
   </ul>
 
+  <h3>ランチャーだけ更新する</h3>
+  <p>ファームを書き込み済みの端末なら、ランチャー（<code>/flash</code> の <code>boot.py</code>・<code>main.py</code>・<code>launcher/</code> と内蔵アプリ）だけを最新にできます。消去はしないので、設定や microSD の中身はそのままです。</p>
+  <p><button class="btn" id="update-btn">ランチャーを更新</button></p>
+  <pre class="log" id="update-log" hidden></pre>
+  <ul class="muted">
+    <li>ターミナルや Thonny など、シリアルポートを使うソフトは閉じてから押してください。</li>
+    <li>終わると端末が再起動します。</li>
+  </ul>
+
   <h2>2. microSD を用意する</h2>
   <ol>
     <li>FAT32 でフォーマットした microSD を用意します。</li>
@@ -94,6 +104,58 @@
   <div class="apps" id="apps"><p class="muted">読み込み中…</p></div>
 </main>
 
+<script type="module">
+  import { RawRepl, updateLauncher, rebootDevice } from "./flash-update.js";
+
+  const updateBtn = document.getElementById("update-btn");
+  const updateLog = document.getElementById("update-log");
+  if (!("serial" in navigator)) updateBtn.disabled = true;
+
+  function log(text) {
+    updateLog.hidden = false;
+    updateLog.textContent += text + "\n";
+    updateLog.scrollTop = updateLog.scrollHeight;
+  }
+
+  updateBtn.addEventListener("click", async () => {
+    let port;
+    try {
+      port = await navigator.serial.requestPort();
+    } catch (e) {
+      return; // ポートを選ばずに閉じた
+    }
+    updateBtn.disabled = true;
+    updateLog.textContent = "";
+    let repl;
+    try {
+      const listing = await fetch("device/files.json", { cache: "no-store" }).then((r) => {
+        if (!r.ok) throw new Error("ファイル一覧を読み込めませんでした");
+        return r.json();
+      });
+      await port.open({ baudRate: 115200 });
+      repl = new RawRepl(port.readable, port.writable);
+      const fetchFile = async (path) => {
+        const r = await fetch("device/" + path, { cache: "no-store" });
+        if (!r.ok) throw new Error(path + " を読み込めませんでした");
+        return new Uint8Array(await r.arrayBuffer());
+      };
+      await updateLauncher(repl, listing, fetchFile, log);
+      log("再起動します");
+      await rebootDevice(repl);
+      log(`完了しました（${listing.version}）`);
+    } catch (e) {
+      log("失敗: " + e.message);
+    } finally {
+      if (repl) await repl.release();
+      try {
+        await port.close();
+      } catch (e) {
+        /* 閉じ済み */
+      }
+      updateBtn.disabled = false;
+    }
+  });
+</script>
 <script>
   const LABELS = { core2: "Core2", paper: "Paper" };
 
