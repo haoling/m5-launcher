@@ -15,6 +15,7 @@ def main():
     dev = core.device()
     sd_ok = core.mount_sd(dev)
     apps = core.list_apps(dev)
+    print("launcher:", dev, "sd" if sd_ok else "no sd", [a["id"] for a in apps])
 
     if dev == "paper":
         from .ui_paper import run

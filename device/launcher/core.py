@@ -54,6 +54,7 @@ def _is_dir(path):
 
 def mount_sd(dev=None):
     if _is_dir(SD_APPS) or "sd" in os.listdir("/"):
+        print("sd: already mounted")
         return True
     pins = _SD_PINS.get(dev or device())
     if pins is None:
@@ -64,6 +65,7 @@ def mount_sd(dev=None):
         try:
             sd = machine.SDCard(slot=slot, width=1, freq=20000000, **pins)
             os.mount(sd, SD_MOUNT)
+            print("sd: mounted on slot", slot)
             return True
         except Exception as e:  # noqa: BLE001  カードなし・初期化失敗
             print("sd: slot", slot, "failed:", e)

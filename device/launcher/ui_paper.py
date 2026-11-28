@@ -279,9 +279,11 @@ def run(apps, dev, sd_ok):
             page = i // PER_PAGE
             break
     _page(apps, page, pages)
+    print("launcher: page", page + 1, "shown, waiting for touch")
 
     while True:
         x, y = _wait_touch()
+        print("launcher: touch", x, y)
         if x == "btn":
             move = y
         elif _hit_power(x, y):
@@ -297,6 +299,7 @@ def run(apps, dev, sd_ok):
                 i = page * PER_PAGE + slot
                 if i < len(apps) and _hit(x, y, *_tile_rect(slot)):
                     _highlight(slot)
+                    print("launcher: launch", apps[i]["id"])
                     return apps[i]
         if move and 0 <= page + move < pages:
             page += move
