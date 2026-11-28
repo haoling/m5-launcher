@@ -10,16 +10,13 @@
 #   │   ◀            起動        ▶  │ ← 画面下の A / B / C ボタンの説明
 #   └──────────────────────────────┘
 #
-# A（左）/ C（右）で切り替え、B（中）で起動。
-# 前回起動したアプリがあれば、それを選んだ状態で始まり、3 秒間なにも
-# 押さなければ自動で起動する。どれかのボタンを押すと自動起動は止まる。
+# A（左）/ C（右）で切り替え、B（中）か大きなアイコンを触ると起動。
+# 前回起動したアプリがあれば、それを選んだ状態で始まる（自動では起動しない）。
 
 import M5
 import time
 
 from . import core, gfx
-
-AUTOSTART_MS = 3000
 
 W = 320
 H = 240
@@ -34,7 +31,6 @@ ICON_X = (W - ICON) // 2
 ICON_Y = 32
 TITLE_Y = 166
 DESC_Y = 192
-BAR_Y = ICON_Y + ICON + 2
 FOOTER_Y = 220
 BTN_X = (55, 160, 265)  # Core2 の画面下にある A / B / C ボタンの位置
 
@@ -76,12 +72,18 @@ def _app(app):
         lcd.drawCenterString(gfx.fit(desc, W - 16), W // 2, DESC_Y)
 
 
-def _bar(ratio):
-    """自動起動までの残り時間を、アイコンの下の細い棒で表す。"""
-    lcd = M5.Lcd
-    filled = int(ICON * ratio)
-    lcd.fillRect(ICON_X, BAR_Y, filled, 3, ACCENT)
-    lcd.fillRect(ICON_X + filled, BAR_Y, ICON - filled, 3, BG)
+def _touched_icon():
+    """アイコンが触られて離されたら True。触り始めの位置で判定する。"""
+    if M5.Touch.getCount() <= 0:
+        return False
+    x = M5.Touch.getX()
+    y = M5.Touch.getY()
+    if not (ICON_X <= x < ICON_X + ICON and ICON_Y <= y < ICON_Y + ICON):
+        return False  # 画面下の A / B / C などはボタンとして扱う
+    while M5.Touch.getCount() > 0:  # 離すまで待つ（アプリに触ったまま入らないように）
+        M5.update()
+        time.sleep_ms(10)
+    return True
 
 
 def _empty(sd_ok):
@@ -114,22 +116,18 @@ def run(apps, dev, sd_ok):
 
     index = 0
     last = core.get_last()
-    auto = False
-    for i, a in enumerate(apps):
+    for i, a in enumerate(apps):  # 前回のアプリを選んだ状態で始める
         if a["id"] == last:
             index = i
-            auto = True
             break
 
     _header(index, len(apps))
     _app(apps[index])
-    _footer("起動 3" if auto else "起動")
-    start = time.ticks_ms()
-    shown_sec = 3
+    _footer()
 
     while True:
         M5.update()
-        if M5.BtnB.wasPressed():
+        if M5.BtnB.wasPressed() or _touched_icon():
             _footer("起動中…")
             return apps[index]
 
@@ -140,20 +138,6 @@ def run(apps, dev, sd_ok):
             moved = 1
         if moved:
             index = (index + moved) % len(apps)
-            if auto:
-                auto = False
-                _footer()
             _header(index, len(apps))
             _app(apps[index])
-
-        if auto:
-            elapsed = time.ticks_diff(time.ticks_ms(), start)
-            if elapsed >= AUTOSTART_MS:
-                _footer("起動中…")
-                return apps[index]
-            _bar(1 - elapsed / AUTOSTART_MS)
-            sec = (AUTOSTART_MS - elapsed + 999) // 1000
-            if sec != shown_sec:
-                shown_sec = sec
-                _footer("起動 %d" % sec)
         time.sleep_ms(20)
