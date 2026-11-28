@@ -52,6 +52,8 @@ PWR_H = 52
 PWR_X = W - 12 - PWR_W
 PWR_Y = (HEADER_H - 3 - PWR_H) // 2
 SHUTDOWN_IMAGE = core.SD_MOUNT + "/config/shutdown.jpg"
+POWER_HOLD_PIN = 2  # M5Paper の電源保持ピン
+WAKE_PIN = 38  # ダイヤルの押し込み
 
 
 def _header(text=None):
@@ -67,18 +69,19 @@ def _header(text=None):
     lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
 
 
-def _power_button():
+def _power_button(fg=BLACK, bg=WHITE):
     """ヘッダー右端の電源ボタン。フォントに ⏻ が無いので図形で描く。"""
     lcd = M5.Lcd
-    lcd.drawRoundRect(PWR_X, PWR_Y, PWR_W, PWR_H, 12, BLACK)
-    lcd.drawRoundRect(PWR_X + 1, PWR_Y + 1, PWR_W - 2, PWR_H - 2, 11, BLACK)
+    lcd.fillRoundRect(PWR_X, PWR_Y, PWR_W, PWR_H, 12, bg)
+    lcd.drawRoundRect(PWR_X, PWR_Y, PWR_W, PWR_H, 12, fg)
+    lcd.drawRoundRect(PWR_X + 1, PWR_Y + 1, PWR_W - 2, PWR_H - 2, 11, fg)
     cx = PWR_X + PWR_W // 2
     cy = PWR_Y + PWR_H // 2 + 2
     r = 14
-    lcd.fillCircle(cx, cy, r, BLACK)  # 輪
-    lcd.fillCircle(cx, cy, r - 3, WHITE)
-    lcd.fillRect(cx - 6, cy - r - 1, 12, r, WHITE)  # 輪の上を切り欠く
-    lcd.fillRect(cx - 1, cy - r - 4, 3, r + 2, BLACK)  # 縦棒
+    lcd.fillCircle(cx, cy, r, fg)  # 輪
+    lcd.fillCircle(cx, cy, r - 3, bg)
+    lcd.fillRect(cx - 6, cy - r - 1, 12, r, bg)  # 輪の上を切り欠く
+    lcd.fillRect(cx - 1, cy - r - 4, 3, r + 2, fg)  # 縦棒
 
 
 def _hit_power(x, y):
@@ -87,16 +90,31 @@ def _hit_power(x, y):
 
 
 def _shutdown():
-    """終了画面（/config/shutdown.jpg か白い画面）を出してから電源を切る。"""
+    """終了画面（/config/shutdown.jpg か白い画面）を出してから電源を切る。
+
+    M5.Power.powerOff() は使わない。あれは最後に「起こす手段なし」の
+    ディープスリープに入るため、USB 給電中だとリセットボタン以外で
+    戻れなくなる（固まったように見える）。
+    """
+    import machine
+
     lcd = M5.Lcd
-    gfx.epd_mode("quality")
-    lcd.startWrite()
-    lcd.fillScreen(WHITE)
+    print("shutdown: start")
+    # 押したことがすぐ分かるよう、まずボタンだけ反転する
+    gfx.epd_mode("fastest")
+    _power_button(WHITE, BLACK)
+
+    # microSD は画面と同じ SPI バスにあり、startWrite() 中に読むと止まる。
+    # 画像は描き始める前に読んでおく。
     try:
         with open(SHUTDOWN_IMAGE, "rb") as f:
             data = f.read()
     except OSError:
         data = None
+
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    lcd.fillScreen(WHITE)
     if data:
         try:
             # SD 上のファイルも確実に読めるよう、パスではなく中身を渡す
@@ -107,17 +125,20 @@ def _shutdown():
     lcd.endWrite()
 
     # 書き換えが終わる前に電源を切ると画面が中途半端に残るので待つ
-    try:
-        lcd.waitDisplay()
-    except Exception:  # noqa: BLE001
-        time.sleep_ms(2000)
-    time.sleep_ms(300)
+    # （MicroPython からは waitDisplay() が呼べないので、時間で待つ）
+    time.sleep_ms(2500)
 
-    M5.Power.powerOff()
-    # USB 給電中は電源が切れないので、代わりに眠らせる（リセットで起きる）
+    # 電源保持ピン（GPIO2）を下げると、電池駆動なら電源が切れる
+    print("shutdown: power off")
+    machine.Pin(POWER_HOLD_PIN, machine.Pin.OUT, value=0)
     time.sleep_ms(1000)
-    import machine
 
+    # ここに来たら USB 給電中で電源が切れていない。画面は残したまま眠り、
+    # ダイヤルを押したら起きる（起きると再起動してランチャーに戻る）
+    print("shutdown: still powered (USB), deep sleep")
+    import esp32
+
+    esp32.wake_on_ext0(pin=machine.Pin(WAKE_PIN, machine.Pin.IN), level=esp32.WAKEUP_ALL_LOW)
     machine.deepsleep()
 
 
