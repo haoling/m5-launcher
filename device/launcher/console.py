@@ -1,0 +1,70 @@
+# m5-launcher: 画面に文字を順に出すだけの簡単な表示
+#
+# エラー表示や同期アプリの進み具合など、凝った画面がいらない場面で使う。
+# Core2 / Paper の両方で動く。
+
+import M5
+import time
+
+from . import gfx
+
+
+class Console:
+    def __init__(self, title=None):
+        lcd = M5.Lcd
+        self.w = lcd.width()
+        self.h = lcd.height()
+        self.paper = gfx.is_epd()
+        self.fg = 0x000000 if self.paper else 0xFFFFFF
+        self.bg = 0xFFFFFF if self.paper else 0x000000
+        self.line_h = 28 if self.paper else 26
+        self.margin = 16 if self.paper else 4
+        gfx.epd_mode("fast")
+        lcd.fillScreen(self.bg)
+        self.y = self.margin
+        if title:
+            lcd.fillRect(0, 0, self.w, self.line_h + 6, self.fg)
+            lcd.setFont(lcd.FONTS.EFontJA24)
+            lcd.setTextColor(self.bg, self.fg)
+            lcd.drawString(gfx.fit(title, self.w - 8), 4, 3)
+            self.y = self.line_h + 12
+
+    def print(self, text=""):
+        lcd = M5.Lcd
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setTextColor(self.fg, self.bg)
+        for line in gfx.wrap(str(text), self.w - self.margin * 2):
+            if self.y + self.line_h > self.h:
+                # 画面の下まで来たら上から書き直す
+                lcd.fillScreen(self.bg)
+                self.y = self.margin
+            lcd.drawString(line, self.margin, self.y)
+            self.y += self.line_h
+        print(text)
+
+    def wait_input(self, timeout_ms=None):
+        """ボタンかタッチが来るまで待つ。来たら True、時間切れなら False。"""
+        start = time.ticks_ms()
+        # 押しっぱなしのまま来たときに即抜けないよう、一度離されるのを待つ
+        while _touching():
+            M5.update()
+            time.sleep_ms(20)
+        while True:
+            M5.update()
+            if (
+                M5.BtnA.wasPressed()
+                or M5.BtnB.wasPressed()
+                or M5.BtnC.wasPressed()
+                or _touching()
+            ):
+                return True
+            if timeout_ms is not None and time.ticks_diff(time.ticks_ms(), start) > timeout_ms:
+                return False
+            time.sleep_ms(20)
+
+
+def _touching():
+    try:
+        return M5.Touch.getCount() > 0
+    except Exception:  # noqa: BLE001  タッチのない機種
+        return False

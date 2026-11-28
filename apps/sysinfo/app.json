@@ -1,0 +1,6 @@
+{
+  "name": "本体情報",
+  "description": "電池・メモリ・SD の状態",
+  "version": 1,
+  "devices": ["core2", "paper"]
+}

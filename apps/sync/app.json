@@ -1,0 +1,7 @@
+{
+  "name": "アプリ同期",
+  "description": "配信元からアプリを更新",
+  "version": 1,
+  "order": 0,
+  "builtin": true
+}

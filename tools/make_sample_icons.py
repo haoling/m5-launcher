@@ -1,0 +1,30 @@
+# サンプルアプリのアイコン（128x128 PNG）を作り直すスクリプト。リポジトリのルートで実行する。
+import math, sys
+from PIL import Image, ImageDraw
+S=4; N=128*S
+def base(color):
+    im=Image.new("RGB",(N,N),(16,20,24)); d=ImageDraw.Draw(im)
+    d.rectangle([0,0,N-1,N-1],fill=color); return im,d
+def save(im,p): im.resize((128,128),Image.LANCZOS).save(p,optimize=True)
+W=(255,255,255)
+# sync: two arcs with arrowheads
+im,d=base((45,156,219)); c=N//2; r=36*S; w=11*S
+d.arc([c-r,c-r,c+r,c+r],200,340,fill=W,width=w); d.arc([c-r,c-r,c+r,c+r],20,160,fill=W,width=w)
+for ang in (340,160):
+    a=math.radians(ang); x=c+r*math.cos(a); y=c+r*math.sin(a)
+    t=math.radians(ang+90); k=16*S
+    pts=[(x+k*math.cos(t),y+k*math.sin(t)),(x+k*math.cos(t+2.3),y+k*math.sin(t+2.3)),(x+k*math.cos(t-2.3),y+k*math.sin(t-2.3))]
+    d.polygon(pts,fill=W)
+save(im,"apps/sync/icon.png")
+# hello: smile
+im,d=base((242,153,74)); r=40*S
+d.ellipse([c-r,c-r,c+r,c+r],outline=W,width=9*S)
+for dx in (-15,15): d.ellipse([c+dx*S-6*S,c-14*S-6*S,c+dx*S+6*S,c-14*S+6*S],fill=W)
+d.arc([c-22*S,c-16*S,c+22*S,c+24*S],20,160,fill=W,width=8*S)
+save(im,"apps/hello/icon.png")
+# sysinfo: "i"
+im,d=base((111,207,151)); r=40*S
+d.ellipse([c-r,c-r,c+r,c+r],outline=W,width=9*S)
+d.ellipse([c-7*S,c-28*S,c+7*S,c-14*S],fill=W)
+d.rounded_rectangle([c-6*S,c-6*S,c+6*S,c+26*S],radius=4*S,fill=W)
+save(im,"apps/sysinfo/icon.png")

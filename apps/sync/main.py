@@ -1,0 +1,240 @@
+# アプリ同期（ファーム内蔵アプリ）
+#
+# GitHub Pages に置いた apps/index.json を読み、この端末で動くアプリを
+# microSD の /apps に入れる・更新する・消す。
+#
+# 設定ファイル（microSD）:
+#   /sd/config/wifi.json      {"ssid": "...", "password": "..."}
+#                              複数なら {"networks": [{"ssid": ..., "password": ...}, ...]}
+#   /sd/config/launcher.json  {"repo": "https://<user>.github.io/<repo>/"}  ※省略可
+#
+# wifi.json が無ければ、UIFlow2 が NVS に保存した Wi-Fi 設定を使う。
+
+import hashlib
+import json
+import os
+import time
+
+import binascii
+import launcher
+from launcher.console import Console
+
+DEFAULT_REPO = "https://haoling.github.io/m5-launcher/"
+SD_APPS = "/sd/apps"
+STATE = ".sync.json"  # 同期で入れたアプリの目印（中身は各ファイルのハッシュ）
+
+con = Console(title="アプリ同期")
+
+
+# ---------------------------------------------------------------- ファイル操作
+
+
+def exists(path):
+    try:
+        os.stat(path)
+        return True
+    except OSError:
+        return False
+
+
+def is_dir(path):
+    try:
+        return os.stat(path)[0] & 0x4000 != 0
+    except OSError:
+        return False
+
+
+def makedirs(path):
+    cur = ""
+    for part in path.strip("/").split("/"):
+        cur += "/" + part
+        if not exists(cur):
+            os.mkdir(cur)
+
+
+def rmtree(path):
+    if is_dir(path):
+        for name in os.listdir(path):
+            rmtree(path + "/" + name)
+        os.rmdir(path)
+    elif exists(path):
+        os.remove(path)
+
+
+def load_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f)
+    if exists(path):
+        os.remove(path)
+    os.rename(path + ".tmp", path)
+
+
+# ---------------------------------------------------------------- ネットワーク
+
+
+def wifi_networks():
+    conf = load_json("/sd/config/wifi.json")
+    if conf:
+        return conf.get("networks") or [conf]
+    try:
+        import esp32
+
+        nvs = esp32.NVS("uiflow")
+        return [{"ssid": nvs.get_str("ssid0"), "password": nvs.get_str("pswd0")}]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def connect_wifi():
+    import network
+
+    wlan = network.WLAN(network.STA_IF)
+    wlan.active(True)
+    if wlan.isconnected():
+        return True
+    for net in wifi_networks():
+        ssid = net.get("ssid")
+        if not ssid:
+            continue
+        con.print("Wi-Fi: " + ssid + " に接続中…")
+        wlan.connect(ssid, net.get("password", ""))
+        start = time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), start) < 20000:
+            if wlan.isconnected():
+                con.print("接続しました " + wlan.ifconfig()[0])
+                return True
+            time.sleep_ms(200)
+        wlan.disconnect()
+        con.print("つながりませんでした")
+    return False
+
+
+def http_get(url):
+    import requests
+
+    r = requests.get(url)
+    if r.status_code != 200:
+        r.close()
+        raise OSError("HTTP %d: %s" % (r.status_code, url))
+    return r
+
+
+def fetch_json(url):
+    r = http_get(url)
+    try:
+        return r.json()
+    finally:
+        r.close()
+
+
+def download(url, path, sha256):
+    """一時ファイルに落としてハッシュを確かめてから置き換える。"""
+    tmp = path + ".part"
+    h = hashlib.sha256()
+    r = http_get(url)
+    try:
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = r.raw.read(2048)
+                if not chunk:
+                    break
+                h.update(chunk)
+                f.write(chunk)
+    finally:
+        r.close()
+    got = binascii.hexlify(h.digest()).decode()
+    if got != sha256:
+        os.remove(tmp)
+        raise ValueError("ハッシュ不一致: " + path)
+    if exists(path):
+        os.remove(path)
+    os.rename(tmp, path)
+
+
+# ---------------------------------------------------------------- 同期
+
+
+def sync_app(base, app):
+    app_id = app["id"]
+    d = SD_APPS + "/" + app_id
+    state = load_json(d + "/" + STATE, {}) or {}
+    old = state.get("files", {})
+    new = {}
+    makedirs(d)
+    changed = 0
+    for f in app["files"]:
+        path = f["path"]
+        new[path] = f["sha256"]
+        local = d + "/" + path
+        if old.get(path) == f["sha256"] and exists(local):
+            continue
+        if "/" in path:
+            makedirs(local.rsplit("/", 1)[0])
+        download(base + "apps/" + app_id + "/" + path, local, f["sha256"])
+        changed += 1
+    for path in old:
+        if path not in new and exists(d + "/" + path):
+            os.remove(d + "/" + path)
+            changed += 1
+    save_json(d + "/" + STATE, {"version": app.get("version"), "files": new})
+    return changed
+
+
+def main():
+    if not is_dir("/sd"):
+        con.print("microSD が読めません")
+        return
+    conf = load_json("/sd/config/launcher.json", {}) or {}
+    base = conf.get("repo") or DEFAULT_REPO
+    if not base.endswith("/"):
+        base += "/"
+
+    if not connect_wifi():
+        con.print("Wi-Fi の設定を確認してください")
+        con.print("(/sd/config/wifi.json)")
+        return
+
+    con.print("一覧を取得中…")
+    index = fetch_json(base + "apps/index.json")
+    dev = launcher.device()
+    apps = [a for a in index["apps"] if not a.get("devices") or dev in a["devices"]]
+    makedirs(SD_APPS)
+
+    updated = 0
+    for app in apps:
+        try:
+            n = sync_app(base, app)
+        except Exception as e:  # noqa: BLE001  1 つ失敗しても残りは続ける
+            con.print("失敗 " + app["name"] + ": " + str(e))
+            continue
+        if n:
+            updated += 1
+            con.print("更新 " + app["name"] + " (v%s)" % app.get("version", "?"))
+
+    # 同期で入れたアプリのうち、配信元から消えたもの・この端末で動かないものを消す
+    keep = {a["id"] for a in apps}
+    removed = 0
+    for name in os.listdir(SD_APPS):
+        if name not in keep and exists(SD_APPS + "/" + name + "/" + STATE):
+            rmtree(SD_APPS + "/" + name)
+            removed += 1
+            con.print("削除 " + name)
+
+    con.print("")
+    con.print("完了: 更新 %d / 削除 %d / 全 %d" % (updated, removed, len(apps)))
+
+
+try:
+    main()
+except Exception as e:  # noqa: BLE001
+    con.print("エラー: " + str(e))
+con.print("押す/触るとランチャーへ戻ります")
+con.wait_input(timeout_ms=15000)

@@ -1,0 +1,197 @@
+# m5-launcher: M5Paper 用の画面（540x960、縦向き）
+#
+#   ┌───────────────────────────┐
+#   │ M5 Launcher         87%   │ ← ヘッダー
+#   ├───────────────────────────┤
+#   │ ┌─────┐ ┌─────┐ ┌─────┐   │
+#   │ │icon │ │icon │ │icon │   │
+#   │ │名前 │ │名前 │ │名前 │   │ ← 3 x 3 のタイル。触ると起動
+#   │ └─────┘ └─────┘ └─────┘   │
+#   │   ...                      │
+#   ├───────────────────────────┤
+#   │ [◀ 前へ]   1/3   [次へ ▶] │ ← ページ切り替えボタン
+#   └───────────────────────────┘
+#
+# 電子ペーパーなのでスワイプは使わず、ボタンを触ってページを切り替える。
+# 本体側面のダイヤル（上 / 下）でもページを切り替えられる。
+
+import M5
+import time
+
+from . import core, gfx
+
+W = 540
+H = 960
+BLACK = 0x000000
+WHITE = 0xFFFFFF
+GRAY = 0x888888
+LIGHT = 0xDDDDDD
+
+HEADER_H = 72
+FOOTER_H = 110
+COLS = 3
+ROWS = 3
+PER_PAGE = COLS * ROWS
+TILE_W = W // COLS  # 180
+GRID_Y = HEADER_H + 8
+TILE_H = (H - HEADER_H - FOOTER_H - 16) // ROWS  # 254
+ICON = 128
+
+BTN_W = 200
+BTN_H = 76
+BTN_Y = H - FOOTER_H + (FOOTER_H - BTN_H) // 2
+PREV_X = 20
+NEXT_X = W - 20 - BTN_W
+
+
+def _header(text=None):
+    lcd = M5.Lcd
+    lcd.fillRect(0, 0, W, HEADER_H, WHITE)
+    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.setTextColor(BLACK, WHITE)
+    lcd.drawString(text or "M5 Launcher", 20, 24)
+    bat = gfx.battery()
+    if bat is not None:
+        lcd.drawRightString("%d%%" % bat, W - 20, 24)
+    lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
+
+
+def _tile_rect(slot):
+    col = slot % COLS
+    row = slot // COLS
+    return col * TILE_W, GRID_Y + row * TILE_H, TILE_W, TILE_H
+
+
+def _tile(app, slot):
+    lcd = M5.Lcd
+    x, y, w, h = _tile_rect(slot)
+    lcd.drawRoundRect(x + 8, y + 8, w - 16, h - 16, 16, GRAY)
+    gfx.draw_icon(app, x + (w - ICON) // 2, y + 28, ICON, BLACK, WHITE)
+    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.setTextColor(BLACK, WHITE)
+    lines = gfx.wrap(app["name"], w - 28)
+    if len(lines) > 2:
+        lines = [lines[0], gfx.fit("".join(lines[1:]), w - 28)]
+    ty = y + 28 + ICON + 14
+    for line in lines:
+        lcd.drawCenterString(line, x + w // 2, ty)
+        ty += 28
+
+
+def _button(x, label, enabled):
+    lcd = M5.Lcd
+    color = BLACK if enabled else LIGHT
+    lcd.fillRoundRect(x, BTN_Y, BTN_W, BTN_H, 14, WHITE)
+    lcd.drawRoundRect(x, BTN_Y, BTN_W, BTN_H, 14, color)
+    lcd.drawRoundRect(x + 1, BTN_Y + 1, BTN_W - 2, BTN_H - 2, 13, color)
+    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.setTextColor(color, WHITE)
+    lcd.drawCenterString(label, x + BTN_W // 2, BTN_Y + (BTN_H - 24) // 2)
+
+
+def _page(apps, page, pages):
+    lcd = M5.Lcd
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    lcd.fillScreen(WHITE)
+    _header()
+    for slot, app in enumerate(apps[page * PER_PAGE : (page + 1) * PER_PAGE]):
+        _tile(app, slot)
+    lcd.fillRect(0, H - FOOTER_H, W, 3, BLACK)
+    _button(PREV_X, "◀ 前へ", page > 0)
+    _button(NEXT_X, "次へ ▶", page < pages - 1)
+    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.setTextColor(BLACK, WHITE)
+    lcd.drawCenterString("%d / %d" % (page + 1, pages), W // 2, BTN_Y + (BTN_H - 24) // 2)
+    lcd.endWrite()
+
+
+def _empty(sd_ok):
+    lcd = M5.Lcd
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    lcd.fillScreen(WHITE)
+    _header()
+    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.setTextColor(BLACK, WHITE)
+    lines = ["アプリがありません", ""]
+    if not sd_ok:
+        lines.append("microSD が読めません")
+    lines += ["microSD の /apps にアプリを置いて", "画面を触ると読み直します"]
+    y = 300
+    for line in lines:
+        lcd.drawCenterString(line, W // 2, y)
+        y += 36
+    lcd.endWrite()
+
+
+def _hit(x, y, rx, ry, rw, rh):
+    return rx <= x < rx + rw and ry <= y < ry + rh
+
+
+def _wait_touch():
+    """触って離されたら、触り始めた位置 (x, y) を返す。ダイヤルなら ("btn", n)。"""
+    while True:
+        M5.update()
+        if M5.BtnA.wasPressed():
+            return "btn", -1
+        if M5.BtnC.wasPressed():
+            return "btn", 1
+        if M5.Touch.getCount() > 0:
+            x = M5.Touch.getX()
+            y = M5.Touch.getY()
+            while M5.Touch.getCount() > 0:
+                M5.update()
+                time.sleep_ms(10)
+            return x, y
+        time.sleep_ms(20)
+
+
+def _highlight(slot):
+    """触ったタイルを反転して、押したことが分かるようにする。"""
+    lcd = M5.Lcd
+    x, y, w, h = _tile_rect(slot)
+    gfx.epd_mode("fastest")
+    lcd.fillRoundRect(x + 8, y + 8, w - 16, h - 16, 16, BLACK)
+    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.setTextColor(WHITE, BLACK)
+    lcd.drawCenterString("起動中…", x + w // 2, y + h // 2 - 12)
+
+
+def run(apps, dev, sd_ok):
+    lcd = M5.Lcd
+    if lcd.width() > lcd.height():  # 横向きで始まった場合は縦向きにする
+        lcd.setRotation((lcd.getRotation() + 1) % 4)
+
+    if not apps:
+        _empty(sd_ok)
+        _wait_touch()
+        core.home()
+
+    pages = (len(apps) + PER_PAGE - 1) // PER_PAGE
+    page = 0
+    last = core.get_last()
+    for i, a in enumerate(apps):  # 前回のアプリがあるページから始める
+        if a["id"] == last:
+            page = i // PER_PAGE
+            break
+    _page(apps, page, pages)
+
+    while True:
+        x, y = _wait_touch()
+        if x == "btn":
+            move = y
+        elif _hit(x, y, PREV_X, BTN_Y, BTN_W, BTN_H):
+            move = -1
+        elif _hit(x, y, NEXT_X, BTN_Y, BTN_W, BTN_H):
+            move = 1
+        else:
+            move = 0
+            for slot in range(PER_PAGE):
+                i = page * PER_PAGE + slot
+                if i < len(apps) and _hit(x, y, *_tile_rect(slot)):
+                    _highlight(slot)
+                    return apps[i]
+        if move and 0 <= page + move < pages:
+            page += move
+            _page(apps, page, pages)

@@ -1,0 +1,79 @@
+# m5-launcher: 描画の小物
+#
+# 文字の切り詰め・折り返し、アイコン描画、電子ペーパーの更新モード切り替えなど。
+# 文字幅は「今設定されているフォント」で測るので、呼ぶ前に setFont しておくこと。
+
+import M5
+
+_EPD_MODES = {"quality": 1, "text": 2, "fast": 3, "fastest": 4}
+
+
+def is_epd():
+    try:
+        return bool(M5.Lcd.isEPD())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def epd_mode(name):
+    """電子ペーパーの更新モードを切り替える。液晶では何もしない。"""
+    if not is_epd():
+        return
+    modes = getattr(M5.Lcd, "EPDMode", None)
+    value = getattr(modes, "EPD_" + name.upper(), None) if modes else None
+    M5.Lcd.setEpdMode(value if value is not None else _EPD_MODES[name])
+
+
+def fit(text, width):
+    """幅に収まらなければ末尾を「…」にして切り詰める。"""
+    lcd = M5.Lcd
+    if lcd.textWidth(text) <= width:
+        return text
+    while text and lcd.textWidth(text + "…") > width:
+        text = text[:-1]
+    return text + "…"
+
+
+def wrap(text, width):
+    """幅に合わせて折り返した行のリストを返す（改行も尊重する）。"""
+    lcd = M5.Lcd
+    lines = []
+    for para in text.split("\n"):
+        cur = ""
+        for ch in para:
+            if lcd.textWidth(cur + ch) > width and cur:
+                lines.append(cur)
+                cur = ch
+            else:
+                cur += ch
+        lines.append(cur)
+    return lines
+
+
+def draw_icon(app, x, y, size, fg, bg):
+    """アプリのアイコンを描く。読めなければ頭文字の四角で代わりにする。"""
+    lcd = M5.Lcd
+    path = app["dir"] + "/" + app["icon"]
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        # SD 上のファイルも確実に読めるよう、パスではなく中身を渡す
+        lcd.drawImage(data, x, y, size, size)
+        return
+    except Exception as e:  # noqa: BLE001
+        print("icon:", path, e)
+    lcd.fillRoundRect(x, y, size, size, size // 8, fg)
+    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.setTextSize(2)
+    lcd.setTextColor(bg, fg)
+    lcd.drawCenterString(app["name"][:1].upper(), x + size // 2, y + size // 2 - 24)
+    lcd.setTextSize(1)
+
+
+def battery():
+    """電池残量（%）。取れなければ None。"""
+    try:
+        v = M5.Power.getBatteryLevel()
+        return v if 0 <= v <= 100 else None
+    except Exception:  # noqa: BLE001
+        return None

@@ -1,0 +1,209 @@
+# m5-launcher: 端末の判別・microSD・アプリ一覧・起動
+#
+# アプリの置き場所:
+#   /flash/apps/<id>/   ファームに同梱される内蔵アプリ（同期アプリなど）
+#   /sd/apps/<id>/      microSD 上のアプリ（同期アプリが配信元から入れる）
+# 同じ id のアプリが両方にある場合は microSD 側を優先する。
+#
+# 各アプリのディレクトリには app.json と、起動ファイル（既定は main.py）を置く。
+
+import M5
+import gc
+import json
+import os
+import sys
+
+FLASH_APPS = "/flash/apps"
+SD_APPS = "/sd/apps"
+SD_MOUNT = "/sd"
+
+_NVS_NS = "m5launcher"
+_current_app = None
+
+
+# ---------------------------------------------------------------- 端末
+
+
+def device():
+    """端末の種類を "core2" / "paper" で返す。それ以外は "unknown"。"""
+    b = M5.getBoard()
+    if b == M5.BOARD.M5StackCore2:
+        return "core2"
+    if b == M5.BOARD.M5Paper:
+        return "paper"
+    return "unknown"
+
+
+# ---------------------------------------------------------------- microSD
+
+# microSD は画面と同じ SPI バスにつながっているため、画面の初期化
+# （M5.begin）の後にマウントする。SPI ホストの割り当てが版によって
+# 違っても動くよう、候補を順に試す。
+_SD_PINS = {
+    "core2": dict(sck=18, miso=38, mosi=23, cs=4),
+    "paper": dict(sck=14, miso=13, mosi=12, cs=4),
+}
+
+
+def _is_dir(path):
+    try:
+        return os.stat(path)[0] & 0x4000 != 0
+    except OSError:
+        return False
+
+
+def mount_sd(dev=None):
+    if _is_dir(SD_APPS) or "sd" in os.listdir("/"):
+        return True
+    pins = _SD_PINS.get(dev or device())
+    if pins is None:
+        return False
+    import machine
+
+    for slot in (2, 3):
+        try:
+            sd = machine.SDCard(slot=slot, width=1, freq=20000000, **pins)
+            os.mount(sd, SD_MOUNT)
+            return True
+        except Exception as e:  # noqa: BLE001  カードなし・初期化失敗
+            print("sd: slot", slot, "failed:", e)
+    return False
+
+
+# ---------------------------------------------------------------- アプリ一覧
+
+
+def _load_app(base, name):
+    d = base + "/" + name
+    try:
+        with open(d + "/app.json") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None
+    meta["id"] = meta.get("id") or name
+    meta["dir"] = d
+    meta.setdefault("name", name)
+    meta.setdefault("entry", "main.py")
+    meta.setdefault("icon", "icon.png")
+    return meta
+
+
+def list_apps(dev):
+    """この端末で動くアプリの一覧を返す（表示順に並べ替え済み）。"""
+    apps = {}
+    for base in (FLASH_APPS, SD_APPS):  # 後から読んだ microSD 側が上書きする
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for name in names:
+            if name.startswith("."):
+                continue
+            meta = _load_app(base, name)
+            if meta is None:
+                continue
+            devs = meta.get("devices")
+            if devs and dev not in devs:
+                continue
+            apps[meta["id"]] = meta
+    result = list(apps.values())
+    result.sort(key=lambda a: (a.get("order", 100), a["name"]))
+    return result
+
+
+# ---------------------------------------------------------------- 最後に起動したアプリ
+
+
+def get_last():
+    import esp32
+
+    buf = bytearray(64)
+    try:
+        n = esp32.NVS(_NVS_NS).get_blob("last", buf)
+    except OSError:
+        return None
+    return buf[:n].decode()
+
+
+def set_last(app_id):
+    import esp32
+
+    nvs = esp32.NVS(_NVS_NS)
+    if app_id:
+        nvs.set_blob("last", app_id.encode())
+    else:
+        try:
+            nvs.erase_key("last")
+        except OSError:
+            pass
+    nvs.commit()
+
+
+# ---------------------------------------------------------------- 起動と終了
+
+
+def app_dir():
+    """実行中のアプリのディレクトリ（アプリから使う）。"""
+    return _current_app["dir"] if _current_app else None
+
+
+def home():
+    """ランチャーに戻る。状態を残さないよう再起動する。"""
+    import machine
+
+    machine.reset()
+
+
+def launch(app):
+    """アプリを実行する。終わったらランチャーへ戻る。"""
+    global _current_app
+    _current_app = app
+    set_last(app["id"])
+
+    d = app["dir"]
+    entry = app["entry"]
+    sys.path.insert(0, d)
+    os.chdir(d)
+    M5.Lcd.clear()
+    gc.collect()
+
+    try:
+        if entry.endswith(".py"):
+            with open(entry) as f:
+                src = f.read()
+            g = {"__name__": "__main__", "__file__": d + "/" + entry}
+            exec(src, g)
+        else:
+            # .mpy は exec できないので、モジュールとして読み込む
+            __import__(entry.rsplit(".", 1)[0])
+    except KeyboardInterrupt:
+        # REPL（mpremote など）から止めたときは、そのまま REPL に落とす
+        raise
+    except SystemExit:
+        pass
+    except Exception as e:  # noqa: BLE001
+        _show_error(app, e)
+    home()
+
+
+def _show_error(app, e):
+    import io
+
+    buf = io.StringIO()
+    sys.print_exception(e, buf)
+    text = buf.getvalue()
+    print(text)
+    try:
+        with open(SD_MOUNT + "/launcher_error.txt", "w") as f:
+            f.write(app["id"] + "\n" + text)
+    except OSError:
+        pass
+
+    from .console import Console
+
+    c = Console(title="エラー: " + app["name"])
+    for line in text.split("\n")[-12:]:
+        c.print(line)
+    c.print("")
+    c.print("押す/触るとランチャーへ戻ります")
+    c.wait_input()

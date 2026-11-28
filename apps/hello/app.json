@@ -1,0 +1,6 @@
+{
+  "name": "Hello",
+  "description": "サンプルアプリ",
+  "version": 1,
+  "devices": ["core2", "paper"]
+}
