@@ -12,8 +12,8 @@ SUB = 0x555555
 
 HEADER_H = 72
 MARGIN = 32
-BTN_H = 70
-GAP = 12
+BTN_H = 64
+GAP = 10
 
 
 def _touch():
