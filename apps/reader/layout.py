@@ -1,0 +1,189 @@
+# リーダー: 本文を画面の大きさに合わせてページに割る
+#
+# 本文は UTF-8 の bytes のまま、バイト位置で扱う（MicroPython の str は添字が遅いため）。
+# 1 ページは「始まりの位置」から決まるので、前のページは覚えておくか、
+# 少し前の段落の頭から割り直して求める。
+
+import M5
+
+# 行の頭に来てはいけない字（行末にはみ出して置く）
+_NO_START = set()
+for _c in "、。，．・：；？！ー－…‥」』）〕］｝〉》】〟’”ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ":
+    _NO_START.add(_c.encode())
+for _c in ",.:;!?)]}":
+    _NO_START.add(_c.encode())
+
+
+class Page:
+    __slots__ = ("kind", "start", "next", "lines", "ref")
+
+    def __init__(self, kind, start, nxt, lines=None, ref=None):
+        self.kind = kind  # "text" / "image"
+        self.start = start
+        self.next = nxt
+        self.lines = lines  # [(始まり, 終わり), …]
+        self.ref = ref  # 画像の参照
+
+
+def skip_blank(buf, i):
+    """ページの頭の改行・改ページを飛ばした位置。"""
+    n = len(buf)
+    while i < n and buf[i] in (0x0A, 0x0C, 0x20):
+        i += 1
+    return i
+
+
+class Layout:
+    def __init__(self, width, rows, font):
+        self.width = width
+        self.rows = rows
+        self.font = font
+        self.widths = {}
+
+    def _measure(self, ch):
+        lcd = M5.Lcd
+        try:
+            s = ch.decode()
+        except UnicodeError:
+            s = "?"
+        if s == "\t":
+            s = "  "
+        elif ch[0] < 0x20:
+            return 0
+        lcd.setFont(self.font)
+        w = lcd.textWidth(s)
+        self.widths[ch] = w
+        return w
+
+    def page(self, buf, off):
+        """off から始まるページ。もうページが無ければ None。"""
+        n = len(buf)
+        i = skip_blank(buf, off)
+        if i >= n:
+            return None
+        if buf[i] == 0x01:
+            e = buf.find(b"\x02", i)
+            if e < 0:
+                e = n
+            return Page("image", off, e + 1, ref=buf[i + 1 : e])
+        widths = self.widths
+        width = self.width
+        rows = self.rows
+        lines = []
+        ls = i
+        w = 0
+        brk = ls  # 英文を単語の切れ目で折り返すための、最後の空白の次の位置
+        brk_w = 0
+        while True:
+            if i >= n:
+                if i > ls:
+                    lines.append((ls, i))
+                return Page("text", off, n, lines)
+            b = buf[i]
+            if b == 0x0A:
+                lines.append((ls, i))
+                i += 1
+                ls = brk = i
+                w = 0
+                if len(lines) >= rows:
+                    return Page("text", off, i, lines)
+                continue
+            if b == 0x0C or b == 0x01:
+                if i > ls:
+                    lines.append((ls, i))
+                return Page("text", off, i, lines)
+            if b < 0x80:
+                k = 1
+            elif b >= 0xF0:
+                k = 4
+            elif b >= 0xE0:
+                k = 3
+            elif b >= 0xC0:
+                k = 2
+            else:
+                k = 1
+            ch = buf[i : i + k]
+            cw = widths.get(ch)
+            if cw is None:
+                cw = self._measure(ch)
+            if w + cw > width and i > ls:
+                if b == 0x20:
+                    # 行末の空白は捨てて、次の行は空白の後から
+                    lines.append((ls, i))
+                    i += 1
+                    ls = brk = i
+                    w = 0
+                    if len(lines) >= rows:
+                        return Page("text", off, i, lines)
+                    continue
+                if b < 0x80 and brk > ls:
+                    # 英単語の途中なら、単語の前で折り返す
+                    lines.append((ls, brk))
+                    w -= brk_w
+                    ls = brk
+                    if len(lines) >= rows:
+                        return Page("text", off, ls, lines)
+                    continue
+                if ch in _NO_START:
+                    # 句読点や閉じかっこは行末にはみ出させる
+                    i += k
+                    lines.append((ls, i))
+                    if i < n and buf[i] == 0x0A:
+                        i += 1
+                    ls = brk = i
+                    w = 0
+                    if len(lines) >= rows:
+                        return Page("text", off, i, lines)
+                    continue
+                lines.append((ls, i))
+                ls = brk = i
+                w = 0
+                if len(lines) >= rows:
+                    return Page("text", off, i, lines)
+            w += cw
+            i += k
+            if b == 0x20 or b >= 0x80:
+                # 空白の後と、日本語の字の後ろは折り返してよい
+                brk = i
+                brk_w = w
+
+    def prev_start(self, buf, off, chain):
+        """off のページの 1 つ前のページの始まり。無ければ None。
+
+        chain は {ページの始まり: 前のページの始まり} で、分かったものを足していく。
+        """
+        if skip_blank(buf, 0) >= off:
+            return None
+        if off in chain:
+            return chain[off]
+        # 前のページを含むくらい前の段落の頭から割り直す
+        window = max(4096, self.rows * (self.width // 6) * 3 * 2)
+        if off <= 65536:
+            anchor = 0
+        else:
+            lo = off - window
+            nl = buf.rfind(b"\n", max(0, lo - window), lo)
+            if nl >= 0:
+                anchor = nl + 1
+            else:
+                anchor = lo
+                while anchor < off and buf[anchor] & 0xC0 == 0x80:
+                    anchor += 1
+            m = buf.rfind(b"\x01", 0, anchor)
+            if m >= 0 and buf.find(b"\x02", m) >= anchor:
+                anchor = m  # 画像の印の途中から始めない
+        p = anchor
+        last = None
+        while True:
+            pg = self.page(buf, p)
+            if pg is None:
+                return last
+            if pg.next >= off or pg.next <= p:
+                return p
+            chain[pg.next] = p
+            last = p
+            p = pg.next
+
+    def last_start(self, buf, chain):
+        """章の最後のページの始まり。ページが無ければ None。"""
+        return self.prev_start(buf, len(buf) + 1, chain)

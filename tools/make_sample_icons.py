@@ -45,3 +45,13 @@ for x,up in ((c-14*S,True),(c+14*S,False)):
     tip,bs=(y0,y0+14*S) if up else (y1,y1-14*S)
     d.polygon([(x,tip),(x-11*S,bs),(x+11*S,bs)],fill=P)
 save(im,"apps/fileserver/icon.png")
+# reader: 開いた本
+im,d=base((235,87,87)); P=(235,87,87)
+d.polygon([(c,c-26*S),(c-46*S,c-36*S),(c-46*S,c+30*S),(c,c+40*S)],fill=W)
+d.polygon([(c,c-26*S),(c+46*S,c-36*S),(c+46*S,c+30*S),(c,c+40*S)],fill=W)
+d.line([(c,c-26*S),(c,c+40*S)],fill=P,width=4*S)
+for k in range(3):
+    y=c-14*S+k*14*S
+    d.line([(c-36*S,y-4*S),(c-10*S,y+2*S)],fill=P,width=3*S)
+    d.line([(c+10*S,y+2*S),(c+36*S,y-4*S)],fill=P,width=3*S)
+save(im,"apps/reader/icon.png")

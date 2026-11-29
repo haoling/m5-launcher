@@ -42,6 +42,7 @@ firmware/          ファームのビルド（uiflow-version.txt で UIFlow2 の
 tools/
   build_site.py    Pages に載せるサイトを組み立てる
   push.sh          開発用: USB でつないだ端末へ直接書き込む
+  make_sjis_table.py  リーダーの Shift_JIS 変換表（apps/reader/sjis.bin）を作る
 sdcard/config/     microSD に置く設定ファイルの例
 ```
 
@@ -87,6 +88,26 @@ apps/clock/
 - 端末の種類は `launcher.device()` で `"core2"` / `"paper"` が取れます。
 - 例外で止まると、ランチャーがエラーを画面に出し、`/sd/launcher_error.txt` にも残します。
 
+## リーダー（`apps/reader`）
+
+microSD のテキスト・EPUB・PDF・画像を読むアプリです。一覧からファイルを選んで開きます（`/sd/books` があればそこから始まります）。
+
+| 種類 | できること |
+|---|---|
+| テキスト（.txt など） | UTF-8 / Shift_JIS / UTF-16 を自動で見分ける。青空文庫のルビ《》・注記［＃］は外す |
+| EPUB | XHTML のタグを外して本文にする（ルビの読みは出さない）。挿絵や、画像だけの本（マンガ）は画像のページになる。CSS（縦書きなど）は使わない |
+| PDF | ページの大半が画像なら画像を出す（JPEG と白黒・グレーの画像）。そうでなければ文字を取り出して画面の幅で流し直す。暗号化・JPEG 2000・CCITT の画像は不可 |
+| 画像（JPEG / PNG / BMP） | 画面に合わせて表示し、同じフォルダの前後の画像へめくれる。プログレッシブ JPEG は不可 |
+
+操作:
+
+- 画面の右 1/3 を触ると前のページ、左 2/3 を触ると次のページ。
+- 長押しでメニュー（文字の大きさ・先頭へ・10% 移動・ファイル一覧へ・ランチャーへ）。
+- Core2 のボタン: A 次のページ / B メニュー / C 前のページ。Paper のダイヤル: 上 前 / 押し込み メニュー / 下 次。
+- 読んでいた位置は `/sd/config/reader.json` に残り、次に開くと続きから読めます。
+
+Shift_JIS の変換表 `apps/reader/sjis.bin` は `tools/make_sjis_table.py` で作ります。
+
 ## microSD の中身
 
 ```
@@ -94,6 +115,8 @@ apps/clock/
 /config/wifi.json        Wi-Fi の設定（同期アプリが使う）
 /config/launcher.json    配信元の URL（省略時は https://haoling.github.io/m5-launcher/）
 /config/shutdown.jpg     M5Paper で電源を切るときに表示する画像（省略可）
+/config/reader.json      リーダーの設定と読んでいた位置
+/books/                  リーダーが最初に開くフォルダ（省略可）
 /launcher_error.txt      最後に起きたアプリのエラー
 ```
 
