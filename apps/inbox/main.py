@@ -1,15 +1,14 @@
 # 受け取り箱: ブラウザから送られたファイルを受け取って microSD に入れる
 #
 # Cloudflare Workers の受け取り箱（workers/inbox）に、この端末あてのファイルが届いていたら
-# 取り込み、箱から消す。起動している間は待ち受け、新しく届いたものもその場で取り込む。
+# 取り込み、箱から消して終わる（待ち受けはしない。届いたかどうかは、もう一度起動して確かめる）。
 # 画面の QR コードをスマホで読み取ると、この端末へ送る送信ページ（Pages の send.html）が開く。
 #
 # 設定（microSD の /sd/config/inbox.json。無くてもよい）:
 #   {
 #     "server": "https://m5-inbox.poko.be/",  受け取り箱の URL（省略時はこの値）
 #     "dest": "/books",                        取り込む先のフォルダ（省略時は /books）
-#     "name": "M5Paper",                       送信ページに出す名前（省略時は機種名）
-#     "wait_minutes": 10                       待ち受ける時間（0 なら届いていた分だけ取り込んで終わる）
+#     "name": "M5Paper"                        送信ページに出す名前（省略時は機種名）
 #   }
 # 端末 ID（id）と受け取り鍵（key）は初回に作って同じファイルに書き足す。
 # 端末 ID は Crockford の base32 の 12 文字（最後の 1 文字はチェック文字）で、QR コードの下に
@@ -32,7 +31,6 @@ DEFAULT_SERVER = "https://m5-inbox.poko.be/"
 DEFAULT_PAGES = "https://haoling.github.io/m5-launcher/"
 CONF = "/sd/config/inbox.json"
 SEEN = "/sd/config/inbox_seen.json"  # 受け取った fid（KV の一覧が遅れて古いものを返しても二重に取り込まない）
-POLL_MS = 20000
 
 con = Console(title="受け取り箱")
 
@@ -287,16 +285,6 @@ def draw_qr(conf):
     print("send:", url)
 
 
-def stop_requested():
-    M5.update()
-    if M5.BtnA.wasPressed() or M5.BtnB.wasPressed() or M5.BtnC.wasPressed():
-        return True
-    try:
-        return M5.Touch.getCount() > 0
-    except Exception:  # noqa: BLE001
-        return False
-
-
 # ---------------------------------------------------------------- 受け取り
 
 
@@ -355,37 +343,18 @@ def main():
     prune(seen)
     total = receive(conf, seen)
 
-    minutes = conf.get("wait_minutes", 10)
-    if not minutes:
-        con.print("受け取り %d 件" % total)
-        return
-    con.print("待ち受け中（%d 分）" % minutes)
-    con.print("押す/触ると終わります")
-    end = time.ticks_add(time.ticks_ms(), int(minutes * 60000))
-    next_poll = time.ticks_add(time.ticks_ms(), POLL_MS)
-    errors = 0
-    while time.ticks_diff(end, time.ticks_ms()) > 0:
-        if stop_requested():
-            return True
-        if time.ticks_diff(time.ticks_ms(), next_poll) >= 0:
-            try:
-                total += receive(conf, seen)
-                errors = 0
-            except Exception as e:  # noqa: BLE001  一時的な失敗は次の回にやり直す
-                errors += 1
-                con.print("エラー: " + str(e))
-                if errors >= 5:
-                    break
-            next_poll = time.ticks_add(time.ticks_ms(), POLL_MS)
-        time.sleep_ms(30)
-    con.print("終わりました（受け取り %d 件）" % total)
+    con.print("受け取り %d 件" % total)
 
 
 try:
-    stopped = main()
+    main()
 except Exception as e:  # noqa: BLE001
-    stopped = False
     con.print("エラー: " + str(e))
-if not stopped:  # 押して終わらせたときは、そのまま戻る
-    con.print("押す/触るとランチャーへ戻ります")
-    con.wait_input(timeout_ms=15000)
+# 起動したときのボタン・タッチが残っていて、すぐ戻ってしまわないよう、少しの間の入力は捨てる
+_t0 = time.ticks_ms()
+while time.ticks_diff(time.ticks_ms(), _t0) < 500:
+    M5.update()
+    time.sleep_ms(20)
+# QR コードと端末 ID を見ながらペアリングできるよう、少し長めに画面を残す
+con.print("押す/触るとランチャーへ戻ります")
+con.wait_input(timeout_ms=60000)
