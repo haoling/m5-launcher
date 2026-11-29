@@ -599,7 +599,8 @@ NEXT_HOUR_FROM = 50  # この分から次の時で言う（49 分までは今の
 def phrase(hour, minute, width):
     """「今は minute 分から width 分の間のどこか」を言葉にした 2 行。
 
-    NEXT_HOUR_FROM 分（50 分）からは次の時で言い（「午後4時まで あと10分」「もうすぐ 午後4時」）、
+    NEXT_HOUR_FROM 分（50 分）からは次の時で言い（「午後4時まで あと10分」、次に描き直すときに
+    次の時になっているなら「もうすぐ 午後4時」）、
     それより前は今の時で言う（次の時がまだ遠いうちに「午後4時まで あと20分」のように言うと、
     「午後4時」と見間違えやすい）。
     """
@@ -610,7 +611,8 @@ def phrase(hour, minute, width):
     if minute == 30:
         return [_hour_words(hour), "半すぎ"]
     if minute >= NEXT_HOUR_FROM:
-        if 60 - minute <= 5:
+        if minute + width >= 60:
+            # 次に描き直すときには次の時になっている（5 分ごとの 55 分、10 分ごとの 50 分）
             return ["もうすぐ", _hour_words(hour + 1)]
         return [_hour_words(hour + 1) + "まで", "あと%d分" % (60 - minute)]
     return [_hour_words(hour), "%d分すぎ" % minute]
