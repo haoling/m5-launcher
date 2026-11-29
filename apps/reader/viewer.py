@@ -249,9 +249,16 @@ class Reader:
         self.turns += 1
         full = self.full or self.turns % FULL_REFRESH == 0
         self.full = False
+        if full and ui.PAPER:
+            # 残像を消すときは、まず画面全体を白にして quality（点滅させる書き換え）で消す。
+            # 本文まで quality で描くと、なめらかなフォントの縁の灰色が薄く出て、字が
+            # かすれて見える（text で描いたページより細く見える）ので、本文は text で描く
+            ui.begin("quality")
+            M5.Lcd.fillScreen(s.bg)
+            ui.end()
         # ページはキャンバスに描いてから、まとめて画面に送る（ui.page_gfx() を参照）
         g = ui.page_gfx()
-        ui.begin("quality" if full else "text")
+        ui.begin("text" if ui.PAPER else "quality")
         g.fillScreen(s.bg)
         self._header(g)
         # 下の端: 進み具合
