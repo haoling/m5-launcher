@@ -3,10 +3,12 @@ name: Build and deploy Pages
 # main に push すると、ファームのビルド → サイトの組み立て → GitHub Pages への公開 を行う。
 # ファームは device/・内蔵アプリ（app.json に "builtin": true のもの）・firmware/ が変わったときだけ
 # 作り直す（それ以外はキャッシュを使う）。内蔵でないアプリは Pages から配信するのでファームには入らない。
+# PR ではファームのビルドだけを行い、マージ前にビルドが通るかを確かめる（公開はしない）。
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -15,8 +17,9 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  # main は公開を途中で止めないよう順番に、PR は新しい push が来たら古いビルドを止める
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.ref) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   firmware:
@@ -72,9 +75,26 @@ jobs:
             build/uiflow-micropython/esp-idf
           key: idf-v5.5.5-${{ hashFiles('firmware/uiflow-version.txt') }}
 
+      # コンパイル結果を ccache で使い回す（UIFlow2 の大部分は毎回同じなので、ほぼ全部当たる）
+      - name: Cache ccache
+        if: steps.fw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.device }}-${{ hashFiles('firmware/uiflow-version.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ matrix.device }}-${{ hashFiles('firmware/uiflow-version.txt') }}-
+
       - name: Build firmware
         if: steps.fw-cache.outputs.cache-hit != 'true'
-        run: firmware/build.sh ${{ matrix.board }} build/firmware/${{ matrix.device }}.bin
+        env:
+          IDF_CCACHE_ENABLE: "1"
+          CCACHE_MAXSIZE: 1G
+        run: |
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          ccache -z
+          firmware/build.sh ${{ matrix.board }} build/firmware/${{ matrix.device }}.bin
+          ccache -s
 
       - uses: actions/upload-artifact@v4
         with:
@@ -84,6 +104,7 @@ jobs:
 
   site:
     needs: firmware
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -109,6 +130,7 @@ jobs:
 
   deploy:
     needs: site
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
