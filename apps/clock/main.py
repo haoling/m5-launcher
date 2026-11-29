@@ -83,10 +83,11 @@ def wait_until(utc):
     return False
 
 
-def run_clock(cfg, usb=False, wake=False):
+def run_clock(cfg, usb=False, wake=False, clean=False):
     """時計を描いて電源を切る。USB 給電中なら起きたまま描き直し、触られたら戻る。
 
     wake はアラームで電源が入ったとき True（前回描いた絵が画面に残っている）。
+    clean なら、最初に描く前に画面全体を点滅させて残像を消す（設定画面から戻ったとき）。
     """
     image = load_image(cfg)
     soft = cfg.get("refresh") != "full"
@@ -106,6 +107,10 @@ def run_clock(cfg, usb=False, wake=False):
             f = face.Frame(cfg, start, end, usb)
             if not soft or prev is None or f.day != prev.day:
                 # 初めて・設定を変えた後・日付が変わったときは、画面全体をきれいに描く
+                if clean:
+                    face.set_rotation(f.lay.get("land", False))
+                    ui.full_refresh()
+                    clean = False
                 f = face.render(cfg, start, end, image, usb, "quality")
             else:
                 # 毎時 0 分は、文字盤のまわりだけ点滅させて残像を消す
@@ -218,6 +223,7 @@ def sync_time():
 
 def settings(cfg):
     """設定画面。"start" か "home" を返す。"""
+    clean = True  # 時計から開いたときは、画面全体を点滅させて残像を消してからメニューを描く
     while True:
         face.set_rotation(False)
         items = [
@@ -231,7 +237,8 @@ def settings(cfg):
             "時刻を合わせる（Wi-Fi）",
             "ランチャーへ",
         ]
-        i = ui.menu("時計", status_lines(), items, MENU_TIMEOUT_MS)
+        i = ui.menu("時計", status_lines(), items, MENU_TIMEOUT_MS, clean)
+        clean = False
         if i is None or i == -1 or i == 0:
             return "start"
         if i == 1:
@@ -278,7 +285,7 @@ def main():
             core.set_resume(None)
             power.disarm_alarm()
             return
-        usb = run_clock(cfg, usb)
+        usb = run_clock(cfg, usb, clean=True)
 
 
 main()
