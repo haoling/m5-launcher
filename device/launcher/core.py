@@ -110,6 +110,101 @@ def list_apps(dev):
             apps[meta["id"]] = meta
     result = list(apps.values())
     result.sort(key=lambda a: (a.get("order", 100), a["name"]))
+    return _apply_layout(result)
+
+
+# ---------------------------------------------------------------- 並び順と非表示
+#
+# /sd/config/apps.json でアプリの並び順と非表示を決める:
+#   {"apps": [{"id": "sync", "name": "アプリ同期", "hidden": false}, ...]}
+# - 配列の順に表示する。"hidden": true のアプリは出さない。
+# - 配列に無いアプリは、app.json の order の順で後ろに足して表示し、ファイルを書き直す。
+# - 配列にあって今は入っていないアプリは、設定を残したまま飛ばす。
+# - "name" は人が読むためのもので、読むときは使わない（書き直すときに今の名前にする）。
+# - 要素は "sync" のような文字列だけでもよい（書き直すと上の形になる）。
+
+LAYOUT_FILE = SD_MOUNT + "/config/apps.json"
+
+
+def _load_layout():
+    """[{"id": ..., ...}, ...] を返す。ファイルが無いか壊れていれば None。"""
+    try:
+        with open(LAYOUT_FILE) as f:
+            conf = json.load(f)
+    except (OSError, ValueError):
+        return None
+    items = conf.get("apps") if isinstance(conf, dict) else conf
+    if not isinstance(items, list):
+        return None
+    result = []
+    seen = set()
+    for it in items:
+        if isinstance(it, str):
+            it = {"id": it}
+        if not isinstance(it, dict) or not isinstance(it.get("id"), str):
+            continue
+        if it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        result.append(it)
+    return result
+
+
+def _entry_json(it):
+    # MicroPython の dict は順番を保たないので、id・name・hidden の順に自分で並べる
+    parts = ['"id": ' + json.dumps(it["id"])]
+    if "name" in it:
+        parts.append('"name": ' + json.dumps(it["name"]))
+    parts.append('"hidden": ' + ("true" if it.get("hidden") else "false"))
+    for k in sorted(it):
+        if k not in ("id", "name", "hidden"):
+            parts.append(json.dumps(k) + ": " + json.dumps(it[k]))
+    return "{" + ", ".join(parts) + "}"
+
+
+def _save_layout(items):
+    if not _is_dir(SD_MOUNT):
+        return
+    try:
+        os.mkdir(SD_MOUNT + "/config")
+    except OSError:
+        pass
+    text = '{\n  "apps": [\n    ' + ",\n    ".join(_entry_json(it) for it in items) + "\n  ]\n}\n"
+    try:
+        with open(LAYOUT_FILE, "w") as f:
+            f.write(text)
+        print("launcher: wrote", LAYOUT_FILE)
+    except OSError as e:
+        print("launcher: cannot write", LAYOUT_FILE, e)
+
+
+def _apply_layout(apps):
+    """apps（order 順）を apps.json の順に並べ替え、非表示のものを除く。"""
+    if not _is_dir(SD_MOUNT):
+        return apps  # microSD が無ければ設定も無いので、そのまま
+    items = _load_layout()
+    changed = items is None
+    if items is None:
+        items = []
+    by_id = {a["id"]: a for a in apps}
+    listed = set()
+    for it in items:
+        listed.add(it["id"])
+        a = by_id.get(it["id"])
+        if a is not None and it.get("name") != a["name"]:
+            it["name"] = a["name"]
+            # 名前だけの違いでは書き直さない（毎回書かないように）
+    for a in apps:
+        if a["id"] not in listed:
+            items.append({"id": a["id"], "name": a["name"], "hidden": False})
+            changed = True
+    if changed:
+        _save_layout(items)
+    result = []
+    for it in items:
+        a = by_id.get(it["id"])
+        if a is not None and not it.get("hidden"):
+            result.append(a)
     return result
 
 
