@@ -83,17 +83,18 @@
 
   <h2>送り先</h2>
   <div id="pairHelp" class="warn" hidden>
-    まだ端末がありません。端末で「受け取り箱」アプリを起動し、画面の QR コードをスマホのカメラで読み取ってください。
-    PC では、QR コードの URL か、端末 ID を下に貼っても追加できます。
+    まだ端末がありません。端末で「受け取り箱」アプリを起動し、画面の QR コードをスマホのカメラで読み取るか、
+    QR コードの下に出ている端末 ID（<code>ABCD-EFGH-JKMN</code> のような 12 文字）を下に入力してください。
   </div>
   <div class="row">
     <select id="device" style="min-width:16em"></select>
     <button class="btn sub" id="forget">この端末を忘れる</button>
   </div>
   <p class="row" style="margin-top:10px">
-    <input type="text" id="pairText" placeholder="QR コードの URL か端末 ID を貼って追加" style="flex:1;min-width:16em">
+    <input type="text" id="pairText" placeholder="端末 ID（例: ABCD-EFGH-JKMN）か QR コードの URL" autocomplete="off" autocapitalize="characters" spellcheck="false" style="flex:1;min-width:16em;font-family:var(--mono)">
     <button class="btn sub" id="pairBtn">追加</button>
   </p>
+  <p class="muted" id="pairMsg"></p>
   <p class="row"><b>入れる先:</b> microSD の <code>/books/</code><input type="text" id="dir" placeholder="（空なら /books の直下）" style="flex:1;min-width:12em"></p>
   <p class="muted">端末側の設定（<code>/config/inbox.json</code> の <code>dest</code>）を変えていれば、そのフォルダの下になります。</p>
 
@@ -114,7 +115,7 @@
 
 <script type="module">
   import {
-    loadDevices, rememberDevice, forgetDevice, parsePairing,
+    loadDevices, rememberDevice, forgetDevice, parsePairing, formatId,
     deviceInfo, listFiles, cancelFile, sendFile, MAX_SIZE,
   } from "./inbox.js";
 
@@ -129,7 +130,7 @@
     for (const d of devices) {
       const o = document.createElement("option");
       o.value = d.id;
-      o.textContent = `${d.name || "（名前を確認中）"} — ${d.id.slice(0, 6)}…`;
+      o.textContent = `${d.name || "（名前を確認中）"} — ${formatId(d.id)}`;
       $("device").appendChild(o);
     }
     if (select) $("device").value = select;
@@ -142,15 +143,18 @@
   }
 
   async function addDevice(dev) {
+    $("pairMsg").textContent = "確認しています…";
     try {
       const info = await deviceInfo(dev);
       dev.name = info.name;
     } catch (e) {
-      alert("端末が見つかりません: " + e.message + "\n端末で受け取り箱アプリを一度起動してから、やり直してください。");
-      return;
+      $("pairMsg").textContent = "端末が見つかりません（" + e.message + "）。端末 ID を確かめるか、端末で受け取り箱アプリを一度起動してから、やり直してください。";
+      return false;
     }
+    $("pairMsg").textContent = `${dev.name}（${formatId(dev.id)}）を追加しました`;
     devices = rememberDevice(dev);
     renderDevices(dev.id);
+    return true;
   }
 
   async function refresh() {
@@ -229,10 +233,11 @@
   }
 
   // QR コードから開いたとき（#d=...）は、その端末を覚えてから URL の # を消す
-  const fromHash = parsePairing(location.hash);
-  if (fromHash) {
+  if (location.hash.includes("d=")) {
+    const r = parsePairing(location.hash);
     history.replaceState(null, "", location.pathname + location.search);
-    addDevice(fromHash);
+    if (r.dev) addDevice(r.dev);
+    else $("pairMsg").textContent = "QR コードの端末 ID が読み取れません: " + r.error;
   }
   renderDevices();
 
@@ -245,12 +250,16 @@
       renderDevices();
     }
   });
-  $("pairBtn").addEventListener("click", () => {
-    const dev = parsePairing($("pairText").value.trim());
-    if (!dev) return alert("端末 ID が読み取れません");
-    $("pairText").value = "";
-    addDevice(dev);
-  });
+  async function pair() {
+    const r = parsePairing($("pairText").value);
+    if (r.error) {
+      $("pairMsg").textContent = "端末 ID: " + r.error;
+      return;
+    }
+    if (await addDevice(r.dev)) $("pairText").value = "";
+  }
+  $("pairBtn").addEventListener("click", pair);
+  $("pairText").addEventListener("keydown", (ev) => { if (ev.key === "Enter") pair(); });
   $("textBtn").addEventListener("click", () => {
     const text = $("text").value.replace(/\r\n?/g, "\n");
     if (!text.trim()) return;

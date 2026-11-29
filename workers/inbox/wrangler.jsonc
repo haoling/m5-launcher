@@ -8,6 +8,10 @@
   "workers_dev": true,
   // id を書かないと、初回の deploy で wrangler が名前空間を作る
   "kv_namespaces": [{ "binding": "INBOX" }],
+  // 端末 ID を使うリクエストの回数制限（IP ごと・1 分あたり）。namespace_id はアカウントの中で一意な整数
+  "ratelimits": [
+    { "name": "RATE_LIMIT", "namespace_id": "5170", "simple": { "limit": 60, "period": 60 } }
+  ],
   "vars": {
     "TTL_DAYS": "3",   // 受け取られなかったファイルを消すまでの日数
     "MAX_FILES": "50"  // 1 台の箱に入れられる件数

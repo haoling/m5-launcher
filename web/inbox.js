@@ -2,10 +2,43 @@
 //
 // ペアリングした端末は localStorage に { id, server, name } の配列で覚える。
 // 端末の QR コードは send.html#d=<端末ID>[&s=<受け取り箱の URL>] を開く。
+//
+// 端末 ID は Crockford の base32（0-9 と I・L・O・U を除く英大文字）12 文字で、最後の 1 文字は
+// チェック文字（Luhn mod 32）。画面では ABCD-EFGH-JKMN のように 4 文字ずつ区切って出す。
 
 export const DEFAULT_SERVER = "https://m5-inbox.poko.be/";
 export const MAX_SIZE = 25 * 1024 * 1024;
 const STORE = "m5inbox.devices";
+const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** 手で打った端末 ID を正規化する（小文字・区切り・まぎらわしい字を直す）。 */
+export function normalizeId(text) {
+  return String(text || "")
+    .toUpperCase()
+    .replace(/[\s\-_.]/g, "")
+    .replace(/O/g, "0")
+    .replace(/[IL]/g, "1")
+    .replace(/U/g, "V");
+}
+
+/**
+ * 端末 ID を確かめる。正しければ null、違えばその理由を返す。
+ * チェック文字で、1 文字の打ち間違いと、となりどうしの入れ替えのほとんどが分かる。
+ */
+export function checkId(id) {
+  if (id.length !== 12) return `12 文字です（今は ${id.length} 文字）`;
+  if ([...id].some((c) => !ALPHABET.includes(c))) return "使えない字が入っています";
+  let sum = 0;
+  let factor = 1;
+  for (let i = id.length - 1; i >= 0; i--) {
+    let add = factor * ALPHABET.indexOf(id[i]);
+    factor = factor === 2 ? 1 : 2;
+    sum += Math.floor(add / 32) + (add % 32);
+  }
+  return sum % 32 === 0 ? null : "打ち間違いがあるようです（端末の画面と見比べてください）";
+}
+
+export const formatId = (id) => id.match(/.{1,4}/g).join("-");
 
 const base = (dev) => (dev.server || DEFAULT_SERVER).replace(/\/?$/, "/") + "api/devices/" + dev.id;
 
@@ -35,14 +68,22 @@ export function forgetDevice(id) {
   return list;
 }
 
-/** "#d=...&s=..." や、送信ページの URL をまるごと貼ったものから端末を取り出す。 */
+/**
+ * "#d=...&s=..."・送信ページの URL・手で打った端末 ID のどれかから端末を取り出す。
+ * 戻り値: { dev: { id, server } } か { error: "理由" }
+ */
 export function parsePairing(text) {
-  const hash = String(text || "").split("#").pop();
-  const p = new URLSearchParams(hash);
-  let id = p.get("d");
-  if (!id && /^[a-z0-9]{20,40}$/.test(hash.trim())) id = hash.trim();
-  if (!id || !/^[a-z0-9]{20,40}$/.test(id)) return null;
-  return { id, server: p.get("s") || DEFAULT_SERVER };
+  text = String(text || "").trim();
+  let id = text;
+  let server = DEFAULT_SERVER;
+  if (text.includes("d=")) {
+    const p = new URLSearchParams(text.split("#").pop());
+    id = p.get("d") || "";
+    server = p.get("s") || DEFAULT_SERVER;
+  }
+  id = normalizeId(id);
+  const err = checkId(id);
+  return err ? { error: err } : { dev: { id, server } };
 }
 
 async function call(method, url, body) {

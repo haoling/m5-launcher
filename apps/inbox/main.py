@@ -12,6 +12,8 @@
 #     "wait_minutes": 10                       待ち受ける時間（0 なら届いていた分だけ取り込んで終わる）
 #   }
 # 端末 ID（id）と受け取り鍵（key）は初回に作って同じファイルに書き足す。
+# 端末 ID は Crockford の base32 の 12 文字（最後の 1 文字はチェック文字）で、QR コードの下に
+# ABCD-EFGH-JKMN のように出す。PC からは、送信ページにこれを打ち込んでペアリングする。
 # 別の端末の microSD にこのファイルを写すときは、id と key の行を消すこと（同じ箱を取り合ってしまう）。
 #
 # Wi-Fi の設定は同期アプリと同じ（/sd/config/wifi.json、無ければ UIFlow2 の設定）。
@@ -192,10 +194,40 @@ def random_text(n):
     return "".join(chars[b % 36] for b in os.urandom(n))
 
 
+ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford の base32（I・L・O・U を除く）
+
+
+def luhn_ok(text):
+    """Luhn mod 32。チェック文字まで含めて足すと 32 の倍数になる。"""
+    total = 0
+    factor = 1
+    for c in reversed(text):
+        add = factor * ALPHABET.index(c)
+        factor = 1 if factor == 2 else 2
+        total += add // 32 + add % 32
+    return total % 32 == 0
+
+
+def valid_id(text):
+    return isinstance(text, str) and len(text) == 12 and all(c in ALPHABET for c in text) and luhn_ok(text)
+
+
+def new_id():
+    """乱数 11 文字（55 ビット）+ チェック文字 1 文字。"""
+    body = "".join(ALPHABET[b % 32] for b in os.urandom(11))
+    for c in ALPHABET:
+        if luhn_ok(body + c):
+            return body + c
+
+
+def format_id(text):
+    return text[0:4] + "-" + text[4:8] + "-" + text[8:12]
+
+
 def load_conf():
     conf = load_json(CONF, {}) or {}
-    if not conf.get("id") or not conf.get("key"):
-        conf["id"] = random_text(24)
+    if not valid_id(conf.get("id")) or not conf.get("key"):
+        conf["id"] = new_id()
         conf["key"] = random_text(40)
         makedirs("/sd/config")
         save_json(CONF, conf)
@@ -226,11 +258,13 @@ def draw_qr(conf):
     url = send_url(conf)
     w, h = con.w, con.h
     top = con.top
-    if w > h:  # Core2（横長）: 右に QR、左にログ
-        size = min(h - top - 8, w // 2 - 8)
-        x, y = w - size - 4, top + 2
-        con.w = x - 4
-    else:  # Paper（縦長）: 上に QR、下にログ
+    font = gfx.font(gfx.LARGE)
+    id_h = gfx.font_h(font) + 4
+    if w > h:  # Core2（横長）: 右に QR と端末 ID、左にログ
+        size = min(h - top - id_h - 16, w // 2 - 8)
+        x, y = w - size - 6, top + 6
+        con.w = x - 8
+    else:  # Paper（縦長）: 上に QR と端末 ID、下にログ
         size = min(w - 160, 360)
         x, y = (w - size) // 2, top + 8
     # 液晶は背景が黒いので、白い余白（クワイエットゾーン）ごと描く
@@ -242,8 +276,12 @@ def draw_qr(conf):
         print("qr:", e)
         lcd.setFont(gfx.font())
         lcd.drawString("QR なし", x + 4, y + 4)
+    # 手で打つ人のために、端末 ID を QR コードの下に出す
+    lcd.setFont(font)
+    lcd.setTextColor(con.fg, con.bg)
+    lcd.drawCenterString(format_id(conf["id"]), x + size // 2, y + size + 10)
     if w <= h:
-        con.top = y + size + 12
+        con.top = y + size + 10 + id_h + 8
     con.rows = max(1, (con.h - con.top) // con.line_h)
     con.lines = []
     print("send:", url)
