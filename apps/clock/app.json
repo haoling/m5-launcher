@@ -1,7 +1,9 @@
 {
   "name": "時計",
   "description": "アナログ時計（5 分ごとに描き直して電源を切る）",
-  "version": 1,
-  "devices": ["paper"],
+  "version": 2,
+  "devices": [
+    "paper"
+  ],
   "order": 20
 }

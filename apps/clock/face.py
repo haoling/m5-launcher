@@ -66,8 +66,19 @@ LAYOUTS = (
     {"id": "w_band", "kind": "words", "name": "下に帯", "band": (0, 640, 540, 320),
      "words": (20, 656, 500, 180, "l", 2), "date": ("small", 30, 880, "l"), "bat": (520, 920, "r"),
      "bat_max": 1},
+    {"id": "w_top", "kind": "words", "name": "日付が上", "words": (20, 250, 500, 380, "c", 3),
+     "date": ("big", 270, 40, "c"), "bat": (520, 920, "r")},
+    {"id": "w_big", "kind": "words", "name": "大きく", "words": (10, 170, 520, 520, "c", 4),
+     "date": ("mid", 270, 730, "c"), "bat": (520, 920, "r"), "bat_max": 2},
+    {"id": "w_corner", "kind": "words", "name": "右下に小さく", "words": (220, 750, 310, 150, "r", 2),
+     "date": ("small", 520, 712, "r"), "bat": (20, 920, "l"), "bat_max": 2},
     {"id": "w_land", "kind": "words", "name": "横向き", "land": True, "words": (40, 110, 560, 280, "l", 3),
      "date": ("big", 790, 150, "c"), "bat": (940, 500, "r")},
+    {"id": "w_land_left", "kind": "words", "name": "横向き・日付が左", "land": True,
+     "words": (420, 110, 520, 280, "l", 3), "date": ("big", 220, 150, "c"), "bat": (20, 500, "l")},
+    {"id": "w_land_band", "kind": "words", "name": "横向き・下に帯", "land": True, "band": (0, 360, 960, 180),
+     "words": (16, 372, 560, 156, "l", 3), "date": ("small", 940, 392, "r"), "bat": (940, 500, "r"),
+     "bat_max": 1, "bat_short": True},
 )
 
 # 表示の種類（設定画面の「表示」）。配置はこの種類ごとに選ぶ
@@ -392,16 +403,22 @@ class _Look:
         self.image = image or None
         self.plate = bool(self.image) and cfg.get("plate", True)
         self.halo = True if (self.image and not self.plate) else None
+        self.words_font = cfg.get("words_font") or "builtin"
+        self.words_white = cfg.get("words_color") == "white"  # 言葉を白抜きにする
 
 
-def _background(lay, look, x, y, w, h):
-    """(x, y, w, h) の中だけ背景を描く（白・背景画像・帯）。外にははみ出さない。"""
-    lcd = M5.Lcd
-    lcd.fillRect(x, y, w, h, WHITE)
+def _background(lay, look, x, y, w, h, g=None):
+    """(x, y, w, h) の中だけ背景を描く（白・背景画像・帯）。外にははみ出さない。
+
+    g にキャンバスを渡すと、その (0, 0) を画面の (x, y) として描く。
+    """
+    ox, oy = (x, y) if g is not None else (0, 0)
+    g = g or M5.Lcd
+    g.fillRect(x - ox, y - oy, w, h, WHITE)
     if look.image:
         try:
-            # 画像の (x, y) から w x h だけを、画面の (x, y) に描く
-            lcd.drawImage(look.image, x, y, w, h, x, y)
+            # 画像の (x, y) から w x h だけを、(x, y) に描く
+            g.drawImage(look.image, x - ox, y - oy, w, h, x, y)
         except Exception as e:  # noqa: BLE001  壊れた画像なら白いまま
             print("clock: image:", e)
             look.image = None
@@ -409,20 +426,21 @@ def _background(lay, look, x, y, w, h):
             look.halo = None
     if look.plate and "band" in lay:
         bx, by, bw, bh = lay["band"]
-        _fill_clipped(bx, by, bw, bh, WHITE, x, y, w, h)
+        clip = (x, y, w, h, ox, oy, g)
+        _fill_clipped(bx, by, bw, bh, WHITE, *clip)
         if by > 0:
-            _fill_clipped(bx, by, bw, 3, BLACK, x, y, w, h)  # 下の帯なら上の縁に線
+            _fill_clipped(bx, by, bw, 3, BLACK, *clip)  # 下の帯なら上の縁に線
         if bx > 0:
-            _fill_clipped(bx, by, 3, bh, BLACK, x, y, w, h)  # 右の帯なら左の縁に線
+            _fill_clipped(bx, by, 3, bh, BLACK, *clip)  # 右の帯なら左の縁に線
 
 
-def _fill_clipped(rx, ry, rw, rh, color, x, y, w, h):
+def _fill_clipped(rx, ry, rw, rh, color, x, y, w, h, ox=0, oy=0, g=None):
     l = max(rx, x)
     t = max(ry, y)
     r = min(rx + rw, x + w)
     b = min(ry + rh, y + h)
     if l < r and t < b:
-        M5.Lcd.fillRect(l, t, r - l, b - t, color)
+        (g or M5.Lcd).fillRect(l - ox, t - oy, r - l, b - t, color)
 
 
 def dial_box(lay):
@@ -557,7 +575,8 @@ def _draw_hour(f, look):
 
 def _ruler_box(lay):
     x, y, w, h = lay["ruler"]
-    return x - 14, y - 14, w + 28, h + 14 + 44
+    m = 22  # 両端の「0」「60」の字と縁取りが入るように
+    return x - m, y - 14, w + m * 2, h + 14 + 44
 
 
 def _draw_ruler(f, look):
@@ -588,50 +607,144 @@ def _draw_ruler(f, look):
 # ---------------------------------------------------------------- 言葉
 
 
-def _hour_words(h):
-    h %= 24
-    return ("午前%d時" % h) if h < 12 else ("午後%d時" % (h - 12))
+from words import phrase  # noqa: E402  言い回しは words.py（フォントを作るスクリプトも使う）
 
 
-NEXT_HOUR_FROM = 50  # この分から次の時で言う（49 分までは今の時）
+# 言葉の字体。"builtin" は内蔵の 24 ドットのフォント（倍率で大きくする）、それ以外は
+# fonts/ の VLW（tools/make_clock_fonts.py で作る、言い回しに出る字だけを入れたもの）。
+# VLW は microSD から読むので、描き始める前に load_fonts() で読んでおくこと。
+
+_font_list = None
+_font_data = {}  # (id, 大きさ) -> VLW の中身
 
 
-def phrase(hour, minute, width):
-    """「今は minute 分から width 分の間のどこか」を言葉にした 2 行。
+def font_list():
+    """[(id, 名前, [大きさ])]。先頭は内蔵。"""
+    global _font_list
+    if _font_list is None:
+        import json
 
-    NEXT_HOUR_FROM 分（50 分）からは次の時で言い（「午後4時まで あと10分」、次に描き直すときに
-    次の時になっているなら「もうすぐ 午後4時」）、
-    それより前は今の時で言う（次の時がまだ遠いうちに「午後4時まで あと20分」のように言うと、
-    「午後4時」と見間違えやすい）。
-    """
-    if width <= 1:
-        return [_hour_words(hour), ("%d分" % minute) if minute else "ちょうど"]
-    if minute == 0:
-        return [_hour_words(hour) + "を", "すぎたところ"]
-    if minute == 30:
-        return [_hour_words(hour), "半すぎ"]
-    if minute >= NEXT_HOUR_FROM:
-        if minute + width >= 60:
-            # 次に描き直すときには次の時になっている（5 分ごとの 55 分、10 分ごとの 50 分）
-            return ["もうすぐ", _hour_words(hour + 1)]
-        return [_hour_words(hour + 1) + "まで", "あと%d分" % (60 - minute)]
-    return [_hour_words(hour), "%d分すぎ" % minute]
+        _font_list = [("builtin", "内蔵（ドット）", [24, 48, 72, 96])]
+        try:
+            with open("fonts/fonts.json") as fp:
+                for it in json.load(fp)["fonts"]:
+                    _font_list.append((it["id"], it["name"], it["sizes"]))
+        except (OSError, ValueError, KeyError) as e:
+            print("clock: fonts.json:", e)
+    return _font_list
+
+
+def font_name(fid):
+    for i, name, sizes in font_list():
+        if i == fid:
+            return name
+    return font_list()[0][1]
+
+
+def _font_sizes(fid):
+    for i, name, sizes in font_list():
+        if i == fid:
+            return sizes
+    return font_list()[0][2]
+
+
+def load_fonts(cfg):
+    """言葉の表示で使う VLW を読んでおく（使わないものは手放す）。"""
+    import gc
+
+    lay = layout(cfg.get("layout"))
+    fid = cfg.get("words_font") or "builtin"
+    want = set()
+    if kind(lay) == "words" and fid != "builtin":
+        want = {(fid, size) for size in _font_sizes(fid)}
+    for key in list(_font_data):
+        if key not in want:
+            del _font_data[key]
+    gc.collect()
+    for key in want:
+        if key not in _font_data:
+            try:
+                with open("fonts/%s-%d.vlw" % key, "rb") as fp:
+                    _font_data[key] = fp.read()
+            except OSError as e:
+                print("clock: font:", key, e)
+
+
+def _words_font(g, fid, size):
+    """g の字を、字体 fid の大きさ size にする。使えなければ False。"""
+    if fid == "builtin":
+        g.setFont(_font("EFontJA24"))
+        g.setTextSize(size // 24)
+        return True
+    data = _font_data.get((fid, size))
+    if data is None:
+        return False
+    g.setTextSize(1)
+    return bool(g.loadFont(data))
 
 
 def _draw_words(f, look):
+    """言葉の欄。なめらかなフォントの縁を背景になじませるため、キャンバスに描いてから送る。"""
     x, y, w, h, align, scale = f.lay["words"]
-    _part_plate((x, y, w, h), look)
     lines = phrase(f.hour, f.minute, f.width)
-    # 欄に収まる大きさにする
-    while scale > 1 and max(_measure([(ln, "EFontJA24", scale)])[0] for ln in lines) > w - 24:
-        scale -= 1
-    lh = 24 * scale
-    gap = 8 * scale
+    g = None
+    try:
+        g = M5.Lcd.newCanvas(w, h, 16, True)
+        if g.width() != w or g.height() != h:
+            raise MemoryError("canvas")
+    except Exception as e:  # noqa: BLE001  キャンバスを作れなければ、内蔵の字で画面に直接描く
+        print("clock: words canvas:", e)
+        g = None
+    fid = look.words_font if g is not None else "builtin"
+    tg = g or M5.Lcd
+    ox, oy = (x, y) if g is not None else (0, 0)
+    if g is not None:
+        _background(f.lay, look, x, y, w, h, g)
+
+    fg, bg = (WHITE, BLACK) if look.words_white else (BLACK, WHITE)
+    if look.words_white and (look.plate or not look.image):
+        tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, BLACK)  # 白抜き: 黒い板に白い字
+    elif look.plate and "band" not in f.lay:
+        tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, WHITE)
+    halo = look.halo  # 背景画像に直接描くときは、字のまわりを地の色で縁取る
+
+    # 欄に収まるいちばん大きい字にする
+    limit = 24 * scale
+    sizes = sorted((s for s in _font_sizes(fid) if s <= limit), reverse=True) or [min(_font_sizes(fid))]
+    chosen = None
+    for size in sizes:
+        if not _words_font(tg, fid, size):
+            continue
+        lh = tg.fontHeight()
+        gap = size // 3
+        tw = max(tg.textWidth(ln) for ln in lines)
+        chosen = (size, lh, gap)
+        if tw <= w - 24 and lh * len(lines) + gap * (len(lines) - 1) <= h - 16:
+            break
+    if chosen is None:  # VLW が読めなかった
+        fid = "builtin"
+        _words_font(tg, fid, 24)
+        chosen = (24, tg.fontHeight(), 8)
+    size, lh, gap = chosen
     ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
-    tx = x + 12 if align == "l" else (x + w - 12 if align == "r" else x + w // 2)
     for ln in lines:
-        _text([(ln, "EFontJA24", scale)], tx, ty, align, look.halo)
+        tw = tg.textWidth(ln)
+        tx = x + 12 if align == "l" else (x + w - 12 - tw if align == "r" else x + (w - tw) // 2)
+        if halo:
+            sp = max(2, size // 24)
+            tg.setTextColor(bg, bg)
+            for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
+                tg.drawString(ln, tx - ox + dx, ty - oy + dy)
+        tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
+        tg.drawString(ln, tx - ox, ty - oy)
         ty += lh + gap
+    tg.setTextSize(1)
+    if g is not None:
+        g.unloadFont()
+        g.push(x, y)
+        g.delete()
+    else:
+        M5.Lcd.setFont(_font("EFontJA24"))
 
 
 def _draw_date(f, look):

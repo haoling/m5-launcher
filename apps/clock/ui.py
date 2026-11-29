@@ -105,11 +105,14 @@ def flash(rect, label, arrow=None):
 
 
 def menu_rects(n, top):
+    """ボタンを縦に並べる。多いときは画面に収まるよう低くする。"""
+    gap = GAP
+    bh = min(BTN_H, (960 - 12 - top) // max(1, n) - gap)
     rects = []
     y = top
     for _ in range(n):
-        rects.append((MARGIN, y, 540 - MARGIN * 2, BTN_H))
-        y += BTN_H + GAP
+        rects.append((MARGIN, y, 540 - MARGIN * 2, bh))
+        y += bh + gap
     return rects
 
 
