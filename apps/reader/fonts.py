@@ -3,7 +3,8 @@
 # 選べるフォントは 2 種類ある。
 #   内蔵    ファームに入っている日本語フォント（12 / 16 / 24 ドット）
 #   同梱    変換した本（.m5b）に入っている VLW フォント（本で使う字だけ）
-# VLW フォントは microSD から読んでメモリに置き、M5.Lcd.loadFont() に渡す。
+# VLW フォントは microSD から読んでメモリに置き、loadFont() に渡す。
+# 本文は ui.page_gfx()（キャンバス）に描くので、フォントもそこに設定する。
 # microSD と画面は同じ SPI バスなので、描いている途中にファイルから字を読ませないため。
 #
 # M5GFX は setFont() で別のフォントにすると読み込んだ VLW を手放すので、
@@ -11,18 +12,25 @@
 
 import gc
 
-import M5
 from launcher import gfx
 
 BUILTIN_SIZES = (12, 16, 24)
 
-_active = None  # いま M5.Lcd に設定されているフォント（分からなければ None）
+_active = None  # いま ui.page_gfx() に設定されているフォント（分からなければ None）
 
 
-def invalidate():
-    """M5.Lcd.setFont() を直接呼んだ後に呼ぶ。"""
+def _g():
+    import ui
+
+    return ui.page_gfx()
+
+
+def invalidate(g=None):
+    """ui.page_gfx() の setFont() を直接呼んだ後に呼ぶ。g に描く先を渡すと、それが
+    ui.page_gfx() のときだけ忘れる（M5.Lcd に描いても、キャンバスのフォントは変わらない）。"""
     global _active
-    _active = None
+    if g is None or g is _g():
+        _active = None
 
 
 class Builtin:
@@ -35,7 +43,7 @@ class Builtin:
     def use(self):
         global _active
         if _active is not self:
-            M5.Lcd.setFont(gfx.font(self.size))
+            _g().setFont(gfx.font(self.size))
             _active = self
 
     def height(self):
@@ -66,19 +74,19 @@ class Vlw:
         global _active
         if _active is not self:
             self.load()
-            if not M5.Lcd.loadFont(self.data):
+            if not _g().loadFont(self.data):
                 raise ValueError("フォントを読み込めませんでした")
             _active = self
 
     def height(self):
         self.use()
-        return M5.Lcd.fontHeight()
+        return _g().fontHeight()
 
     def release(self):
         global _active
         if self.data is not None:
             # 読み込んだフォントを M5GFX に手放させてから、メモリを返す
-            M5.Lcd.unloadFont()
+            _g().unloadFont()
             _active = None
             self.data = None
             gc.collect()

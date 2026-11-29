@@ -43,6 +43,7 @@ class Screen:
 
 
 S = None
+_page = None  # 本文のページを描くキャンバス（作れなければ M5.Lcd）
 
 
 def screen():
@@ -50,6 +51,40 @@ def screen():
     if S is None:
         S = Screen()
     return S
+
+
+def page_gfx():
+    """読書画面のページを描く先。
+
+    画面に直接たくさんの小さな描画をすると遅い（特に M5Paper は 1 つずつ電子ペーパーの
+    制御チップに送るので、なめらかなフォントだと 1 ページに数秒かかる）。そこで、ページは
+    メモリ上のキャンバスに描いてから、push_page() でまとめて画面に送る。
+    キャンバスを作れなければ（メモリ不足など）、M5.Lcd に直接描く。
+    """
+    global _page
+    if _page is None:
+        s = screen()
+        c = None
+        try:
+            c = M5.Lcd.newCanvas(s.w, s.h, 16, True)
+            if c.width() != s.w or c.height() != s.h:
+                raise MemoryError("canvas")
+        except Exception as e:  # noqa: BLE001
+            print("reader: no canvas, draw directly:", e)
+            try:
+                if c is not None:
+                    c.delete()
+            except Exception:  # noqa: BLE001
+                pass
+            c = M5.Lcd
+        _page = c
+    return _page
+
+
+def push_page():
+    """page_gfx() に描いたページを画面に送る（begin() と end() の間で呼ぶ）。"""
+    if _page is not None and _page is not M5.Lcd:
+        _page.push(0, 0)
 
 
 # ---------------------------------------------------------------- 入力
@@ -113,7 +148,7 @@ def font(size):
 
     f = gfx.font(size)
     M5.Lcd.setFont(f)
-    fonts.invalidate()
+    fonts.invalidate(M5.Lcd)
     return f
 
 
@@ -249,10 +284,13 @@ def power_hit(x, y):
     return x >= px - 12 and y < s.header_h
 
 
-def draw_power(inverted=False):
-    """電源ボタン。フォントに ⏻ が無いので図形で描く（ランチャーと同じ形）。"""
+def draw_power(inverted=False, lcd=None):
+    """電源ボタン。フォントに ⏻ が無いので図形で描く（ランチャーと同じ形）。
+
+    lcd に描く先（page_gfx() など）を渡せる。省略すると M5.Lcd。
+    """
     s = screen()
-    lcd = M5.Lcd
+    lcd = lcd or M5.Lcd
     x, y, w, h = power_rect()
     fg, bg = (s.bg, s.fg) if inverted else (s.fg, s.bg)
     r = 12 if PAPER else 5

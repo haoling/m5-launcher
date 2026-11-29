@@ -8,7 +8,7 @@
 #     線で描いて代わりにし、それ以外はそのまま立てて置く。
 #   - 、。は字の枠の右上に、小さい「ゃ」などは少し右上に寄せる。
 
-import M5
+import ui
 
 # 回して置く字。web/convert.js の ROT と同じ並びにすること（私用領域の番号になる）
 ROT = "".join(chr(c) for c in range(0x21, 0x7F)) + "ー―—‐－─…‥～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←"
@@ -40,7 +40,7 @@ class Vertical:
             return a
         fh = self.fh
         if ch in self.rot:
-            a = M5.Lcd.textWidth(ch)  # 回すと、横幅が縦の長さになる
+            a = ui.page_gfx().textWidth(ch)  # 回すと、横幅が縦の長さになる
         elif ch in _DRAWN:
             a = fh
         elif ch == " ":
@@ -53,7 +53,7 @@ class Vertical:
 
     def draw(self, ch, colx, colw, y, fg):
         """字を 1 つ、列（colx から幅 colw）の y の所に置く。背景は透明で描く。"""
-        lcd = M5.Lcd
+        lcd = ui.page_gfx()
         fh = self.fh
         r = self.rot.get(ch)
         if r is not None:
@@ -78,7 +78,7 @@ class Vertical:
             lcd.drawString(ch, x + 1, y)
 
     def _line(self, x0, y0, x1, y1, fg):
-        lcd = M5.Lcd
+        lcd = ui.page_gfx()
         t = max(1, self.fh // 14) + (1 if self.bold else 0)
         for k in range(t):
             if x0 == x1:
@@ -87,7 +87,7 @@ class Vertical:
                 lcd.drawLine(x0, y0 + k, x1, y1 + k, fg)
 
     def _poly(self, pts, fg):
-        lcd = M5.Lcd
+        lcd = ui.page_gfx()
         t = max(1, self.fh // 14) + (1 if self.bold else 0)
         for k in range(t):
             for i in range(len(pts) - 1):
@@ -108,7 +108,7 @@ class Vertical:
             rr = max(1, fh // 14)
             for i in range(n):
                 x, yy = p(0, (2 * i + 1) / (2 * n))
-                M5.Lcd.fillCircle(x, yy, rr, fg)
+                ui.page_gfx().fillCircle(x, yy, rr, fg)
         elif ch in "「『":
             # ﹁: 下半分に、横棒と右の縦棒
             self._poly([p(-0.35, 0.55), p(0.3, 0.55), p(0.3, 0.95)], fg)
