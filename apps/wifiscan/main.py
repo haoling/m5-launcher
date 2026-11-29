@@ -95,6 +95,11 @@ def fit(g, text, width):
     return text + "…"
 
 
+def hline(g, x, y, w, color):
+    # UIFlow2 には drawFastHLine が無いので、高さ 1 の fillRect で引く
+    g.fillRect(x, y, w, 1, color)
+
+
 def ago(ms):
     s = max(0, ms // 1000)
     if s < 60:
@@ -254,17 +259,17 @@ def draw_channels(g, y0, h, sc):
     g.setFont(T.small)
     for db in range(-30, -100, -20):
         y = dy(db)
-        g.drawFastHLine(left, y, pw, T.grid)
+        hline(g, left, y, pw, T.grid)
         g.setTextColor(T.sub, T.bg)
         g.drawRightString(str(db), left - 3, y - small_h // 2)
-    g.drawFastHLine(left, bottom, pw, T.sub)
+    hline(g, left, bottom, pw, T.sub)
 
     stats = sc.channels()
     best = sc.recommend()
     worst = max(s[1] for s in stats[1:]) or 1
     for ch in range(1, 15):
         x = cx(ch)
-        g.drawFastVLine(x, bottom, 3, T.sub)
+        g.fillRect(x, bottom, 1, 3, T.sub)
         g.setTextColor(T.fg if ch != best else T.accent, T.bg)
         g.drawCenterString(str(ch), x, label_y)
         n, load = stats[ch]
@@ -314,7 +319,7 @@ def draw_channels(g, y0, h, sc):
             continue
         placed.append(rect)
         color = T.fg if ap is sel else ap_color(ap)
-        g.setTextColor(color)  # 背景は塗らない
+        g.setTextColor(color, color)  # 前景と背景を同じ色にすると背景を塗らない
         g.drawString(name, x, y)
 
     # おすすめのチャンネル
@@ -433,7 +438,7 @@ def draw_graph(g, x0, y0, w, h, sc, ap):
     g.setFont(T.small)
     for db in range(-30, -100, -10):
         y = dy(db)
-        g.drawFastHLine(left, y, pw, T.grid)
+        hline(g, left, y, pw, T.grid)
         if db % 20 == 10:  # -30, -50, -70, -90
             g.setTextColor(T.sub, T.bg)
             g.drawRightString(str(db), left - 3, y - small_h // 2)
