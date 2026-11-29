@@ -37,7 +37,8 @@ device/            端末の /flash に入るもの
     console.py     文字を順に出すだけの簡単な表示（エラーや同期で使う）
     gfx.py         描画の小物
 apps/<id>/         アプリ（"builtin": true のものはファームに同梱、それ以外は Pages で配信）
-web/               Pages のトップ（Webフラッシャーとアプリ一覧、リーダー用の本の変換ページ）
+web/               Pages のトップ（Webフラッシャーとアプリ一覧、リーダー用の本の変換ページ、端末へ送るページ）
+workers/inbox/     受け取り箱の Worker（Cloudflare Workers + KV。ブラウザから端末へファイルを送る）
 firmware/          ファームのビルド（uiflow-version.txt で UIFlow2 の版を固定）
 tools/
   build_site.py    Pages に載せるサイトを組み立てる
@@ -100,7 +101,7 @@ microSD のテキスト・EPUB・PDF・画像を読むアプリです。一覧�
 | 画像（JPEG / PNG / BMP） | 画面に合わせて表示し、同じフォルダの前後の画像へめくれる。プログレッシブ JPEG は不可 |
 | 変換した本（.m5b） | Pages の「本を変換する」（`web/convert.html`）で作る。下を参照 |
 
-本を端末に入れるには、microSD に直接コピーするか、ファイルサーバーアプリを起動してブラウザからアップロードします。ファイルサーバーの「テキストを貼る」なら、コピーした文章をそのまま `.txt` として保存できます（日本語のファイル名は、microSD を PC で見ると文字化けすることがあるので、既定の名前は英数字にしています）。
+本を端末に入れるには、microSD に直接コピーするか、受け取り箱アプリ（下を参照）で送るか、ファイルサーバーアプリを起動してブラウザからアップロードします。ファイルサーバーの「テキストを貼る」なら、コピーした文章をそのまま `.txt` として保存できます（日本語のファイル名は、microSD を PC で見ると文字化けすることがあるので、既定の名前は英数字にしています）。
 
 ### 本の変換（.m5b）
 
@@ -124,6 +125,54 @@ microSD のテキスト・EPUB・PDF・画像を読むアプリです。一覧�
 
 Shift_JIS の変換表 `apps/reader/sjis.bin` は `tools/make_sjis_table.py` で作ります。
 
+## 受け取り箱（`apps/inbox` と `workers/inbox`）
+
+ブラウザから、決まった端末へファイルを送る仕組みです。端末が家の LAN の中にいても、寝ていても送れます。
+
+```
+ブラウザ（send.html） ──送る──▶ 受け取り箱（Cloudflare Workers + KV） ◀──起動したら取りに行く── 端末
+```
+
+使い方:
+
+1. 端末で「受け取り箱」アプリを起動すると、画面に QR コードと端末 ID（`ABCD-EFGH-JKMN` のような 12 文字）が出ます。スマホで QR コードを読み取ると送信ページ（`send.html`）が開き、その端末を覚えます。PC では送信ページに端末 ID を打ち込んで追加します（小文字・区切りの有無・O と 0、I・L と 1 の違いは気にしなくてよい）。
+2. 送信ページでファイルを選ぶか、テキストを貼って送ります。本の変換ページでも「できたら」で端末を選ぶと、変換した `.m5b` をそのまま送れます。
+3. 端末で受け取り箱アプリを起動すると、届いていたファイルを `/books`（送るときにフォルダを指定すればその下）に入れ、箱から消します。起動している間（既定で 10 分）は待ち受け、新しく届いたものもその場で取り込みます（KV の反映待ちで、届くまで最大 1 分ほどかかります）。
+
+- 1 ファイル 25 MiB まで、1 台の箱に 50 件まで。受け取られなかったファイルは 3 日で消えます。
+- 端末 ID を知っている人は、その端末へ送れて、箱の一覧を見たり取り消したりできます。中身を取り出せるのは、端末だけが持つ受け取り鍵を持つ端末だけです。
+- 端末 ID は Crockford の base32（0-9 と、I・L・O・U を除く英大文字）の乱数 11 文字（55 ビット）と、チェック文字 1 文字（Luhn mod 32）です。チェック文字で、1 文字の打ち間違いと、となりどうしの入れ替えのほとんどが送る前に分かります（チェック文字は誰でも計算できるので、守りにはなりません）。
+- 端末 ID の総当たりは、Worker の回数制限（IP ごとに 1 分 60 回）で現実的でなくしています。
+- 設定は `/config/inbox.json`（無くてもよい）。
+
+```json
+{
+  "server": "https://m5-inbox.poko.be/",
+  "dest": "/books",
+  "name": "M5Paper",
+  "wait_minutes": 10
+}
+```
+
+端末 ID（`id`）と受け取り鍵（`key`）は初回に作って、このファイルに書き足します。別の端末の microSD に写すときは、`id` と `key` の行を消してください（同じ箱を取り合ってしまいます）。
+
+### Worker のデプロイ
+
+Worker 本体は wrangler でデプロイします（Node.js が要ります）。KV の名前空間（`m5-inbox-INBOX`）の id は `wrangler.jsonc` に書いてあります。別のアカウントで使うときは、その id を消すと初回の deploy で wrangler が新しく作ります。
+
+```bash
+cd workers/inbox
+npm install
+npx wrangler login
+npx wrangler deploy
+```
+
+カスタムドメイン `m5-inbox.poko.be` は fei-yen-tofu（`cloudflare/poko_be.tf`）で付けます。Worker を先にデプロイしてから、tofu の変更を apply してください。受け取られなかったファイルを消すまでの日数（`TTL_DAYS`）と 1 台あたりの件数（`MAX_FILES`）は `wrangler.jsonc` の `vars` で変えられます。
+
+ローカルで試すときは `npx wrangler dev` で起動し、端末の `/config/inbox.json` の `server` をその URL にします。
+
+無料プランの Workers と KV は、枠（KV の書き込みは 1 日 1,000 回など）を超えるとエラーになるだけで、請求は来ません。
+
 ## microSD の中身
 
 ```
@@ -132,6 +181,8 @@ Shift_JIS の変換表 `apps/reader/sjis.bin` は `tools/make_sjis_table.py` で
 /config/launcher.json    配信元の URL（省略時は https://haoling.github.io/m5-launcher/）
 /config/shutdown.jpg     M5Paper で電源を切るときに表示する画像（省略可）
 /config/reader.json      リーダーの設定と読んでいた位置
+/config/inbox.json       受け取り箱の設定と、この端末の ID・受け取り鍵
+/config/inbox_seen.json  受け取り箱で受け取ったファイルの記録（二重に取り込まないため）
 /books/                  リーダーが最初に開くフォルダ（省略可）
 /launcher_error.txt      最後に起きたアプリのエラー
 ```

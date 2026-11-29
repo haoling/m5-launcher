@@ -1,0 +1,20 @@
+// 受け取り箱の Worker。デプロイは README の「受け取り箱」を参照。
+// カスタムドメイン（m5-inbox.poko.be）は fei-yen-tofu で管理するので、ここには routes を書かない。
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "m5-inbox",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  // KV の名前空間 m5-inbox-INBOX（2026-11-29 に作成）。別のアカウントで使うときは id を消すと、
+  // 初回の deploy で wrangler が新しく作る
+  "kv_namespaces": [{ "binding": "INBOX", "id": "275590c4ca614c2f83828b4bfbd433cd" }],
+  // 端末 ID を使うリクエストの回数制限（IP ごと・1 分あたり）。namespace_id はアカウントの中で一意な整数
+  "ratelimits": [
+    { "name": "RATE_LIMIT", "namespace_id": "5170", "simple": { "limit": 60, "period": 60 } }
+  ],
+  "vars": {
+    "TTL_DAYS": "3",   // 受け取られなかったファイルを消すまでの日数
+    "MAX_FILES": "50"  // 1 台の箱に入れられる件数
+  }
+}
