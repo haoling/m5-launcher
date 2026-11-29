@@ -12,10 +12,11 @@ from .core import home, device, app_dir, set_resume, resumed  # noqa: F401  ア�
 
 def main():
     # 続きから起動するアプリ（時計など）があれば、画面を消さずにそのまま起動する。
-    # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する
+    # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する。
+    # RTC の割り込みの「鳴った」印も消さない（時計がアラームで起きたかを見分けるのに使う）
     resume = core.take_resume()
     if resume:
-        M5.begin({"clear_display": False})
+        M5.begin({"clear_display": False, "disable_rtc_irq": False})
     else:
         M5.begin()
     dev = core.device()

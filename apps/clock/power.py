@@ -110,13 +110,37 @@ def disarm_alarm():
         pass
 
 
-def woke_by_alarm():
-    """アラームで電源が入ったらしければ True。
+def _read_alarm_flag():
+    """RTC の「アラームが鳴った」印を読んで消す。鳴っていたら True、鳴っていなければ False。
 
-    鳴った印は M5.begin() が消してしまうので、仕掛けた時刻と今の時刻を比べて決める。
-    電源ボタンで入れたのが偶然その 1 分の間だったときは間違えるが、そのときは
-    時計を描き直して切るだけなので、もう一度電源ボタンを押せばよい。
+    印を読めるのは、ファームの起動処理とランチャーが RTC の割り込みの設定を消さないときだけ
+    （firmware/paper-boot.sh、launcher の M5.begin）。そうでなければ、仕掛けたときに有効にした
+    割り込み（AIE）も消えているので、None を返す（古いファームでは分からない）。
     """
+    try:
+        i2c = _bus()
+        v = i2c.readfrom_mem(RTC_ADDR, 0x01, 1)[0]
+        # 鳴った印が立ったままだと INT が下がったままで、電源を切れない。読んだらすぐ消す
+        # （仕掛け直すときは arm_alarm がもう一度有効にする）
+        i2c.writeto_mem(RTC_ADDR, 0x01, b"\x00")
+    except Exception as e:  # noqa: BLE001
+        print("clock: rtc flag:", e)
+        return None
+    if not v & 0x02:
+        return None  # 割り込みの設定ごと消されている（古いファーム）
+    return bool(v & 0x08)
+
+
+def woke_by_alarm():
+    """アラームで電源が入ったなら True（ダイヤルや USB で入れたなら False）。
+
+    RTC の「鳴った」印で決める。古いファームで印が消されているときは、仕掛けた時刻と今の時刻を
+    比べて推し量る（電源ボタンで入れたのが偶然その近くだと間違える）。
+    """
+    fired = _read_alarm_flag()
+    if fired is not None:
+        print("clock: woke by", "alarm" if fired else "button / USB")
+        return fired
     try:
         alarm = esp32.NVS(_NVS_NS).get_i32("alarm")
     except OSError:
