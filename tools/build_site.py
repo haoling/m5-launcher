@@ -5,7 +5,7 @@
   index.html など           web/ の中身（Webフラッシャーとアプリ一覧）
   apps/index.json           配信するアプリの一覧（同期アプリが読む）
   apps/<id>/...             アプリのファイル
-  firmware/<device>/        ファームと ESP Web Tools 用の manifest.json
+  firmware/<device>/        ファーム（firmware.bin、0x0 から書く）
   firmware/info.json        ファームの有無と版（ページ表示用）
   device/files.json         ランチャー（/flash に入るファイル）の一覧（ページの「ランチャーだけ更新」用）
   device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス）
@@ -146,15 +146,7 @@ def build_firmware(out, fw_dir, version):
         dest = out / "firmware" / dev
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest / "firmware.bin")
-        manifest = {
-            "name": f"m5-launcher for {d['label']}",
-            "version": version,
-            # 書き込み時に「全消去するか」を聞く（初回は消去がおすすめ）
-            "new_install_prompt_erase": True,
-            "builds": [{"chipFamily": d["chip"], "parts": [{"path": "firmware.bin", "offset": 0}]}],
-        }
-        (dest / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
-        info["devices"][dev] = {"label": d["label"], "size": src.stat().st_size}
+        info["devices"][dev] = {"label": d["label"], "chip": d["chip"], "size": src.stat().st_size}
         print(f"firmware: {dev} {src.stat().st_size} bytes")
     (out / "firmware").mkdir(parents=True, exist_ok=True)
     (out / "firmware" / "info.json").write_text(json.dumps(info, indent=1), encoding="utf-8")

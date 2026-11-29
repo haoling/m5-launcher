@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>m5-launcher</title>
-<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 <style>
   :root {
     --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
@@ -31,11 +30,22 @@
   .card p { margin: 0 0 14px; color: var(--sub); font-size: .92rem; }
   .muted { color: var(--sub); font-size: .9rem; }
   .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; font-size: .92rem; }
-  esp-web-install-button button, .btn {
+  .btn {
     background: var(--accent); color: #fff; border: 0; border-radius: 8px;
     padding: 10px 18px; font-size: 1rem; cursor: pointer; font-family: inherit;
   }
   .btn[disabled] { opacity: .45; cursor: not-allowed; }
+  .btn.sub { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 6px 12px; font-size: .9rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .opt { display: block; font-size: .88rem; color: var(--sub); margin: 0 0 10px; }
+  progress { width: 100%; height: 10px; margin-top: 10px; }
+  select, input[type=text] {
+    font: inherit; font-size: .92rem; color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
+  }
+  #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
+  #term-form { display: flex; gap: 8px; }
+  #term-form input { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   ol li { margin-bottom: 6px; }
   code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88rem; }
   .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
@@ -62,7 +72,7 @@
   <div class="grid" id="devices">
     <div class="card" data-device="core2">
       <h3>M5Core2</h3>
-      <p>大きなアイコンを左右ボタンで切り替え。前回のアプリを 3 秒後に自動起動。</p>
+      <p>大きなアイコンを左右ボタンで切り替え。アイコンを触って起動。</p>
       <div class="slot"></div>
     </div>
     <div class="card" data-device="paper">
@@ -71,11 +81,21 @@
       <div class="slot"></div>
     </div>
   </div>
-  <p class="muted" id="fwinfo"></p>
+  <p class="row muted">
+    <label>書き込みの速さ:
+      <select id="baud">
+        <option value="921600" selected>921600 bps（速い）</option>
+        <option value="460800">460800 bps</option>
+        <option value="115200">115200 bps（遅いが確実）</option>
+      </select>
+    </label>
+    <span id="fwinfo"></span>
+  </p>
+  <pre class="log" id="flash-log" hidden></pre>
   <ul class="muted">
-    <li>初めて書き込むときは「消去する（Erase）」を選ぶのがおすすめです。</li>
+    <li>初めて書き込むときは「全部消してから書き込む」がおすすめです。</li>
     <li>ポートが出てこない場合は、USB シリアルのドライバ（Core2 は CH9102）を入れてください。</li>
-    <li>書き込みが始まらない場合は、端末の電源を入れ直してからもう一度試してください。</li>
+    <li>書き込みが始まらない場合は、端末の電源を入れ直すか、速さを下げてもう一度試してください。</li>
   </ul>
 
   <h3>ランチャーだけ更新する</h3>
@@ -85,6 +105,27 @@
   <ul class="muted">
     <li>ターミナルや Thonny など、シリアルポートを使うソフトは閉じてから押してください。</li>
     <li>終わると端末が再起動します。</li>
+  </ul>
+
+  <h3>ターミナル</h3>
+  <p>端末の出力（<code>print()</code> やエラー）を見たり、MicroPython の REPL に打ち込んだりできます。</p>
+  <div class="row">
+    <button class="btn" id="term-open">ターミナルを開く</button>
+    <button class="btn sub" id="term-close" hidden>閉じる</button>
+    <button class="btn sub" id="term-reset" hidden>端末をリセット</button>
+    <button class="btn sub" id="term-ctrlc" hidden>Ctrl-C（止める）</button>
+    <button class="btn sub" id="term-ctrld" hidden>Ctrl-D（ソフトリセット）</button>
+    <button class="btn sub" id="term-clear" hidden>表示を消す</button>
+  </div>
+  <div id="term-box" hidden>
+    <pre id="term-out"></pre>
+    <form id="term-form">
+      <input type="text" id="term-input" autocomplete="off" spellcheck="false" placeholder="送る文字（Enter で改行付きで送る）">
+      <button class="btn" type="submit">送信</button>
+    </form>
+  </div>
+  <ul class="muted">
+    <li>ターミナルを開いている間は、書き込みとランチャーの更新はできません。</li>
   </ul>
 
   <h2>2. microSD を用意する</h2>
@@ -106,25 +147,111 @@
 
 <script type="module">
   import { RawRepl, updateLauncher, rebootDevice } from "./flash-update.js";
+  import { flashFirmware } from "./flasher.js";
+  import { SerialTerminal } from "./terminal.js";
 
-  const updateBtn = document.getElementById("update-btn");
-  const updateLog = document.getElementById("update-log");
-  if (!("serial" in navigator)) updateBtn.disabled = true;
+  const hasSerial = "serial" in navigator;
+  const LABELS = { core2: "Core2", paper: "Paper" };
 
-  function log(text) {
-    updateLog.hidden = false;
-    updateLog.textContent += text + "\n";
-    updateLog.scrollTop = updateLog.scrollHeight;
+  // シリアルポートは同時に 1 つの作業しか使えないので、使っている間は他のボタンを止める
+  let busy = false;
+  const busyButtons = () => document.querySelectorAll("[data-needs-port]");
+  function setBusy(b) {
+    busy = b;
+    for (const el of busyButtons()) el.disabled = b || !hasSerial || el.dataset.unavailable === "1";
   }
 
-  updateBtn.addEventListener("click", async () => {
-    let port;
+  async function pickPort() {
     try {
-      port = await navigator.serial.requestPort();
+      return await navigator.serial.requestPort();
     } catch (e) {
-      return; // ポートを選ばずに閉じた
+      return null; // ポートを選ばずに閉じた
     }
-    updateBtn.disabled = true;
+  }
+
+  function makeLogger(pre) {
+    return (text) => {
+      pre.hidden = false;
+      pre.textContent += text + "\n";
+      pre.scrollTop = pre.scrollHeight;
+    };
+  }
+
+  // ---- ファームの書き込み ----
+  const flashLog = document.getElementById("flash-log");
+  const flashLogLine = makeLogger(flashLog);
+  const baudSel = document.getElementById("baud");
+
+  fetch("firmware/info.json")
+    .then((r) => (r.ok ? r.json() : { devices: {} }))
+    .catch(() => ({ devices: {} }))
+    .then((info) => {
+      for (const card of document.querySelectorAll("[data-device]")) {
+        const dev = card.dataset.device;
+        const slot = card.querySelector(".slot");
+        const fw = info.devices && info.devices[dev];
+        const btn = document.createElement("button");
+        btn.className = "btn";
+        btn.dataset.needsPort = "1";
+        if (!fw) {
+          btn.textContent = "準備中";
+          btn.dataset.unavailable = "1";
+          btn.disabled = true;
+          slot.appendChild(btn);
+          continue;
+        }
+        btn.textContent = "書き込む";
+        const erase = document.createElement("label");
+        erase.className = "opt";
+        erase.innerHTML = '<input type="checkbox"> 全部消してから書き込む（初めてのとき）';
+        const bar = document.createElement("progress");
+        bar.max = 100;
+        bar.value = 0;
+        bar.hidden = true;
+        slot.append(erase, btn, bar);
+        btn.disabled = !hasSerial || busy;
+
+        btn.addEventListener("click", async () => {
+          const port = await pickPort();
+          if (!port) return;
+          setBusy(true);
+          flashLog.textContent = "";
+          bar.hidden = false;
+          bar.value = 0;
+          flashLogLine(`${fw.label || LABELS[dev]} に書き込みます`);
+          try {
+            await flashFirmware(port, {
+              url: `firmware/${dev}/firmware.bin`,
+              chip: fw.chip || "ESP32",
+              baudrate: Number(baudSel.value),
+              erase: erase.querySelector("input").checked,
+              log: flashLogLine,
+              progress: (pct) => (bar.value = pct),
+            });
+            flashLogLine("完了しました");
+          } catch (e) {
+            flashLogLine("失敗: " + e.message);
+          } finally {
+            setBusy(false);
+          }
+        });
+      }
+      if (info.version) {
+        document.getElementById("fwinfo").textContent = `ファームの版: ${info.version}`;
+      }
+    });
+
+  // ---- ランチャーだけ更新 ----
+  const updateBtn = document.getElementById("update-btn");
+  const updateLog = document.getElementById("update-log");
+  const log = makeLogger(updateLog);
+  updateBtn.dataset.needsPort = "1";
+  updateBtn.disabled = !hasSerial;
+
+  updateBtn.addEventListener("click", async () => {
+    const port = await pickPort();
+    if (!port) return;
+    setBusy(true);
     updateLog.textContent = "";
     let repl;
     try {
@@ -152,8 +279,57 @@
       } catch (e) {
         /* 閉じ済み */
       }
-      updateBtn.disabled = false;
+      setBusy(false);
     }
+  });
+
+  // ---- ターミナル ----
+  const term = new SerialTerminal(document.getElementById("term-out"));
+  const termOpen = document.getElementById("term-open");
+  const termBox = document.getElementById("term-box");
+  const termInput = document.getElementById("term-input");
+  const termButtons = ["term-close", "term-reset", "term-ctrlc", "term-ctrld", "term-clear"].map((id) =>
+    document.getElementById(id),
+  );
+  termOpen.dataset.needsPort = "1";
+  termOpen.disabled = !hasSerial;
+
+  function showTerm(open) {
+    termOpen.hidden = open;
+    for (const b of termButtons) b.hidden = !open;
+    if (open) termBox.hidden = false;
+  }
+
+  termOpen.addEventListener("click", async () => {
+    const port = await pickPort();
+    if (!port) return;
+    setBusy(true);
+    try {
+      await term.open(port, () => {
+        // 端末が抜かれたときなど
+        showTerm(false);
+        setBusy(false);
+      });
+      showTerm(true);
+      termInput.focus();
+    } catch (e) {
+      alert("ポートを開けませんでした: " + e.message);
+      setBusy(false);
+    }
+  });
+  document.getElementById("term-close").addEventListener("click", async () => {
+    await term.close();
+    showTerm(false);
+    setBusy(false);
+  });
+  document.getElementById("term-reset").addEventListener("click", () => term.reset());
+  document.getElementById("term-ctrlc").addEventListener("click", () => term.send("\x03"));
+  document.getElementById("term-ctrld").addEventListener("click", () => term.send("\x04"));
+  document.getElementById("term-clear").addEventListener("click", () => term.clear());
+  document.getElementById("term-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    term.send(termInput.value + "\r\n");
+    termInput.value = "";
   });
 </script>
 <script>
@@ -162,31 +338,6 @@
   if (!("serial" in navigator)) {
     document.getElementById("unsupported").hidden = false;
   }
-
-  // ファームの有無を見て、書き込みボタンを出す
-  fetch("firmware/info.json")
-    .then((r) => (r.ok ? r.json() : { devices: {} }))
-    .catch(() => ({ devices: {} }))
-    .then((info) => {
-      for (const card of document.querySelectorAll("[data-device]")) {
-        const dev = card.dataset.device;
-        const slot = card.querySelector(".slot");
-        if (info.devices && info.devices[dev]) {
-          const btn = document.createElement("esp-web-install-button");
-          btn.setAttribute("manifest", `firmware/${dev}/manifest.json`);
-          btn.innerHTML =
-            '<button slot="activate">書き込む</button>' +
-            '<span slot="unsupported">このブラウザでは書き込めません</span>' +
-            '<span slot="not-allowed">https で開いてください</span>';
-          slot.appendChild(btn);
-        } else {
-          slot.innerHTML = '<button class="btn" disabled>準備中</button>';
-        }
-      }
-      if (info.version) {
-        document.getElementById("fwinfo").textContent = `ファームの版: ${info.version}`;
-      }
-    });
 
   // 配信中のアプリ一覧
   fetch("apps/index.json")
