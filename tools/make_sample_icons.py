@@ -63,3 +63,17 @@ d.polygon([(c-46*S,c+8*S),(c-36*S,c+8*S),(c-36*S,c+2*S)],fill=W)
 d.rectangle([c-8*S,c-50*S,c+8*S,c-12*S],fill=W)
 d.polygon([(c,c+14*S),(c-24*S,c-14*S),(c+24*S,c-14*S)],fill=W)
 save(im,"apps/inbox/icon.png")
+# clock: 文字盤と、扇形の分針
+im,d=base((52,73,94)); P=(52,73,94); r=48*S
+d.ellipse([c-r,c-r,c+r,c+r],fill=W)
+for k in range(12):
+    a=math.radians(k*30); r0=(40 if k%3 else 36)*S
+    d.line([(c+r0*math.sin(a),c-r0*math.cos(a)),(c+44*S*math.sin(a),c-44*S*math.cos(a))],fill=P,width=(4 if k%3 else 6)*S)
+d.pieslice([c-34*S,c-34*S,c+34*S,c+34*S],-90+60,-90+90,fill=(170,170,170),outline=P,width=3*S)
+d.pieslice([c-20*S,c-20*S,c+20*S,c+20*S],-90+58,-90+92,fill=W)
+for ang in (60,90):
+    a=math.radians(ang); d.line([(c,c),(c+20*S*math.sin(a),c-20*S*math.cos(a))],fill=P,width=3*S)
+a=math.radians(300+15)
+d.polygon([(c+24*S*math.sin(a),c-24*S*math.cos(a)),(c+5*S*math.cos(a),c+5*S*math.sin(a)),(c-6*S*math.sin(a),c+6*S*math.cos(a)),(c-5*S*math.cos(a),c-5*S*math.sin(a))],fill=P)
+d.ellipse([c-5*S,c-5*S,c+5*S,c+5*S],fill=P)
+save(im,"apps/clock/icon.png")

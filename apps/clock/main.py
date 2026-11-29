@@ -1,0 +1,261 @@
+# 時計（M5Paper）: アナログ時計を描いて電源を切り、RTC のアラームで起きて描き直す
+#
+# 起動のされ方で動きを変える:
+#   - アラームで電源が入った         → すぐ描き直して、また電源を切る
+#   - ランチャーから起動した          → 設定画面（何もしなければ 90 秒で時計を始める）
+#   - 電源ボタンで電源を入れた        → 設定画面（同じく 90 秒で時計に戻る）
+# 電源を切る前に launcher.set_resume() しておくので、次に電源が入るとランチャーの画面を
+# 出さずにこのアプリが起動する（launcher/core.py）。
+#
+# USB をつないでいると電源が切れないので、起きたまま 1 分ごとに描き直す。このときは
+# 画面を触るかダイヤルを押すと設定画面になる。USB を抜くと、次の描き直しで電源が切れる。
+
+import time
+
+import M5
+import launcher
+from launcher import core
+from launcher.console import Console
+
+import conf as C
+import face
+import power
+import ui
+
+APP_ID = (launcher.app_dir() or "/clock").rsplit("/", 1)[-1]
+MENU_TIMEOUT_MS = 90000
+REFRESH_WAIT_MS = 1800  # 描き換えが終わる前に電源を切ると、画面が中途半端に残る
+
+
+def load_image(cfg):
+    """背景画像の中身。microSD は画面と同じ SPI バスなので、描き始める前に読む。"""
+    path = cfg.get("background")
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError as e:
+        print("clock: background:", path, e)
+        return None
+
+
+def window(cfg, usb):
+    """今回描く時間の範囲 (始まり, 終わり)（UTC の秒）。
+
+    始まりは今の分の頭、終わりは次の更新時刻（その土地の時刻で間隔の倍数の分）。
+    """
+    off = C.utc_offset()
+    now = time.time() + off
+    start = now - now % 60
+    iv = 60 if usb else cfg["interval"] * 60
+    end = start - start % iv + iv
+    return start - off, end - off
+
+
+def log_error(e):
+    import io
+    import sys
+
+    buf = io.StringIO()
+    sys.print_exception(e, buf)
+    print(buf.getvalue())
+    try:
+        with open("/sd/launcher_error.txt", "w") as f:
+            f.write(APP_ID + "\n" + buf.getvalue())
+    except OSError:
+        pass
+
+
+def wait_until(utc):
+    """utc まで待つ。途中で画面を触るかダイヤルを押したら True。"""
+    M5.update()
+    while time.time() < utc:
+        M5.update()
+        if M5.BtnA.wasPressed() or M5.BtnB.wasPressed() or M5.BtnC.wasPressed():
+            return True
+        try:
+            if M5.Touch.getCount() > 0:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep_ms(50)
+    return False
+
+
+def run_clock(cfg, usb=False):
+    """時計を描いて電源を切る。USB 給電中なら起きたまま描き直し、触られたら戻る。"""
+    image = load_image(cfg)
+    last_hour = None
+    while True:
+        start, end = window(cfg, usb)
+        # 電源を入れ直したときは画面全体をきれいに描く。起きたまま描き直すときは点滅の
+        # 少ない text で描き、1 時間に 1 回だけ quality で残像を消す
+        hour = C.local(start)[3]
+        mode = "text" if (usb and hour == last_hour) else "quality"
+        last_hour = hour
+        try:
+            face.render(cfg, start, end, image, usb, mode)
+        except Exception as e:  # noqa: BLE001  描けなくても、眠らずに電池を使い切らないように
+            log_error(e)
+        time.sleep_ms(REFRESH_WAIT_MS)
+        if time.time() >= end - 3:
+            continue  # 描いている間に次の更新時刻が来た
+
+        core.set_resume(APP_ID)
+        try:
+            power.arm_alarm(end)
+        except Exception as e:  # noqa: BLE001
+            log_error(e)
+            if not usb:
+                power.deep_sleep_until(end)  # 戻らない
+        else:
+            power.power_off()  # 電池なら戻らない
+        if not usb:
+            print("clock: still powered (USB), stay awake")
+            usb = True
+        if wait_until(end):
+            return usb
+
+
+# ---------------------------------------------------------------- 設定画面
+
+
+def status_lines():
+    import timesync
+
+    if C.clock_ok():
+        t = C.local(time.time())
+        now = "今: %d/%d（%s）%d:%02d" % (t[1], t[2], C.WEEKDAYS[t[6]], t[3], t[4])
+    else:
+        now = "時刻が合っていません"
+    s = timesync.last_set()
+    if s is None:
+        done = "時刻合わせ: まだ"
+    else:
+        t = C.local(s)
+        done = "時刻合わせ: %d/%d %d:%02d" % (t[1], t[2], t[3], t[4])
+    return [now, done]
+
+
+def pick_layout(cfg):
+    start, end = window(cfg, False)
+    image = load_image(cfg)
+
+    def show(i, overlay):
+        c = dict(cfg)
+        c["layout"] = face.LAYOUTS[i]["id"]
+        face.render(c, start, end, image, False, "quality", overlay)
+
+    i = ui.pick(len(face.LAYOUTS), face.layout_index(cfg["layout"]), show,
+                lambda i: face.LAYOUTS[i]["name"], lambda i: face.bar_on_top(face.LAYOUTS[i]),
+                MENU_TIMEOUT_MS)
+    if i is not None:
+        cfg["layout"] = face.LAYOUTS[i]["id"]
+        C.save(cfg)
+
+
+def pick_background(cfg):
+    paths = [""] + C.images()
+    if len(paths) == 1:
+        face.set_rotation(False)
+        con = Console(title="背景")
+        con.print("microSD の /clock に画像がありません。")
+        con.print("")
+        con.print("JPEG（ベースライン）・PNG・BMP を /clock に置いてください。")
+        con.print("縦の配置なら 540x960、横向きなら 960x540 の大きさにします（左上に合わせて描きます）。")
+        con.print("受け取り箱で送るときは、送り先のフォルダを clock にします。")
+        con.print("")
+        con.print("触るとメニューに戻ります")
+        con.wait_input(MENU_TIMEOUT_MS)
+        return
+    start, end = window(cfg, False)
+    cur = cfg.get("background") or ""
+    index = paths.index(cur) if cur in paths else 0
+
+    def show(i, overlay):
+        c = dict(cfg)
+        c["background"] = paths[i]
+        face.render(c, start, end, load_image(c), False, "quality", overlay)
+
+    on_top = face.bar_on_top(face.layout(cfg["layout"]))
+    i = ui.pick(len(paths), index, show, lambda i: C.image_name(paths[i]), lambda i: on_top,
+                MENU_TIMEOUT_MS)
+    if i is not None:
+        cfg["background"] = paths[i]
+        C.save(cfg)
+
+
+def sync_time():
+    import timesync
+
+    face.set_rotation(False)
+    con = Console(title="時刻を合わせる")
+    timesync.sync(con)
+    con.print("")
+    con.print("触るとメニューに戻ります")
+    con.wait_input(30000)
+
+
+def settings(cfg):
+    """設定画面。"start" か "home" を返す。"""
+    while True:
+        face.set_rotation(False)
+        items = [
+            "時計を始める",
+            "配置: " + face.layout(cfg["layout"])["name"],
+            "背景: " + C.image_name(cfg.get("background")),
+            "背景の上の白い板: " + ("敷く" if cfg.get("plate", True) else "敷かない"),
+            "更新の間隔: %d 分" % cfg["interval"],
+            "電池の残量: " + ("出す" if cfg.get("battery", True) else "出さない"),
+            "時刻を合わせる（Wi-Fi）",
+            "ランチャーへ",
+        ]
+        i = ui.menu("時計", status_lines(), items, MENU_TIMEOUT_MS)
+        if i is None or i == -1 or i == 0:
+            return "start"
+        if i == 1:
+            pick_layout(cfg)
+        elif i == 2:
+            pick_background(cfg)
+        elif i == 3:
+            cfg["plate"] = not cfg.get("plate", True)
+            C.save(cfg)
+        elif i == 4:
+            k = C.INTERVALS.index(cfg["interval"])
+            cfg["interval"] = C.INTERVALS[(k + 1) % len(C.INTERVALS)]
+            C.save(cfg)
+        elif i == 5:
+            cfg["battery"] = not cfg.get("battery", True)
+            C.save(cfg)
+        elif i == 6:
+            sync_time()
+        elif i == 7:
+            return "home"
+
+
+# ---------------------------------------------------------------- 入口
+
+
+def main():
+    if launcher.device() != "paper":
+        con = Console(title="時計")
+        con.print("このアプリは M5Paper 用です")
+        con.print("")
+        con.print("押す/触るとランチャーへ戻ります")
+        con.wait_input()
+        return
+
+    cfg = C.load()
+    usb = False
+    if core.resumed() and power.woke_by_alarm():
+        usb = run_clock(cfg)  # 電池なら戻らない
+    while True:
+        if settings(cfg) == "home":
+            core.set_resume(None)
+            power.disarm_alarm()
+            return
+        usb = run_clock(cfg, usb)
+
+
+main()
