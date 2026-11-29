@@ -101,6 +101,12 @@
   <div class="drop" id="drop">ここにファイルを落とすか、押して選んでください（.txt / .epub / .pdf、複数可）
     <input type="file" id="file" accept=".txt,.text,.md,.epub,.pdf" multiple hidden>
   </div>
+  <h3>テキストを貼って変換</h3>
+  <p class="muted">ファイルにしなくても、文章を貼り付けて変換できます（青空文庫のルビ《》・注記［＃］は外します）。</p>
+  <p><input type="text" id="pasteTitle" placeholder="題名（空なら 1 行目）" style="width:100%"></p>
+  <textarea id="pasteText" rows="10" placeholder="ここに文章を貼り付けてください" style="width:100%;font:inherit;font-size:.95rem;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)"></textarea>
+  <p><button class="btn" id="pasteBtn">貼った文章を変換</button></p>
+
   <pre class="log" id="log" hidden></pre>
   <div id="results"></div>
   <p class="muted">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。ファイルサーバーアプリを使えば、ブラウザから端末に送れます。</p>
@@ -203,6 +209,15 @@
       }
     }
   }
+
+  $("pasteBtn").addEventListener("click", () => {
+    const text = $("pasteText").value.replace(/\r\n?/g, "\n");
+    if (!text.trim()) return;
+    // 題名はファイル名になるので、使えない字は外す
+    const title = ($("pasteTitle").value.trim() || text.trim().split("\n")[0].trim().slice(0, 40) || "メモ")
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, "");
+    run([new File([text], (title || "メモ") + ".txt", { type: "text/plain" })]);
+  });
 
   const drop = $("drop");
   drop.addEventListener("click", () => $("file").click());
