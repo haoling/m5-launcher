@@ -16,7 +16,7 @@ import time
 
 PATH = "/sd/config/clock.json"
 IMAGE_DIR = "/sd/clock"
-INTERVALS = (5, 10, 15, 30)
+INTERVALS = (5, 10, 15, 30, 1)  # 1 分はデバッグ用（電池の減りが速い）
 DEFAULTS = {"layout": "center", "background": "", "plate": True, "interval": 5, "battery": True}
 WEEKDAYS = ("月", "火", "水", "木", "金", "土", "日")  # time.gmtime の曜日（0 が月曜）
 

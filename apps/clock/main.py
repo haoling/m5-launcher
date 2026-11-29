@@ -206,7 +206,7 @@ def settings(cfg):
             "配置: " + face.layout(cfg["layout"])["name"],
             "背景: " + C.image_name(cfg.get("background")),
             "背景の上の白い板: " + ("敷く" if cfg.get("plate", True) else "敷かない"),
-            "更新の間隔: %d 分" % cfg["interval"],
+            "更新の間隔: %d 分%s" % (cfg["interval"], "（デバッグ用）" if cfg["interval"] == 1 else ""),
             "電池の残量: " + ("出す" if cfg.get("battery", True) else "出さない"),
             "時刻を合わせる（Wi-Fi）",
             "ランチャーへ",
