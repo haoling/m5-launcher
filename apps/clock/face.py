@@ -3,7 +3,7 @@
 # どの表示でも「今回描いた時刻から、次に描き直す時刻までの間のどこか」が今だと分かるようにする。
 # - アナログ: 分針を扇形にする（下）
 # - デジタル: 時は数字、分は 0〜60 の目盛りの上の灰色の帯
-# - 言葉: 「午後3時5分すぎ」「午後4時まで あと20分」のように言う
+# - 言葉: 「午後3時 5分すぎ」「午後3時 半すぎ」のように、いつも今の時で言う
 #
 # 分針は「扇形」にしている。中心から 2 本の細い線を伸ばし、その先を灰色の帯でつなぐ。
 # 帯の始まりが今回描いた時刻、終わりが次に描き直す時刻で、今はその間のどこか。
@@ -593,23 +593,19 @@ def _hour_words(h):
     return ("午前%d時" % h) if h < 12 else ("午後%d時" % (h - 12))
 
 
-NEXT_HOUR_WITHIN = 15  # 次の時まで、この分数以内になったら「午後4時まで あと15分」のように言う
-
-
 def phrase(hour, minute, width):
-    """「今は minute 分から width 分の間のどこか」を言葉にした 2 行。"""
+    """「今は minute 分から width 分の間のどこか」を言葉にした 2 行。
+
+    いつも今の時で言う（「午後4時まで あと20分」「もうすぐ 午後4時」のように次の時を言うと、
+    「午後4時」と見間違えやすい）。
+    """
     if width <= 1:
         return [_hour_words(hour), ("%d分" % minute) if minute else "ちょうど"]
     if minute == 0:
         return [_hour_words(hour) + "を", "すぎたところ"]
     if minute == 30:
         return [_hour_words(hour), "半すぎ"]
-    if 60 - minute > NEXT_HOUR_WITHIN:
-        # 次の時がまだ遠いうちは、今の時で言う（「午後4時まで」を「午後4時」と見間違えないように）
-        return [_hour_words(hour), "%d分すぎ" % minute]
-    if 60 - minute <= 5:
-        return ["もうすぐ", _hour_words(hour + 1)]
-    return [_hour_words(hour + 1) + "まで", "あと%d分" % (60 - minute)]
+    return [_hour_words(hour), "%d分すぎ" % minute]
 
 
 def _draw_words(f, look):
