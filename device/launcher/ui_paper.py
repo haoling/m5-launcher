@@ -115,6 +115,15 @@ def _shutdown():
         data = None
 
     gfx.epd_mode("quality")
+    # 前の画面（ランチャー）の残像が残らないよう、黒と白で一度ずつ
+    # 画面全体を書き換えてから画像を描く。同じ startWrite() の中で
+    # 塗ると 1 回の書き換えにまとめられてしまうので、毎回 endWrite() する
+    for color in (BLACK, WHITE):
+        lcd.startWrite()
+        lcd.fillScreen(color)
+        lcd.endWrite()
+        time.sleep_ms(600)
+
     lcd.startWrite()
     lcd.fillScreen(WHITE)
     if data:
