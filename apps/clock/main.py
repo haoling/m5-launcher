@@ -163,20 +163,64 @@ def status_lines():
 
 
 def pick_layout(cfg):
+    """今の表示（アナログ・デジタル・言葉）の配置から選ぶ。"""
+    lays = face.layouts_of(face.kind(face.layout(cfg["layout"])))
     start, end = window(cfg, False)
     image = load_image(cfg)
+    ids = [lay["id"] for lay in lays]
+    index = ids.index(cfg["layout"]) if cfg["layout"] in ids else 0
 
     def show(i, overlay):
         c = dict(cfg)
-        c["layout"] = face.LAYOUTS[i]["id"]
+        c["layout"] = ids[i]
         face.render(c, start, end, image, False, "quality", overlay)
 
-    i = ui.pick(len(face.LAYOUTS), face.layout_index(cfg["layout"]), show,
-                lambda i: face.LAYOUTS[i]["name"], lambda i: face.bar_on_top(face.LAYOUTS[i]),
-                MENU_TIMEOUT_MS)
+    i = ui.pick(len(lays), index, show, lambda i: lays[i]["name"],
+                lambda i: face.bar_on_top(lays[i]), MENU_TIMEOUT_MS)
     if i is not None:
-        cfg["layout"] = face.LAYOUTS[i]["id"]
-        C.save(cfg)
+        set_layout(cfg, ids[i])
+
+
+def set_layout(cfg, layout_id):
+    """配置を変える。表示ごとに最後に選んだ配置を覚えておく（表示を切り替えて戻ったとき用）。"""
+    cfg["layout"] = layout_id
+    remembered = cfg.get("layouts")
+    if not isinstance(remembered, dict):
+        remembered = {}
+    remembered[face.kind(face.layout(layout_id))] = layout_id
+    cfg["layouts"] = remembered
+    C.save(cfg)
+
+
+def next_style(cfg):
+    """表示をアナログ → デジタル → 言葉 → … と切り替える。配置はその表示で前に選んだもの。"""
+    styles = [k for k, name in face.STYLES]
+    cur = face.kind(face.layout(cfg["layout"]))
+    style = styles[(styles.index(cur) + 1) % len(styles)]
+    remembered = cfg.get("layouts") if isinstance(cfg.get("layouts"), dict) else {}
+    layout_id = remembered.get(style)
+    if layout_id is None or face.kind(face.layout(layout_id)) != style:
+        layout_id = face.layouts_of(style)[0]["id"]
+    set_layout(cfg, layout_id)
+
+
+BATTERY_MODES = ((True, "出す"), ("grow", "減ると大きく"), (False, "出さない"))
+
+
+def battery_label(cfg):
+    mode = cfg.get("battery", True)
+    for value, label in BATTERY_MODES:
+        if value == mode:
+            return label
+    return BATTERY_MODES[0][1]
+
+
+def next_battery(cfg):
+    values = [v for v, label in BATTERY_MODES]
+    mode = cfg.get("battery", True)
+    k = values.index(mode) if mode in values else 0
+    cfg["battery"] = values[(k + 1) % len(values)]
+    C.save(cfg)
 
 
 def pick_background(cfg):
@@ -226,13 +270,15 @@ def settings(cfg):
     clean = True  # 時計から開いたときは、画面全体を点滅させて残像を消してからメニューを描く
     while True:
         face.set_rotation(False)
+        lay = face.layout(cfg["layout"])
         items = [
             "時計を始める",
-            "配置: " + face.layout(cfg["layout"])["name"],
+            "表示: " + face.style_name(face.kind(lay)),
+            "配置: " + lay["name"],
             "背景: " + C.image_name(cfg.get("background")),
             "背景の上の白い板: " + ("敷く" if cfg.get("plate", True) else "敷かない"),
             "更新の間隔: %d 分%s" % (cfg["interval"], "（デバッグ用）" if cfg["interval"] == 1 else ""),
-            "電池の残量: " + ("出す" if cfg.get("battery", True) else "出さない"),
+            "電池の残量: " + battery_label(cfg),
             "書き換え: " + ("毎回きれいに（点滅する）" if cfg.get("refresh") == "full" else "点滅を減らす"),
             "時刻を合わせる（Wi-Fi）",
             "ランチャーへ",
@@ -242,25 +288,26 @@ def settings(cfg):
         if i is None or i == -1 or i == 0:
             return "start"
         if i == 1:
-            pick_layout(cfg)
+            next_style(cfg)
         elif i == 2:
-            pick_background(cfg)
+            pick_layout(cfg)
         elif i == 3:
+            pick_background(cfg)
+        elif i == 4:
             cfg["plate"] = not cfg.get("plate", True)
             C.save(cfg)
-        elif i == 4:
+        elif i == 5:
             k = C.INTERVALS.index(cfg["interval"])
             cfg["interval"] = C.INTERVALS[(k + 1) % len(C.INTERVALS)]
             C.save(cfg)
-        elif i == 5:
-            cfg["battery"] = not cfg.get("battery", True)
-            C.save(cfg)
         elif i == 6:
+            next_battery(cfg)
+        elif i == 7:
             cfg["refresh"] = "soft" if cfg.get("refresh") == "full" else "full"
             C.save(cfg)
-        elif i == 7:
-            sync_time()
         elif i == 8:
+            sync_time()
+        elif i == 9:
             return "home"
 
 

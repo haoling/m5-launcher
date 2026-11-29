@@ -1,4 +1,9 @@
-# 時計: 文字盤・針・日付を描く
+# 時計: 文字盤・針・日付を描く（アナログ・デジタル・言葉）
+#
+# どの表示でも「今回描いた時刻から、次に描き直す時刻までの間のどこか」が今だと分かるようにする。
+# - アナログ: 分針を扇形にする（下）
+# - デジタル: 時は数字、分は 0〜60 の目盛りの上の灰色の帯
+# - 言葉: 「午後3時 5分すぎ」「午後3時 半すぎ」のように今の時で言い、50 分からは「午後4時まで あと10分」「もうすぐ 午後4時」
 #
 # 分針は「扇形」にしている。中心から 2 本の細い線を伸ばし、その先を灰色の帯でつなぐ。
 # 帯の始まりが今回描いた時刻、終わりが次に描き直す時刻で、今はその間のどこか。
@@ -21,6 +26,8 @@ SUB = 0x555555
 
 # 配置。dial は (中心 x, 中心 y, 半径)、date は (書き方, x, y, 寄せ)、bat は電池の (x, y, 寄せ)。
 # 寄せは "l" 左 / "c" 真ん中 / "r" 右。band は白い帯 (x, y, w, h)（背景画像の上に敷く）。
+# bat_max は、電池の残量を「減ると大きく」にしたときの字の倍率の上限（時計や日付に重ならないように）。
+# bat_short なら、電池が少なくなっても「（充電してください）」を付けない（入りきらない配置）。
 LAYOUTS = (
     {"id": "center", "name": "標準", "dial": (270, 380, 240), "nums": "all",
      "date": ("big", 270, 650, "c"), "bat": (520, 920, "r")},
@@ -29,20 +36,57 @@ LAYOUTS = (
     {"id": "big", "name": "大きく", "dial": (270, 460, 262), "nums": "all",
      "date": ("window", 0, 0, "c"), "bat": (520, 920, "r")},
     {"id": "band", "name": "下に帯", "dial": (135, 830, 112), "nums": "quarter",
-     "band": (0, 700, 540, 260), "date": ("mid", 270, 742, "l"), "bat": (520, 920, "r")},
+     "band": (0, 700, 540, 260), "date": ("mid", 270, 742, "l"), "bat": (520, 920, "r"), "bat_max": 2},
     {"id": "corner", "name": "右下に小さく", "dial": (425, 835, 105), "nums": None,
-     "date": ("small", 520, 676, "r"), "bat": (20, 920, "l")},
+     "date": ("small", 520, 676, "r"), "bat": (20, 920, "l"), "bat_max": 2},
     {"id": "landscape", "name": "横向き", "land": True, "dial": (280, 270, 240), "nums": "all",
      "date": ("big", 730, 150, "c"), "bat": (940, 500, "r")},
     {"id": "land_left", "name": "横向き・日付が左", "land": True, "dial": (680, 270, 240), "nums": "all",
      "date": ("big", 230, 150, "c"), "bat": (20, 500, "l")},
     {"id": "land_big", "name": "横向き・大きく", "land": True, "dial": (480, 270, 258), "nums": "all",
-     "date": ("window", 0, 0, "c"), "bat": (940, 500, "r")},
+     "date": ("window", 0, 0, "c"), "bat": (940, 500, "r"), "bat_max": 1,
+     "bat_short": True},
     {"id": "land_band", "name": "横向き・右に帯", "land": True, "dial": (800, 180, 130), "nums": "quarter",
-     "band": (640, 0, 320, 540), "date": ("mid", 800, 340, "c"), "bat": (940, 500, "r")},
+     "band": (640, 0, 320, 540), "date": ("mid", 800, 340, "c"), "bat": (940, 500, "r"), "bat_max": 2},
     {"id": "land_corner", "name": "横向き・右下に小さく", "land": True, "dial": (840, 425, 100), "nums": None,
      "date": ("small", 940, 270, "r"), "bat": (20, 500, "l")},
+    # デジタル: hour は時の数字 (x, y, 高さ, 寄せ)、ruler は分の目盛り (x, y, 幅, 高さ)
+    {"id": "d_center", "kind": "digital", "name": "標準", "hour": (270, 110, 280, "c"),
+     "ruler": (40, 450, 460, 56), "date": ("big", 270, 640, "c"), "bat": (520, 920, "r")},
+    {"id": "d_top", "kind": "digital", "name": "日付が上", "hour": (270, 260, 280, "c"),
+     "ruler": (40, 600, 460, 56), "date": ("big", 270, 40, "c"), "bat": (520, 920, "r")},
+    {"id": "d_band", "kind": "digital", "name": "下に帯", "band": (0, 600, 540, 360),
+     "hour": (24, 632, 130, "l"), "ruler": (30, 800, 480, 44),
+     "date": ("mid", 270, 640, "l"), "bat": (520, 920, "r"), "bat_max": 1},
+    {"id": "d_land", "kind": "digital", "name": "横向き", "land": True, "hour": (60, 60, 280, "l"),
+     "ruler": (60, 390, 840, 50), "date": ("big", 730, 90, "c"), "bat": (940, 500, "r"), "bat_max": 1},
+    # 言葉: words は言葉を書く欄 (x, y, 幅, 高さ, 寄せ, 字の倍率)
+    {"id": "w_center", "kind": "words", "name": "標準", "words": (20, 170, 500, 320, "c", 3),
+     "date": ("big", 270, 620, "c"), "bat": (520, 920, "r")},
+    {"id": "w_band", "kind": "words", "name": "下に帯", "band": (0, 640, 540, 320),
+     "words": (20, 656, 500, 180, "l", 2), "date": ("small", 30, 880, "l"), "bat": (520, 920, "r"),
+     "bat_max": 1},
+    {"id": "w_land", "kind": "words", "name": "横向き", "land": True, "words": (40, 110, 560, 280, "l", 3),
+     "date": ("big", 790, 150, "c"), "bat": (940, 500, "r")},
 )
+
+# 表示の種類（設定画面の「表示」）。配置はこの種類ごとに選ぶ
+STYLES = (("analog", "アナログ"), ("digital", "デジタル"), ("words", "言葉"))
+
+
+def kind(lay):
+    return lay.get("kind", "analog")
+
+
+def style_name(style):
+    for k, name in STYLES:
+        if k == style:
+            return name
+    return STYLES[0][1]
+
+
+def layouts_of(style):
+    return [lay for lay in LAYOUTS if kind(lay) == style]
 
 
 def layout(layout_id):
@@ -52,16 +96,10 @@ def layout(layout_id):
     return LAYOUTS[0]
 
 
-def layout_index(layout_id):
-    for i, lay in enumerate(LAYOUTS):
-        if lay["id"] == layout_id:
-            return i
-    return 0
-
-
 def bar_on_top(lay):
     """設定画面のバーを上に出すか（時計が画面の下の方にある配置）。"""
-    return lay["dial"][1] > (270 if lay.get("land") else 480)
+    x, y, w, h = parts(lay)[0][1]
+    return y + h // 2 > (270 if lay.get("land") else 480)
 
 
 # ---------------------------------------------------------------- 画面の向き
@@ -292,15 +330,28 @@ def _date_window(cx, cy, r, t, halo):
 # ---------------------------------------------------------------- 全体
 
 
-def battery_text(usb):
+def battery_note(cfg, usb, lay):
+    """電池の行 [文字, 字の倍率]。出さないなら None。
+
+    設定の "battery" が "grow" なら、残量が減るほど字を大きくする（50% 以上は 1 倍、
+    20% 以上は 2 倍、それより下は 3 倍。配置の bat_max まで）。
+    """
+    mode = cfg.get("battery", True)
     if usb:
-        return "USB 給電中（1 分ごと）"
+        return ["USB 給電中（1 分ごと）", 1]
+    if not mode:
+        return None
     bat = gfx.battery()
     if bat is None:
         return None
-    if bat <= 15:
-        return "電池 %d%%（充電してください）" % bat
-    return "電池 %d%%" % bat
+    if mode == "grow":
+        scale = 1 if bat >= 50 else (2 if bat >= 20 else 3)
+        scale = min(scale, lay.get("bat_max", 3))
+        if scale > 1:
+            return ["電池 %d%%" % bat, scale]
+    if bat <= 15 and not lay.get("bat_short"):
+        return ["電池 %d%%（充電してください）" % bat, 1]
+    return ["電池 %d%%" % bat, 1]
 
 
 class Frame:
@@ -319,21 +370,25 @@ class Frame:
         tm = self.tm
         self.hour_deg = ((tm[3] % 12) + tm[4] / 60 + tm[5] / 3600) * 30
         self.day = (tm[0], tm[1], tm[2])
+        self.hour = t0[3]  # デジタル・言葉: 範囲の始まりの時（範囲は 1 時間の中に収まる）
+        self.minute = t0[4]
+        self.width = max(1, (end - start) // 60)  # 範囲の長さ（分）
         if notes is None:
             notes = []
             if not C.clock_ok():
-                notes.append("時刻が未設定（メニューで合わせる）")
-            if cfg.get("battery", True) or usb:
-                b = battery_text(usb)
-                if b:
-                    notes.append(b)
-        self.notes = notes
+                notes.append(["時刻が未設定（メニューで合わせる）", 1])
+            b = battery_note(cfg, usb, self.lay)
+            if b:
+                notes.append(b)
+        # 前の版は文字だけを残していた
+        self.notes = [[n, 1] if isinstance(n, str) else list(n) for n in notes]
 
 
 class _Look:
     """背景と、白い板・縁取りの有無。"""
 
     def __init__(self, cfg, image):
+        self.lay = layout(cfg.get("layout"))
         self.image = image or None
         self.plate = bool(self.image) and cfg.get("plate", True)
         self.halo = True if (self.image and not self.plate) else None
@@ -377,6 +432,30 @@ def dial_box(lay):
     return cx - m, cy - m, m * 2, m * 2
 
 
+def parts(lay):
+    """描き直すたびに変わる部品の [(名前, 四角)]。部分だけ書き換えるときは、この四角の中だけ描く。"""
+    k = kind(lay)
+    if k == "digital":
+        return [("hour", _hour_geom(lay)[0]), ("ruler", _ruler_box(lay))]
+    if k == "words":
+        x, y, w, h = lay["words"][:4]
+        return [("words", (x, y, w, h))]
+    return [("dial", dial_box(lay))]
+
+
+def _draw_part(name, f, look):
+    if name == "dial":
+        _draw_dial(f, look)
+    elif name == "hour":
+        _draw_hour(f, look)
+    elif name == "ruler":
+        _draw_ruler(f, look)
+    elif name == "words":
+        _draw_words(f, look)
+    else:
+        _draw_notes(f, look)
+
+
 def _draw_dial(f, look):
     lay = f.lay
     cx, cy, r = lay["dial"]
@@ -391,6 +470,170 @@ def _draw_dial(f, look):
         _date_window(cx, cy, r, f.tm, look.halo)
 
 
+def _part_plate(box, look):
+    """白い板（背景画像の上で、帯の外にある部品の下に敷く）。"""
+    if look.plate and "band" not in look.lay:
+        x, y, w, h = box
+        M5.Lcd.fillRoundRect(x + 2, y + 2, w - 4, h - 4, 16, WHITE)
+
+
+# ---------------------------------------------------------------- デジタル（時の数字と分の目盛り）
+#
+# 時は 7 セグメント風の数字で描く（フォントを大きくするとギザギザになるので図形で描く）。
+# 分は 0〜60 の目盛りで、今回描いた時刻から次に描き直す時刻までを灰色の帯で塗る。
+
+_SEGMENTS = ("abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg")
+
+
+def _seg_h(x0, x1, y, t, color):
+    """横向きの節（両端をとがらせた帯）。"""
+    lcd = M5.Lcd
+    ht = t // 2
+    lcd.fillRect(int(x0 + ht), int(y - ht), int(x1 - x0 - 2 * ht), int(t), color)
+    _tri((x0, y), (x0 + ht, y - ht), (x0 + ht, y + ht), color)
+    _tri((x1, y), (x1 - ht, y - ht), (x1 - ht, y + ht), color)
+
+
+def _seg_v(x, y0, y1, t, color):
+    lcd = M5.Lcd
+    ht = t // 2
+    lcd.fillRect(int(x - ht), int(y0 + ht), int(t), int(y1 - y0 - 2 * ht), color)
+    _tri((x, y0), (x - ht, y0 + ht), (x + ht, y0 + ht), color)
+    _tri((x, y1), (x - ht, y1 - ht), (x + ht, y1 - ht), color)
+
+
+def _digit(x, y, w, h, t, d, color, grow=0):
+    """(x, y) から幅 w・高さ h の 7 セグメントの数字 d。grow だけ太らせる（縁取り用）。"""
+    g = max(2, t // 5)  # 節どうしのすき間
+    tt = t + grow * 2
+    xl = x + t // 2
+    xr = x + w - t // 2
+    yt = y + t // 2
+    ym = y + h // 2
+    yb = y + h - t // 2
+    on = _SEGMENTS[d]
+    if "a" in on:
+        _seg_h(xl + g - grow, xr - g + grow, yt, tt, color)
+    if "g" in on:
+        _seg_h(xl + g - grow, xr - g + grow, ym, tt, color)
+    if "d" in on:
+        _seg_h(xl + g - grow, xr - g + grow, yb, tt, color)
+    if "f" in on:
+        _seg_v(xl, yt + g - grow, ym - g + grow, tt, color)
+    if "b" in on:
+        _seg_v(xr, yt + g - grow, ym - g + grow, tt, color)
+    if "e" in on:
+        _seg_v(xl, ym + g - grow, yb - g + grow, tt, color)
+    if "c" in on:
+        _seg_v(xr, ym + g - grow, yb - g + grow, tt, color)
+
+
+def _hour_geom(lay):
+    """時の数字の (四角, 左, 数字の幅, 太さ, すき間, 「時」の倍率)。数字は 2 桁分の場所を取る。"""
+    x, y, h, align = lay["hour"]
+    dw = h * 52 // 100
+    t = max(6, h * 12 // 100)
+    gap = h * 14 // 100
+    ls = max(1, min(3, (h + 60) // 80))
+    lab_w = 24 * ls
+    bw = dw * 2 + gap + 12 + lab_w
+    left = x if align == "l" else (x - bw if align == "r" else x - bw // 2)
+    box = (left - 14, y - 14, bw + 28, h + 28)
+    return box, left, dw, t, gap, ls
+
+
+def _draw_hour(f, look):
+    box, left, dw, t, gap, ls = _hour_geom(f.lay)
+    _part_plate(box, look)
+    x, y, h, align = f.lay["hour"]
+    digits = (f.hour // 10, f.hour % 10) if f.hour >= 10 else (None, f.hour)
+    for color, grow in (((WHITE, 3),) if look.halo else ()) + ((BLACK, 0),):
+        for i, d in enumerate(digits):
+            if d is not None:
+                _digit(left + i * (dw + gap), y, dw, h, t, d, color, grow)
+    lab_h = 24 * ls
+    _text([("時", "EFontJA24", ls)], left + dw * 2 + gap + 12, y + h - lab_h, "l", look.halo)
+
+
+def _ruler_box(lay):
+    x, y, w, h = lay["ruler"]
+    return x - 14, y - 14, w + 28, h + 14 + 44
+
+
+def _draw_ruler(f, look):
+    lcd = M5.Lcd
+    x, y, w, h = f.lay["ruler"]
+    _part_plate(_ruler_box(f.lay), look)
+    if look.halo:
+        lcd.fillRect(x - 4, y - 4, w + 8, h + 8, WHITE)  # 目盛りは背景画像の上でも白地に描く
+    # 今はこの範囲: 黒い縁の内側を灰色で塗る
+    x0 = x + w * f.minute // 60
+    x1 = x + w * (f.minute + f.width) // 60
+    lcd.fillRect(x0 - 2, y, x1 - x0 + 4, h, BLACK)
+    if x1 - x0 > 4:
+        lcd.fillRect(x0 + 1, y + 3, x1 - x0 - 2, h - 6, BAND)
+    # 目盛り（5 分ごと。15 分ごとは長く太く）と、下の線
+    for k in range(0, 61, 5):
+        tx = x + w * k // 60
+        if k % 15 == 0:
+            lcd.fillRect(tx - 2, y, 4, h, BLACK)
+        else:
+            th = h * 45 // 100
+            lcd.fillRect(tx - 1, y + h - th, 2, th, BLACK)
+    lcd.fillRect(x, y + h - 3, w, 3, BLACK)
+    for k in (0, 15, 30, 45, 60):
+        _text([(str(k), "DejaVu24", 1)], x + w * k // 60, y + h + 10, "c", look.halo)
+
+
+# ---------------------------------------------------------------- 言葉
+
+
+def _hour_words(h):
+    h %= 24
+    return ("午前%d時" % h) if h < 12 else ("午後%d時" % (h - 12))
+
+
+NEXT_HOUR_FROM = 50  # この分から次の時で言う（49 分までは今の時）
+
+
+def phrase(hour, minute, width):
+    """「今は minute 分から width 分の間のどこか」を言葉にした 2 行。
+
+    NEXT_HOUR_FROM 分（50 分）からは次の時で言い（「午後4時まで あと10分」、次に描き直すときに
+    次の時になっているなら「もうすぐ 午後4時」）、
+    それより前は今の時で言う（次の時がまだ遠いうちに「午後4時まで あと20分」のように言うと、
+    「午後4時」と見間違えやすい）。
+    """
+    if width <= 1:
+        return [_hour_words(hour), ("%d分" % minute) if minute else "ちょうど"]
+    if minute == 0:
+        return [_hour_words(hour) + "を", "すぎたところ"]
+    if minute == 30:
+        return [_hour_words(hour), "半すぎ"]
+    if minute >= NEXT_HOUR_FROM:
+        if minute + width >= 60:
+            # 次に描き直すときには次の時になっている（5 分ごとの 55 分、10 分ごとの 50 分）
+            return ["もうすぐ", _hour_words(hour + 1)]
+        return [_hour_words(hour + 1) + "まで", "あと%d分" % (60 - minute)]
+    return [_hour_words(hour), "%d分すぎ" % minute]
+
+
+def _draw_words(f, look):
+    x, y, w, h, align, scale = f.lay["words"]
+    _part_plate((x, y, w, h), look)
+    lines = phrase(f.hour, f.minute, f.width)
+    # 欄に収まる大きさにする
+    while scale > 1 and max(_measure([(ln, "EFontJA24", scale)])[0] for ln in lines) > w - 24:
+        scale -= 1
+    lh = 24 * scale
+    gap = 8 * scale
+    ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
+    tx = x + 12 if align == "l" else (x + w - 12 if align == "r" else x + w // 2)
+    for ln in lines:
+        _text([(ln, "EFontJA24", scale)], tx, ty, align, look.halo)
+        ty += lh + gap
+
+
 def _draw_date(f, look):
     style, dx, dy, align = f.lay["date"]
     if style != "window":
@@ -398,16 +641,16 @@ def _draw_date(f, look):
 
 
 def _notes_layout(f):
-    """電池などの行の [(runs, 左, 上, 幅, 高さ)]。"""
+    """電池などの行の [(runs, 左, 上, 幅, 高さ)]。いちばん下の行の下端を bat の行の下端にそろえる。"""
     bx, by, balign = f.lay["bat"]
     rows = []
-    y = by - (len(f.notes) - 1) * 32
-    for n in f.notes:
-        runs = [(n, "EFontJA24", 1)]
+    bottom = by + 24
+    for text, scale in reversed(f.notes):
+        runs = [(text, "EFontJA24", scale)]
         w, h = _measure(runs)
         left = bx if balign == "l" else (bx - w if balign == "r" else bx - w // 2)
-        rows.append((runs, left, y, w, h))
-        y += 32
+        rows.insert(0, (runs, left, bottom - h, w, h))
+        bottom -= h + 8
     return rows
 
 
@@ -455,7 +698,8 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
     W = lcd.width()
     H = lcd.height()
     _background(f.lay, look, 0, 0, W, H)
-    _draw_dial(f, look)
+    for name, box in parts(f.lay):
+        _draw_part(name, f, look)
     _draw_date(f, look)
     _draw_notes(f, look)
     if overlay is not None:
@@ -464,20 +708,17 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
     return f
 
 
-def render_part(cfg, f, image, box, mode):
-    """f の絵のうち、box の中だけを描き直す（電子ペーパーもその範囲だけ書き換わる）。
+def render_part(cfg, f, image, name, box, mode):
+    """f の絵のうち、部品 name（parts() の名前か "notes"）の四角 box の中だけを描き直す
+    （電子ペーパーもその範囲だけ書き換わる）。
 
-    box に入る部品（文字盤・電池などの行）だけを描く。日付は日付が変わったときに
-    画面全体を描き直すので、ここでは描かない。
+    日付は日付が変わったときに画面全体を描き直すので、ここでは描かない。
     """
     look = _Look(cfg, image)
     _begin(f, mode)
     x, y, w, h = box
     _background(f.lay, look, x, y, w, h)
-    if box == dial_box(f.lay):
-        _draw_dial(f, look)
-    else:
-        _draw_notes(f, look)
+    _draw_part(name, f, look)
     M5.Lcd.endWrite()
 
 
@@ -488,14 +729,14 @@ def update(cfg, prev, f, image, prime, mode):
     電源を切ると今の画面を忘れるので、前の絵を覚えさせてから描かないと、古い針が残る。
     前の絵は画面と同じなので、描き直しても見た目は（ほぼ）変わらない。
     """
-    boxes = [dial_box(f.lay)]
+    targets = list(parts(f.lay))
     if prev.notes != f.notes:
         nb = notes_box([prev, f])
         if nb is not None:
-            boxes.append(nb)
-    for box in boxes:
+            targets.append(("notes", nb))
+    for name, box in targets:
         if prime:
             # fast / fastest で描くと、M5GFX は灰色を白黒の網点にして送るので、チップが覚える絵が
             # 画面と食い違い、古い分針の灰色の帯が薄く残る。灰色をそのまま送る text で描く
-            render_part(cfg, prev, image, box, "text")
-        render_part(cfg, f, image, box, mode)
+            render_part(cfg, prev, image, name, box, "text")
+        render_part(cfg, f, image, name, box, mode)
