@@ -31,7 +31,7 @@ LAYOUTS = (
     {"id": "band", "name": "下に帯", "dial": (135, 830, 112), "nums": "quarter",
      "band": (0, 700, 540, 260), "date": ("mid", 270, 742, "l"), "bat": (520, 920, "r")},
     {"id": "corner", "name": "右下に小さく", "dial": (425, 835, 105), "nums": None,
-     "date": ("small", 520, 686, "r"), "bat": (20, 920, "l")},
+     "date": ("small", 520, 676, "r"), "bat": (20, 920, "l")},
     {"id": "landscape", "name": "横向き", "land": True, "dial": (280, 270, 240), "nums": "all",
      "date": ("big", 730, 150, "c"), "bat": (940, 500, "r")},
     {"id": "land_left", "name": "横向き・日付が左", "land": True, "dial": (680, 270, 240), "nums": "all",
@@ -41,7 +41,7 @@ LAYOUTS = (
     {"id": "land_band", "name": "横向き・右に帯", "land": True, "dial": (800, 180, 130), "nums": "quarter",
      "band": (640, 0, 320, 540), "date": ("mid", 800, 340, "c"), "bat": (940, 500, "r")},
     {"id": "land_corner", "name": "横向き・右下に小さく", "land": True, "dial": (840, 425, 100), "nums": None,
-     "date": ("small", 940, 285, "r"), "bat": (20, 500, "l")},
+     "date": ("small", 940, 270, "r"), "bat": (20, 500, "l")},
 )
 
 
@@ -303,82 +303,197 @@ def battery_text(usb):
     return "電池 %d%%" % bat
 
 
+class Frame:
+    """1 枚の時計の絵の中身（start〜end は UTC の秒）。部分だけ描き直すときの比較にも使う。"""
+
+    def __init__(self, cfg, start, end, usb, notes=None):
+        self.lay = layout(cfg.get("layout"))
+        self.start = start
+        self.end = end
+        self.usb = usb
+        offset = C.utc_offset()
+        t0 = C.local(start, offset)
+        self.tm = C.local(start + (end - start) // 2, offset)
+        self.a0 = (t0[4] + t0[5] / 60) * 6
+        self.a1 = self.a0 + (end - start) / 10  # 1 分で 6 度
+        tm = self.tm
+        self.hour_deg = ((tm[3] % 12) + tm[4] / 60 + tm[5] / 3600) * 30
+        self.day = (tm[0], tm[1], tm[2])
+        if notes is None:
+            notes = []
+            if not C.clock_ok():
+                notes.append("時刻が未設定（メニューで合わせる）")
+            if cfg.get("battery", True) or usb:
+                b = battery_text(usb)
+                if b:
+                    notes.append(b)
+        self.notes = notes
+
+
+class _Look:
+    """背景と、白い板・縁取りの有無。"""
+
+    def __init__(self, cfg, image):
+        self.image = image or None
+        self.plate = bool(self.image) and cfg.get("plate", True)
+        self.halo = True if (self.image and not self.plate) else None
+
+
+def _background(lay, look, x, y, w, h):
+    """(x, y, w, h) の中だけ背景を描く（白・背景画像・帯）。外にははみ出さない。"""
+    lcd = M5.Lcd
+    lcd.fillRect(x, y, w, h, WHITE)
+    if look.image:
+        try:
+            # 画像の (x, y) から w x h だけを、画面の (x, y) に描く
+            lcd.drawImage(look.image, x, y, w, h, x, y)
+        except Exception as e:  # noqa: BLE001  壊れた画像なら白いまま
+            print("clock: image:", e)
+            look.image = None
+            look.plate = False
+            look.halo = None
+    if look.plate and "band" in lay:
+        bx, by, bw, bh = lay["band"]
+        _fill_clipped(bx, by, bw, bh, WHITE, x, y, w, h)
+        if by > 0:
+            _fill_clipped(bx, by, bw, 3, BLACK, x, y, w, h)  # 下の帯なら上の縁に線
+        if bx > 0:
+            _fill_clipped(bx, by, 3, bh, BLACK, x, y, w, h)  # 右の帯なら左の縁に線
+
+
+def _fill_clipped(rx, ry, rw, rh, color, x, y, w, h):
+    l = max(rx, x)
+    t = max(ry, y)
+    r = min(rx + rw, x + w)
+    b = min(ry + rh, y + h)
+    if l < r and t < b:
+        M5.Lcd.fillRect(l, t, r - l, b - t, color)
+
+
+def dial_box(lay):
+    """文字盤のまわりの四角（針が動いて変わるのはこの中だけ）。"""
+    cx, cy, r = lay["dial"]
+    m = r + 14
+    return cx - m, cy - m, m * 2, m * 2
+
+
+def _draw_dial(f, look):
+    lay = f.lay
+    cx, cy, r = lay["dial"]
+    if look.plate or not look.image:
+        M5.Lcd.fillCircle(cx, cy, r + 10, WHITE)
+    _dial(cx, cy, r, look.halo)
+    _minute_fan(cx, cy, r, f.a0, f.a1, look.halo)
+    _numerals(cx, cy, r, lay["nums"], look.halo)
+    _hour_hand(cx, cy, r, f.hour_deg, look.halo)
+    _cap(cx, cy, r)
+    if lay["date"][0] == "window":
+        _date_window(cx, cy, r, f.tm, look.halo)
+
+
+def _draw_date(f, look):
+    style, dx, dy, align = f.lay["date"]
+    if style != "window":
+        _date(style, dx, dy, align, f.tm, look.plate and "band" not in f.lay, look.halo)
+
+
+def _notes_layout(f):
+    """電池などの行の [(runs, 左, 上, 幅, 高さ)]。"""
+    bx, by, balign = f.lay["bat"]
+    rows = []
+    y = by - (len(f.notes) - 1) * 32
+    for n in f.notes:
+        runs = [(n, "EFontJA24", 1)]
+        w, h = _measure(runs)
+        left = bx if balign == "l" else (bx - w if balign == "r" else bx - w // 2)
+        rows.append((runs, left, y, w, h))
+        y += 32
+    return rows
+
+
+def _draw_notes(f, look):
+    bx, by, balign = f.lay["bat"]
+    for runs, left, y, w, h in _notes_layout(f):
+        if look.plate:
+            _plate(left, y, w, h, 6)
+        _text(runs, bx, y, balign, look.halo)
+
+
+def notes_box(frames):
+    """frames の電池などの行がすべて入る四角。行が無ければ None。"""
+    l = t = 10000
+    r = b = -1
+    for f in frames:
+        for runs, left, y, w, h in _notes_layout(f):
+            l = min(l, left)
+            t = min(t, y)
+            r = max(r, left + w)
+            b = max(b, y + h)
+    if r < 0:
+        return None
+    pad = 10  # 白い板（6）と縁取り（2）の分
+    return l - pad, t - pad, r - l + pad * 2, b - t + pad * 2
+
+
+def _begin(f, mode):
+    set_rotation(f.lay.get("land", False))
+    gfx.epd_mode(mode)
+    M5.Lcd.startWrite()
+
+
 def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None):
-    """start〜end（UTC の秒）の時計を描く。
+    """start〜end（UTC の秒）の時計を、画面全体に描く。
 
     image は背景画像の中身（bytes）。microSD は画面と同じ SPI バスにあり、startWrite() 中に
     読むと止まるので、呼ぶ前に読んでおくこと。overlay は描き終わる前に呼ぶ関数（設定画面の
-    ボタンなど）。
+    ボタンなど）。描いた Frame を返す。
     """
-    lay = layout(cfg.get("layout"))
-    set_rotation(lay.get("land", False))
+    f = Frame(cfg, start, end, usb)
+    look = _Look(cfg, image)
+    _begin(f, mode)
     lcd = M5.Lcd
     W = lcd.width()
     H = lcd.height()
-
-    offset = C.utc_offset()
-    t0 = C.local(start, offset)
-    tm = C.local(start + (end - start) // 2, offset)
-    a0 = (t0[4] + t0[5] / 60) * 6
-    a1 = a0 + (end - start) / 10  # 1 分で 6 度
-    hour_deg = ((tm[3] % 12) + tm[4] / 60 + tm[5] / 3600) * 30
-
-    has_image = bool(image)
-    plate = has_image and cfg.get("plate", True)
-    halo = True if (has_image and not plate) else None  # 白い板が無いときは縁取りで読みやすく
-
-    gfx.epd_mode(mode)
-    lcd.startWrite()
-    lcd.fillScreen(WHITE)
-    if has_image:
-        try:
-            lcd.drawImage(image, 0, 0, W, H)
-        except Exception as e:  # noqa: BLE001  壊れた画像なら白いまま
-            print("clock: image:", e)
-            has_image = plate = False
-            halo = None
-    if plate and "band" in lay:
-        bx, by, bw, bh = lay["band"]
-        lcd.fillRect(bx, by, bw, bh, WHITE)
-        if by > 0:
-            lcd.fillRect(bx, by, bw, 3, BLACK)  # 下の帯なら上の縁に線
-        if bx > 0:
-            lcd.fillRect(bx, by, 3, bh, BLACK)  # 右の帯なら左の縁に線
-
-    cx, cy, r = lay["dial"]
-    if plate or not has_image:
-        lcd.fillCircle(cx, cy, r + 10, WHITE)
-    _dial(cx, cy, r, halo)
-    _minute_fan(cx, cy, r, a0, a1, halo)
-    _numerals(cx, cy, r, lay["nums"], halo)
-    _hour_hand(cx, cy, r, hour_deg, halo)
-    _cap(cx, cy, r)
-
-    style, dx, dy, align = lay["date"]
-    if style == "window":
-        _date_window(cx, cy, r, tm, halo)
-    else:
-        _date(style, dx, dy, align, tm, plate and "band" not in lay, halo)
-
-    notes = []
-    if not C.clock_ok():
-        notes.append("時刻が未設定（メニューで合わせる）")
-    if cfg.get("battery", True) or usb:
-        b = battery_text(usb)
-        if b:
-            notes.append(b)
-    if notes:
-        bx, by, balign = lay["bat"]
-        runs_list = [[(n, "EFontJA24", 1)] for n in notes]
-        y = by - (len(notes) - 1) * 32
-        for runs in runs_list:
-            w, h = _measure(runs)
-            if plate:
-                left = bx if balign == "l" else (bx - w if balign == "r" else bx - w // 2)
-                _plate(left, y, w, h, 6)
-            _text(runs, bx, y, balign, halo)
-            y += 32
-
+    _background(f.lay, look, 0, 0, W, H)
+    _draw_dial(f, look)
+    _draw_date(f, look)
+    _draw_notes(f, look)
     if overlay is not None:
         overlay(W, H)
     lcd.endWrite()
+    return f
+
+
+def render_part(cfg, f, image, box, mode):
+    """f の絵のうち、box の中だけを描き直す（電子ペーパーもその範囲だけ書き換わる）。
+
+    box に入る部品（文字盤・電池などの行）だけを描く。日付は日付が変わったときに
+    画面全体を描き直すので、ここでは描かない。
+    """
+    look = _Look(cfg, image)
+    _begin(f, mode)
+    x, y, w, h = box
+    _background(f.lay, look, x, y, w, h)
+    if box == dial_box(f.lay):
+        _draw_dial(f, look)
+    else:
+        _draw_notes(f, look)
+    M5.Lcd.endWrite()
+
+
+def update(cfg, prev, f, image, prime, mode):
+    """前の絵 prev から f へ、変わったところだけ書き換える。
+
+    prime なら、書き換える前にその範囲へ前の絵を描き直す。電子ペーパーの制御チップは
+    電源を切ると今の画面を忘れるので、前の絵を覚えさせてから描かないと、古い針が残る。
+    前の絵は画面と同じなので、描き直しても見た目は（ほぼ）変わらない。
+    """
+    boxes = [dial_box(f.lay)]
+    if prev.notes != f.notes:
+        nb = notes_box([prev, f])
+        if nb is not None:
+            boxes.append(nb)
+    for box in boxes:
+        if prime:
+            render_part(cfg, prev, image, box, "fastest")
+        render_part(cfg, f, image, box, mode)

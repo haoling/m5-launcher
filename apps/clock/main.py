@@ -90,32 +90,33 @@ def run_clock(cfg, usb=False, wake=False):
     """
     image = load_image(cfg)
     soft = cfg.get("refresh") != "full"
-    # 電子ペーパーの制御チップ（IT8951）は、電源を切ると今出ている絵を忘れる。点滅の少ない
-    # text で描くには、何が出ているかを知らせる必要があるので、起きたらまず前回の絵を
-    # text で描き直す（画面は変わらない）。この起動で一度描けば、チップは覚えている
-    prev = power.last_frame() if (wake and soft) else None
-    shown = False
+    # 画面に出ている絵。点滅を減らすときは、変わるところ（文字盤のまわり・電池の行）だけを
+    # 書き換える。電子ペーパーの制御チップ（IT8951）は電源を切ると今の画面を忘れるので、
+    # 起きてから初めて書き換えるときは、その範囲に前の絵を描いて覚えさせてから描く
+    # （face.update の prime）。この起動で一度描けば、チップは覚えている
+    prev = None
+    if wake and soft:
+        last = power.last_frame()
+        if last is not None:
+            prev = face.Frame(cfg, last[0], last[1], last[2], last[3])
+    known = False
     while True:
         start, end = window(cfg, usb)
-        if not soft or C.local(start)[4] == 0:
-            mode = "quality"  # 毎時 0 分は、画面全体を点滅させて残像を消す
-        elif shown:
-            mode = "text"
-        elif prev is not None:
-            mode = "text"
-            try:
-                face.render(cfg, prev[0], prev[1], image, prev[2], "text")
-            except Exception as e:  # noqa: BLE001
-                log_error(e)
-                mode = "quality"
-        else:
-            mode = "quality"
         try:
-            face.render(cfg, start, end, image, usb, mode)
+            f = face.Frame(cfg, start, end, usb)
+            if not soft or prev is None or f.day != prev.day:
+                # 初めて・設定を変えた後・日付が変わったときは、画面全体をきれいに描く
+                f = face.render(cfg, start, end, image, usb, "quality")
+            else:
+                # 毎時 0 分は、文字盤のまわりだけ点滅させて残像を消す
+                clean = C.local(start)[4] == 0
+                face.update(cfg, prev, f, image, not known and not clean, "quality" if clean else "text")
+            prev = f
+            known = True
+            power.save_frame(f.start, f.end, f.usb, f.notes)
         except Exception as e:  # noqa: BLE001  描けなくても、眠らずに電池を使い切らないように
             log_error(e)
-        shown = True
-        power.save_frame(start, end, usb)
+            prev = None
         time.sleep_ms(REFRESH_WAIT_MS)
         if time.time() >= end - 3:
             continue  # 描いている間に次の更新時刻が来た
