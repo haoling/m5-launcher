@@ -7,13 +7,26 @@
 import M5
 
 from . import core
-from .core import home, device, app_dir  # noqa: F401  アプリから使う API
+from .core import home, device, app_dir, set_resume, resumed  # noqa: F401  アプリから使う API
 
 
 def main():
-    M5.begin()
+    # 続きから起動するアプリ（時計など）があれば、画面を消さずにそのまま起動する。
+    # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する
+    resume = core.take_resume()
+    if resume:
+        M5.begin({"clear_display": False})
+    else:
+        M5.begin()
     dev = core.device()
     sd_ok = core.mount_sd(dev)
+    if resume:
+        app = core.find_app(resume, dev)
+        print("launcher: resume", resume, "found" if app else "not found")
+        if app is not None:
+            core.launch(app, resume=True)
+            return
+
     apps = core.list_apps(dev)
     print("launcher:", dev, "sd" if sd_ok else "no sd", [a["id"] for a in apps])
 

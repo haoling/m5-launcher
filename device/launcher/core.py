@@ -236,6 +236,59 @@ def set_last(app_id):
     nvs.commit()
 
 
+# ---------------------------------------------------------------- 次の起動で続けるアプリ
+#
+# 時計のように「電源を切って、RTC のアラームで電源が入ったら続きをする」アプリのため。
+# set_resume(id) しておくと、次に電源が入ったときランチャーの画面を出さずにそのアプリを
+# 起動する（画面も消さない）。起動するときに消すので、毎回 set_resume し直すこと
+# （アプリが落ち続けても、次の起動では普通のランチャーに戻れるように）。
+
+
+def set_resume(app_id):
+    import esp32
+
+    nvs = esp32.NVS(_NVS_NS)
+    if app_id:
+        nvs.set_blob("resume", app_id.encode())
+    else:
+        try:
+            nvs.erase_key("resume")
+        except OSError:
+            return
+    nvs.commit()
+
+
+def take_resume():
+    """続けるアプリの id を返し、記録は消す。無ければ None。"""
+    import esp32
+
+    buf = bytearray(64)
+    try:
+        n = esp32.NVS(_NVS_NS).get_blob("resume", buf)
+    except OSError:
+        return None
+    set_resume(None)
+    return buf[:n].decode() or None
+
+
+def find_app(app_id, dev):
+    """id のアプリを探す（microSD を優先）。見つからないか、この端末で動かなければ None。"""
+    for base in (SD_APPS, FLASH_APPS):
+        meta = _load_app(base, app_id)
+        if meta is not None:
+            devs = meta.get("devices")
+            return None if devs and dev not in devs else meta
+    return None
+
+
+_resumed = False
+
+
+def resumed():
+    """set_resume で続きとして起動されたなら True（ランチャーから選んだときは False）。"""
+    return _resumed
+
+
 # ---------------------------------------------------------------- 起動と終了
 
 
@@ -251,11 +304,16 @@ def home():
     machine.reset()
 
 
-def launch(app):
-    """アプリを実行する。終わったらランチャーへ戻る。"""
-    global _current_app
+def launch(app, resume=False):
+    """アプリを実行する。終わったらランチャーへ戻る。
+
+    resume なら set_resume の続きとして起動する（画面は消さない）。
+    """
+    global _current_app, _resumed
     _current_app = app
-    set_last(app["id"])
+    _resumed = resume
+    if not resume:
+        set_last(app["id"])
 
     # アプリや _show_error が使うサブモジュールは chdir の前に読み込んでおく
     # （launcher が相対パスで読み込まれていると、chdir 後は見つからないため）
@@ -265,7 +323,8 @@ def launch(app):
     entry = app["entry"]
     sys.path.insert(0, d)
     os.chdir(d)
-    M5.Lcd.clear()
+    if not resume:
+        M5.Lcd.clear()
     gc.collect()
 
     try:
