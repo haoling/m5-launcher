@@ -7,6 +7,23 @@ import M5
 
 _EPD_MODES = {"quality": 1, "text": 2, "fast": 3, "fastest": 4}
 
+# 字の大きさ（ドット）。全体の標準は TEXT、アプリ名やタイトルなどの見出しは LARGE。
+TEXT = 12
+LARGE = 16
+_FONTS = {12: "EFontJA12", 16: "EFontJA16", 24: "EFontJA24"}
+
+
+def font(size=TEXT):
+    """日本語フォント。12 / 16 ドットはファームで足したもの（firmware/fonts.sh）で、
+    足していないファームでは EFontJA24 になる。"""
+    fonts = M5.Lcd.FONTS
+    return getattr(fonts, _FONTS.get(size, "EFontJA24"), None) or fonts.EFontJA24
+
+
+def font_h(f):
+    """フォントの高さ（ドット）。"""
+    return M5.Lcd.fontHeight(f)
+
 
 def is_epd():
     try:

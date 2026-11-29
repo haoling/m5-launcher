@@ -59,12 +59,14 @@ WAKE_PIN = 38  # ダイヤルの押し込み
 def _header(text=None):
     lcd = M5.Lcd
     lcd.fillRect(0, 0, W, HEADER_H, WHITE)
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    f = gfx.font()
+    lcd.setFont(f)
     lcd.setTextColor(BLACK, WHITE)
-    lcd.drawString(text or "M5 Launcher", 20, 24)
+    y = (HEADER_H - 3 - gfx.font_h(f)) // 2
+    lcd.drawString(text or "M5 Launcher", 20, y)
     bat = gfx.battery()
     if bat is not None:
-        lcd.drawRightString("%d%%" % bat, PWR_X - 16, 24)
+        lcd.drawRightString("%d%%" % bat, PWR_X - 16, y)
     _power_button()
     lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
 
@@ -153,7 +155,8 @@ def _tile(app, slot, icon):
     x, y, w, h = _tile_rect(slot)
     lcd.drawRoundRect(x + 8, y + 8, w - 16, h - 16, 16, GRAY)
     gfx.draw_icon(app, x + (w - ICON) // 2, y + 28, ICON, BLACK, WHITE, icon)
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    f = gfx.font(gfx.LARGE)
+    lcd.setFont(f)
     lcd.setTextColor(BLACK, WHITE)
     lines = gfx.wrap(app["name"], w - 28)
     if len(lines) > 2:
@@ -161,7 +164,7 @@ def _tile(app, slot, icon):
     ty = y + 28 + ICON + 14
     for line in lines:
         lcd.drawCenterString(line, x + w // 2, ty)
-        ty += 28
+        ty += gfx.font_h(f) + 4
 
 
 def _button(x, label, left, enabled):
@@ -171,18 +174,20 @@ def _button(x, label, left, enabled):
     lcd.fillRoundRect(x, BTN_Y, BTN_W, BTN_H, 14, WHITE)
     lcd.drawRoundRect(x, BTN_Y, BTN_W, BTN_H, 14, color)
     lcd.drawRoundRect(x + 1, BTN_Y + 1, BTN_W - 2, BTN_H - 2, 13, color)
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    f = gfx.font()
+    lcd.setFont(f)
     lcd.setTextColor(color, WHITE)
-    size = 20
+    fh = gfx.font_h(f)
+    size = 14
     gap = 10
     total = size + gap + lcd.textWidth(label)
     sx = x + (BTN_W - total) // 2
     cy = BTN_Y + BTN_H // 2
     if left:
         gfx.arrow(sx + size // 2, cy, size, True, color)
-        lcd.drawString(label, sx + size + gap, BTN_Y + (BTN_H - 24) // 2)
+        lcd.drawString(label, sx + size + gap, BTN_Y + (BTN_H - fh) // 2)
     else:
-        lcd.drawString(label, sx, BTN_Y + (BTN_H - 24) // 2)
+        lcd.drawString(label, sx, BTN_Y + (BTN_H - fh) // 2)
         gfx.arrow(x + (BTN_W + total) // 2 - size // 2, cy, size, False, color)
 
 
@@ -201,9 +206,10 @@ def _page(apps, page, pages):
     lcd.fillRect(0, H - FOOTER_H, W, 3, BLACK)
     _button(PREV_X, "前へ", True, page > 0)
     _button(NEXT_X, "次へ", False, page < pages - 1)
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    f = gfx.font()
+    lcd.setFont(f)
     lcd.setTextColor(BLACK, WHITE)
-    lcd.drawCenterString("%d / %d" % (page + 1, pages), W // 2, BTN_Y + (BTN_H - 24) // 2)
+    lcd.drawCenterString("%d / %d" % (page + 1, pages), W // 2, BTN_Y + (BTN_H - gfx.font_h(f)) // 2)
     lcd.endWrite()
 
 
@@ -213,7 +219,8 @@ def _empty(sd_ok):
     lcd.startWrite()
     lcd.fillScreen(WHITE)
     _header()
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    f = gfx.font()
+    lcd.setFont(f)
     lcd.setTextColor(BLACK, WHITE)
     lines = ["アプリがありません", ""]
     if not sd_ok:
@@ -222,7 +229,7 @@ def _empty(sd_ok):
     y = 300
     for line in lines:
         lcd.drawCenterString(line, W // 2, y)
-        y += 36
+        y += gfx.font_h(f) + 8
     lcd.endWrite()
 
 
@@ -254,9 +261,10 @@ def _highlight(slot):
     x, y, w, h = _tile_rect(slot)
     gfx.epd_mode("fastest")
     lcd.fillRoundRect(x + 8, y + 8, w - 16, h - 16, 16, BLACK)
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    f = gfx.font(gfx.LARGE)
+    lcd.setFont(f)
     lcd.setTextColor(WHITE, BLACK)
-    lcd.drawCenterString("起動中…", x + w // 2, y + h // 2 - 12)
+    lcd.drawCenterString("起動中…", x + w // 2, y + (h - gfx.font_h(f)) // 2)
 
 
 def run(apps, dev, sd_ok):
