@@ -68,9 +68,23 @@ function clean(s) {
   return s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "");
 }
 
-// 青空文庫の書式（ルビ《》・ルビの始まり｜・注記［＃…］）を外す
+// 青空文庫の書式を、読むのに邪魔にならない形にする。
+// ルビ《》・ルビの始まり｜・注記［＃…］は外し、改ページの注記は改ページ（\x0c）にする。
+// 冒頭の「【テキスト中に現れる記号について】」の説明（----- の行で囲まれた所）も外す。
 function aozora(s) {
-  return s.replace(/《[^》\n]{0,60}》/g, "").replace(/［＃[^］\n]{0,150}］/g, "").replace(/｜/g, "");
+  if (s.slice(0, 8192).includes("記号について")) {
+    const a = s.indexOf("\n-----");
+    const b = a >= 0 && a < 8192 ? s.indexOf("\n-----", a + 6) : -1;
+    if (b >= 0 && b < a + 8192) {
+      const e = s.indexOf("\n", b + 6);
+      s = s.slice(0, a + 1) + (e >= 0 ? s.slice(e + 1) : "");
+    }
+  }
+  return s
+    .replace(/［＃(改ページ|改丁|改見開き|改段)］/g, "\x0c")
+    .replace(/《[^》\n]{0,60}》/g, "")
+    .replace(/［＃[^］\n]{0,150}］/g, "")
+    .replace(/｜/g, "");
 }
 
 // 行頭の空白をそろえ、空行は 1 行までにする
@@ -85,7 +99,8 @@ function tidy(s) {
 async function fromText(file) {
   let s = decodeText(await file.arrayBuffer()).replace(/\r\n?/g, "\n");
   if (/\.(txt|text)$/i.test(file.name)) s = aozora(s);
-  return { title: file.name.replace(/\.[^.]+$/, ""), source: "txt", sections: [clean(s)], images: [] };
+  // 改ページ（\x0c）だけは残して、ほかの制御文字を消す
+  return { title: file.name.replace(/\.[^.]+$/, ""), source: "txt", sections: [clean(s.replace(/\x0c/g, "\uE000")).replace(/\uE000/g, "\x0c")], images: [] };
 }
 
 // ---------------------------------------------------------------- 画像

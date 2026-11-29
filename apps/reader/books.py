@@ -61,8 +61,36 @@ def _strip_between(data, start, end, limit):
     return b"".join(out)
 
 
+# 青空文庫の改ページの注記（ただ消さずに改ページにする）
+_AOZORA_BREAKS = ("［＃改ページ］", "［＃改丁］", "［＃改見開き］", "［＃改段］")
+
+
+def _strip_notes_block(data):
+    """冒頭の「【テキスト中に現れる記号について】」の説明（----- の行で囲まれた所）を外す。"""
+    head = data[:8192]
+    if "記号について".encode() not in head:
+        return data
+    a = head.find(b"\n-----")
+    if a < 0:
+        return data
+    b = data.find(b"\n-----", a + 6, a + 8192)
+    if b < 0:
+        return data
+    e = data.find(b"\n", b + 6)
+    return data[: a + 1] + (data[e + 1 :] if e >= 0 else b"")
+
+
 def aozora(data):
-    """青空文庫の書式（ルビ《》・ルビの始まり｜・注記［＃…］）を外す。"""
+    """青空文庫の書式を、読むのに邪魔にならない形にする。
+
+    ルビ《》・ルビの始まり｜・注記［＃…］は外し、改ページの注記は改ページ（\\x0c）にする。
+    冒頭の記号の説明も外す。
+    """
+    data = _strip_notes_block(data)
+    for note in _AOZORA_BREAKS:
+        note = note.encode()
+        if note in data:
+            data = data.replace(note, markup.PAGE_BREAK)
     data = _strip_between(data, "《".encode(), "》".encode(), 120)
     data = _strip_between(data, "［＃".encode(), "］".encode(), 300)
     if "｜".encode() in data:
