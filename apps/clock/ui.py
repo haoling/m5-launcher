@@ -12,8 +12,8 @@ SUB = 0x555555
 
 HEADER_H = 72
 MARGIN = 32
-BTN_H = 76
-GAP = 14
+BTN_H = 70
+GAP = 12
 
 
 def _touch():
@@ -25,16 +25,41 @@ def _touch():
     return None
 
 
+_BUTTONS = ("A", "B", "C")
+
+
+def _button_down():
+    for name in _BUTTONS:
+        try:
+            if getattr(M5, "Btn" + name).isPressed():
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
+def release():
+    """押されたままのボタン・触ったままの指が離れるまで待ち、それまでの押下を捨てる。
+
+    M5Paper はダイヤルの長押しで電源が入るので、画面が出たときにまだ押されていることがある。
+    これを「押した」と受け取ると、出したばかりの画面がすぐ閉じてしまう。
+    """
+    M5.update()
+    while _button_down() or _touch() is not None:
+        M5.update()
+        time.sleep_ms(20)
+    M5.update()
+    for name in _BUTTONS:  # 離すまでに溜まった wasPressed を読み捨てる
+        getattr(M5, "Btn" + name).wasPressed()
+
+
 def event(timeout_ms=None):
     """次の操作を待つ。("tap", x, y) か ("A",) ("B",) ("C",)。時間切れなら None。
 
     Paper の A / B / C はダイヤルの上・押し込み・下。
     """
     start = time.ticks_ms()
-    while _touch() is not None:  # 前の操作の指が離れるのを待つ
-        M5.update()
-        time.sleep_ms(10)
-    M5.update()
+    release()
     while True:
         M5.update()
         for name in ("A", "B", "C"):

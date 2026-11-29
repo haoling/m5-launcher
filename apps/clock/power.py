@@ -63,6 +63,24 @@ def remember(utc):
     nvs.commit()
 
 
+def save_frame(start, end, usb):
+    """今描いた絵（時間の範囲と USB 給電中か）を残す。次に起きたとき、同じ絵を描き直すため。"""
+    nvs = esp32.NVS(_NVS_NS)
+    nvs.set_blob("frame", ("%d,%d,%d" % (start, end, 1 if usb else 0)).encode())
+    nvs.commit()
+
+
+def last_frame():
+    """save_frame で残した (始まり, 終わり, USB 給電中か)。無ければ None。"""
+    buf = bytearray(48)
+    try:
+        n = esp32.NVS(_NVS_NS).get_blob("frame", buf)
+        s, e, u = buf[:n].decode().split(",")
+        return int(s), int(e), u == "1"
+    except (OSError, ValueError):
+        return None
+
+
 def deep_sleep_until(utc):
     """RTC のアラームを仕掛けられなかったときの代わり。ESP32 のタイマーで眠る。
 
