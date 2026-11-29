@@ -4,7 +4,7 @@
 # 1 ページは「始まりの位置」から決まるので、前のページは覚えておくか、
 # 少し前の段落の頭から割り直して求める。
 
-import M5
+import ui
 
 # 行の頭に来てはいけない字（行末にはみ出して置く）
 _NO_START = set()
@@ -48,7 +48,7 @@ class Layout:
         self.widths = {}
 
     def _measure(self, ch):
-        lcd = M5.Lcd
+        lcd = ui.page_gfx()
         try:
             s = ch.decode()
         except UnicodeError:

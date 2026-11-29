@@ -5,6 +5,7 @@
 # Paper のダイヤル: 上 前のページ / 押し込み メニュー / 下 次のページ
 
 import gc
+import time
 
 import M5
 from launcher import gfx
@@ -26,6 +27,15 @@ def _decode(b):
         return b.decode()
     except UnicodeError:
         return "".join(chr(c) if c < 0x80 else "?" for c in b)
+
+
+def _fit(g, text, width):
+    """幅に収まらなければ末尾を「…」にする（g の今のフォントで測る）。"""
+    if g.textWidth(text) <= width:
+        return text
+    while text and g.textWidth(text + "…") > width:
+        text = text[:-1]
+    return text + "…"
 
 
 def _clean(s):
@@ -66,6 +76,7 @@ class Reader:
         self.vertical = bool(state.get("vertical"))
         self.bold = bool(state.get("bold"))
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
+        self._next = None
         if not self._try_font(fonts.pick(self.opts, key, 24 if ui.PAPER else 16)):
             self._try_font(fonts.pick(self.opts, "builtin:16", 16))
         sec, off = state.position(path)
@@ -158,6 +169,9 @@ class Reader:
         return None
 
     def page(self):
+        c = self._next
+        if c is not None and c[0] is self.layout and c[1] == self.sec and c[2] == self.off:
+            return c[3]  # 次のページがあるか確かめたときに割ったもの
         pg = self.layout.page(self.buf(self.sec), self.off)
         if pg is None:  # 章の終わりにいる（文字の大きさを変えたときなど）
             pos = self._first(self.sec, -1) or self._first(self.sec + 1, 1)
@@ -169,9 +183,11 @@ class Reader:
 
     def next(self, pg):
         b = self.buf(self.sec)
-        if pg is not None and self.layout.page(b, pg.next) is not None:
+        nxt = self.layout.page(b, pg.next) if pg is not None else None
+        if nxt is not None:
             self.chain(self.sec)[pg.next] = self.off
             self.off = pg.next
+            self._next = (self.layout, self.sec, self.off, nxt)  # 同じページを 2 度割らない
             return True
         pos = self._first(self.sec + 1, 1)
         if pos is None:
@@ -223,7 +239,6 @@ class Reader:
 
     def draw(self, pg):
         s = self.s
-        lcd = M5.Lcd
         if pg is None:
             ui.message(["表示できるページがありません"])
             return
@@ -234,8 +249,18 @@ class Reader:
         self.turns += 1
         full = self.full or self.turns % FULL_REFRESH == 0
         self.full = False
+        # ページはキャンバスに描いてから、まとめて画面に送る（ui.page_gfx() を参照）
+        g = ui.page_gfx()
         ui.begin("quality" if full else "text")
-        lcd.fillScreen(s.bg)
+        g.fillScreen(s.bg)
+        self._header(g)
+        # 下の端: 進み具合
+        g.setFont(self.small)
+        fonts.invalidate(g)
+        g.setTextColor(s.sub, s.bg)
+        fy = s.h - self.foot_h + (self.foot_h - gfx.font_h(self.small)) // 2
+        g.drawRightString(self.progress(), s.w - s.margin, fy)
+        # 本文は最後に描く（本文のフォントを設定したままにして、次のページを割るときに読み込み直さない）
         self.font.use()
         if self.vertical:
             self._draw_vertical(b, pg)
@@ -244,28 +269,23 @@ class Reader:
             for a, e in pg.lines:
                 if e > a:
                     text = _clean(_decode(b[a:e]))
-                    lcd.setTextColor(s.fg, s.bg)
-                    lcd.drawString(text, s.margin, y)
+                    g.setTextColor(s.fg, s.bg)
+                    g.drawString(text, s.margin, y)
                     if self.bold:
                         # 1 ドットずらして重ねる（背景は透明にして、先に描いた字を消さない）
-                        lcd.setTextColor(s.fg, s.fg)
-                        lcd.drawString(text, s.margin + 1, y)
+                        g.setTextColor(s.fg, s.fg)
+                        g.drawString(text, s.margin + 1, y)
                 y += self.line_h
-        self._header()
-        # 下の端: 進み具合
-        ui.font(gfx.TEXT)
-        lcd.setTextColor(s.sub, s.bg)
-        fy = s.h - self.foot_h + (self.foot_h - gfx.font_h(self.small)) // 2
-        lcd.drawRightString(self.progress(), s.w - s.margin, fy)
+        ui.push_page()
         ui.end()
 
     def _draw_vertical(self, b, pg):
         """縦書き: 列を右から左へ、字を上から下へ置く。"""
         s = self.s
-        lcd = M5.Lcd
+        g = ui.page_gfx()
         vt = self.vert
         colw = self.line_h
-        lcd.setTextColor(s.fg, s.fg)  # 背景は透明（句読点を右上に寄せても前の字を消さない）
+        g.setTextColor(s.fg, s.fg)  # 背景は透明（句読点を右上に寄せても前の字を消さない）
         for k, (a, e) in enumerate(pg.lines):
             colx = s.w - s.margin - (k + 1) * colw
             y = self.top
@@ -273,24 +293,24 @@ class Reader:
                 vt.draw(ch, colx, colw, y, s.fg)
                 y += vt.advance(ch)
 
-    def _header(self):
+    def _header(self, g):
         """上の端: 題名・電池・電源ボタン（ランチャーと同じ位置）。"""
         s = self.s
-        lcd = M5.Lcd
-        lcd.fillRect(0, 0, s.w, s.header_h, s.bg)
-        f = ui.font(gfx.TEXT)
-        lcd.setTextColor(s.sub, s.bg)
-        y = (s.header_h - (3 if ui.PAPER else 0) - gfx.font_h(f)) // 2
+        g.fillRect(0, 0, s.w, s.header_h, s.bg)
+        g.setFont(self.small)
+        fonts.invalidate(g)
+        g.setTextColor(s.sub, s.bg)
+        y = (s.header_h - (3 if ui.PAPER else 0) - gfx.font_h(self.small)) // 2
         right = ui.power_rect()[0] - (16 if ui.PAPER else 6)
         bat = gfx.battery()
         if bat is not None:
-            b = "%d%%" % bat
-            lcd.drawRightString(b, right, y)
-            right -= lcd.textWidth(b) + (16 if ui.PAPER else 6)
+            t = "%d%%" % bat
+            g.drawRightString(t, right, y)
+            right -= g.textWidth(t) + (16 if ui.PAPER else 6)
         title = self.book.title or self.path.rsplit("/", 1)[-1]
-        lcd.drawString(gfx.fit(title, right - s.margin), s.margin, y)
-        ui.draw_power()
-        lcd.fillRect(0, s.header_h - (3 if ui.PAPER else 1), s.w, 3 if ui.PAPER else 1, s.light)
+        g.drawString(_fit(g, title, right - s.margin), s.margin, y)
+        ui.draw_power(lcd=g)
+        g.fillRect(0, s.header_h - (3 if ui.PAPER else 1), s.w, 3 if ui.PAPER else 1, s.light)
 
     def _draw_image(self, pg):
         s = self.s
@@ -378,10 +398,27 @@ class Reader:
         state.save()
 
     def run(self):
+        self.t0 = None
         while True:
+            t1 = time.ticks_ms()
             pg = self.page()
+            t2 = time.ticks_ms()
             self.draw(pg)
+            t3 = time.ticks_ms()
             self.save()
+            if self.t0 is not None:
+                # 遅いときに、どこに時間がかかっているか分かるように出す（ターミナルで見られる）
+                print(
+                    "reader: turn %dms (move %d, layout %d, draw %d, save %d)"
+                    % (
+                        time.ticks_diff(time.ticks_ms(), self.t0),
+                        time.ticks_diff(t1, self.t0),
+                        time.ticks_diff(t2, t1),
+                        time.ticks_diff(t3, t2),
+                        time.ticks_diff(time.ticks_ms(), t3),
+                    )
+                )
+            self.t0 = None
             ui.wait_release()
             while True:
                 ev = ui.event()
@@ -398,8 +435,10 @@ class Reader:
                         self.save()
                         return r
                     break
+                t0 = time.ticks_ms()
                 moved = self.next(pg) if t > 0 else self.prev()
                 if moved:
+                    self.t0 = t0
                     break
                 ui.notice("最後のページです" if t > 0 else "最初のページです")
 
