@@ -34,6 +34,14 @@ LAYOUTS = (
      "date": ("small", 520, 686, "r"), "bat": (20, 920, "l")},
     {"id": "landscape", "name": "横向き", "land": True, "dial": (280, 270, 240), "nums": "all",
      "date": ("big", 730, 150, "c"), "bat": (940, 500, "r")},
+    {"id": "land_left", "name": "横向き・日付が左", "land": True, "dial": (680, 270, 240), "nums": "all",
+     "date": ("big", 230, 150, "c"), "bat": (20, 500, "l")},
+    {"id": "land_big", "name": "横向き・大きく", "land": True, "dial": (480, 270, 258), "nums": "all",
+     "date": ("window", 0, 0, "c"), "bat": (940, 500, "r")},
+    {"id": "land_band", "name": "横向き・右に帯", "land": True, "dial": (800, 180, 130), "nums": "quarter",
+     "band": (640, 0, 320, 540), "date": ("mid", 800, 340, "c"), "bat": (940, 500, "r")},
+    {"id": "land_corner", "name": "横向き・右下に小さく", "land": True, "dial": (840, 425, 100), "nums": None,
+     "date": ("small", 940, 285, "r"), "bat": (20, 500, "l")},
 )
 
 
@@ -332,7 +340,10 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
     if plate and "band" in lay:
         bx, by, bw, bh = lay["band"]
         lcd.fillRect(bx, by, bw, bh, WHITE)
-        lcd.fillRect(bx, by, bw, 3, BLACK)
+        if by > 0:
+            lcd.fillRect(bx, by, bw, 3, BLACK)  # 下の帯なら上の縁に線
+        if bx > 0:
+            lcd.fillRect(bx, by, 3, bh, BLACK)  # 右の帯なら左の縁に線
 
     cx, cy, r = lay["dial"]
     if plate or not has_image:

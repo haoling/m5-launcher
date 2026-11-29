@@ -83,21 +83,39 @@ def wait_until(utc):
     return False
 
 
-def run_clock(cfg, usb=False):
-    """時計を描いて電源を切る。USB 給電中なら起きたまま描き直し、触られたら戻る。"""
+def run_clock(cfg, usb=False, wake=False):
+    """時計を描いて電源を切る。USB 給電中なら起きたまま描き直し、触られたら戻る。
+
+    wake はアラームで電源が入ったとき True（前回描いた絵が画面に残っている）。
+    """
     image = load_image(cfg)
-    last_hour = None
+    soft = cfg.get("refresh") != "full"
+    # 電子ペーパーの制御チップ（IT8951）は、電源を切ると今出ている絵を忘れる。点滅の少ない
+    # text で描くには、何が出ているかを知らせる必要があるので、起きたらまず前回の絵を
+    # text で描き直す（画面は変わらない）。この起動で一度描けば、チップは覚えている
+    prev = power.last_frame() if (wake and soft) else None
+    shown = False
     while True:
         start, end = window(cfg, usb)
-        # 電源を入れ直したときは画面全体をきれいに描く。起きたまま描き直すときは点滅の
-        # 少ない text で描き、1 時間に 1 回だけ quality で残像を消す
-        hour = C.local(start)[3]
-        mode = "text" if (usb and hour == last_hour) else "quality"
-        last_hour = hour
+        if not soft or C.local(start)[4] == 0:
+            mode = "quality"  # 毎時 0 分は、画面全体を点滅させて残像を消す
+        elif shown:
+            mode = "text"
+        elif prev is not None:
+            mode = "text"
+            try:
+                face.render(cfg, prev[0], prev[1], image, prev[2], "text")
+            except Exception as e:  # noqa: BLE001
+                log_error(e)
+                mode = "quality"
+        else:
+            mode = "quality"
         try:
             face.render(cfg, start, end, image, usb, mode)
         except Exception as e:  # noqa: BLE001  描けなくても、眠らずに電池を使い切らないように
             log_error(e)
+        shown = True
+        power.save_frame(start, end, usb)
         time.sleep_ms(REFRESH_WAIT_MS)
         if time.time() >= end - 3:
             continue  # 描いている間に次の更新時刻が来た
@@ -208,6 +226,7 @@ def settings(cfg):
             "背景の上の白い板: " + ("敷く" if cfg.get("plate", True) else "敷かない"),
             "更新の間隔: %d 分%s" % (cfg["interval"], "（デバッグ用）" if cfg["interval"] == 1 else ""),
             "電池の残量: " + ("出す" if cfg.get("battery", True) else "出さない"),
+            "書き換え: " + ("毎回きれいに（点滅する）" if cfg.get("refresh") == "full" else "点滅を減らす"),
             "時刻を合わせる（Wi-Fi）",
             "ランチャーへ",
         ]
@@ -229,8 +248,11 @@ def settings(cfg):
             cfg["battery"] = not cfg.get("battery", True)
             C.save(cfg)
         elif i == 6:
-            sync_time()
+            cfg["refresh"] = "soft" if cfg.get("refresh") == "full" else "full"
+            C.save(cfg)
         elif i == 7:
+            sync_time()
+        elif i == 8:
             return "home"
 
 
@@ -249,7 +271,7 @@ def main():
     cfg = C.load()
     usb = False
     if core.resumed() and power.woke_by_alarm():
-        usb = run_clock(cfg)  # 電池なら戻らない
+        usb = run_clock(cfg, wake=True)  # 電池なら戻らない
     while True:
         if settings(cfg) == "home":
             core.set_resume(None)

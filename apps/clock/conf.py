@@ -5,7 +5,8 @@
 #     "background": "",          背景画像のパス（"" なら無し）。ふつうは /sd/clock/ の画像
 #     "plate": true,             時計と日付の下に白い板を敷く（背景画像の上でも読みやすく）
 #     "interval": 5,             電池のときの更新の間隔（分）
-#     "battery": true            電池の残量を出す
+#     "battery": true,           電池の残量を出す
+#     "refresh": "soft"          書き換え。"soft" 点滅を減らす（毎時 0 分だけ全体を点滅）/ "full" 毎回点滅
 #   }
 #
 # 時差はアプリ同期・本体情報と同じく /sd/config/launcher.json の "utc_offset"（時間）を使う。
@@ -17,7 +18,7 @@ import time
 PATH = "/sd/config/clock.json"
 IMAGE_DIR = "/sd/clock"
 INTERVALS = (5, 10, 15, 30, 1)  # 1 分はデバッグ用（電池の減りが速い）
-DEFAULTS = {"layout": "center", "background": "", "plate": True, "interval": 5, "battery": True}
+DEFAULTS = {"layout": "center", "background": "", "plate": True, "interval": 5, "battery": True, "refresh": "soft"}
 WEEKDAYS = ("月", "火", "水", "木", "金", "土", "日")  # time.gmtime の曜日（0 が月曜）
 
 
