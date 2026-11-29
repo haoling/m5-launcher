@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>microSD ファイルサーバー</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #222; }
+  header { background: #2d3e50; color: #fff; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  #free { font-size: 13px; opacity: .85; }
+  main { max-width: 960px; margin: 0 auto; padding: 12px; }
+  #crumbs { margin: 4px 0 10px; font-size: 15px; word-break: break-all; }
+  #crumbs a { color: #1565c0; text-decoration: none; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  button, .btn { font: inherit; font-size: 14px; padding: 6px 12px; border: 1px solid #b8c0cc; border-radius: 6px; background: #fff; cursor: pointer; color: #222; text-decoration: none; }
+  button:hover, .btn:hover { background: #eef2f7; }
+  button.primary { background: #1565c0; border-color: #1565c0; color: #fff; }
+  button.danger { color: #c62828; }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #e5e8ec; text-align: left; font-size: 14px; }
+  th { background: #e9edf2; font-weight: 600; }
+  td.size { text-align: right; white-space: nowrap; width: 7em; color: #555; }
+  td.ops { white-space: nowrap; width: 1%; }
+  td.ops button, td.ops .btn { padding: 3px 8px; font-size: 13px; }
+  td.name a { color: #1565c0; text-decoration: none; word-break: break-all; }
+  .empty { text-align: center; color: #888; padding: 24px; }
+  #drop { position: fixed; inset: 0; background: rgba(21,101,192,.15); border: 4px dashed #1565c0; display: none; align-items: center; justify-content: center; font-size: 22px; color: #1565c0; pointer-events: none; }
+  #drop.on { display: flex; }
+  #queue { margin-bottom: 10px; }
+  .job { background: #fff; border-radius: 6px; padding: 6px 10px; margin-bottom: 4px; font-size: 13px; }
+  .job progress { width: 100%; height: 8px; }
+  .job.err { color: #c62828; }
+  #msg { color: #c62828; margin-bottom: 8px; min-height: 1em; }
+  @media (max-width: 600px) { td.size { display: none; } th.size { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>microSD ファイルサーバー</h1>
+  <span id="free"></span>
+</header>
+<main>
+  <div id="crumbs"></div>
+  <div class="bar">
+    <button class="primary" id="upBtn">アップロード</button>
+    <button id="mkdirBtn">新しいフォルダ</button>
+    <button id="reloadBtn">更新</button>
+    <input type="file" id="fileInput" multiple hidden>
+  </div>
+  <div id="msg"></div>
+  <div id="queue"></div>
+  <table>
+    <thead><tr><th>名前</th><th class="size">サイズ</th><th></th></tr></thead>
+    <tbody id="list"></tbody>
+  </table>
+  <p style="font-size:12px;color:#777">ファイルはこのページにドラッグ＆ドロップしてもアップロードできます。端末は 1 度に 1 つの通信しか扱えないので、アップロードは 1 つずつ順に行います。</p>
+</main>
+<div id="drop">ここにドロップしてアップロード</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let cwd = "/";
+let names = new Set();
+let busy = Promise.resolve();
+
+function hashOf(path) { return "#" + path.split("/").map(encodeURIComponent).join("/"); }
+function join(dir, name) { return (dir.endsWith("/") ? dir : dir + "/") + name; }
+function q(params) {
+  return Object.entries(params).map(([k, v]) => k + "=" + encodeURIComponent(v)).join("&");
+}
+function human(n) {
+  const u = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i];
+}
+function showError(e) { $("msg").textContent = e ? String(e.message || e) : ""; }
+
+// 端末は 1 度に 1 つしか受けられないので、通信は順番に並べる
+function serial(fn) {
+  const p = busy.then(fn, fn);
+  busy = p.catch(() => {});
+  return p;
+}
+
+async function api(method, path, params) {
+  return serial(async () => {
+    const r = await fetch(path + "?" + q(params), { method });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+    return j;
+  });
+}
+
+function el(tag, attrs, text) {
+  const e = document.createElement(tag);
+  for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function renderCrumbs() {
+  const c = $("crumbs");
+  c.textContent = "";
+  const parts = cwd.split("/").filter(Boolean);
+  const root = el("a", { href: "#/" }, "microSD");
+  c.appendChild(root);
+  let acc = "";
+  for (const p of parts) {
+    acc += "/" + p;
+    c.appendChild(document.createTextNode(" / "));
+    c.appendChild(el("a", { href: hashOf(acc) }, p));
+  }
+}
+
+async function load() {
+  showError(null);
+  renderCrumbs();
+  const tb = $("list");
+  let data;
+  try {
+    data = await api("GET", "/api/list", { path: cwd });
+  } catch (e) {
+    showError(e);
+    tb.textContent = "";
+    return;
+  }
+  if (data.total) $("free").textContent = "空き " + human(data.free) + " / " + human(data.total);
+  tb.textContent = "";
+  names = new Set(data.items.map((i) => i.name));
+  if (cwd !== "/") {
+    const tr = el("tr");
+    const td = el("td", { class: "name", colspan: "3" });
+    const up = cwd.replace(/\/[^/]*$/, "") || "/";
+    td.appendChild(el("a", { href: hashOf(up) }, "↩ 上のフォルダへ"));
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  }
+  if (!data.items.length) {
+    const tr = el("tr");
+    tr.appendChild(el("td", { class: "empty", colspan: "3" }, "空のフォルダです"));
+    tb.appendChild(tr);
+  }
+  for (const it of data.items) {
+    const full = join(cwd, it.name);
+    const tr = el("tr");
+    const tdName = el("td", { class: "name" });
+    if (it.dir) {
+      tdName.appendChild(el("a", { href: hashOf(full) }, "📁 " + it.name));
+    } else {
+      tdName.appendChild(el("a", { href: "/dl?" + q({ path: full, inline: 1 }), target: "_blank" }, "📄 " + it.name));
+    }
+    tr.appendChild(tdName);
+    tr.appendChild(el("td", { class: "size" }, it.dir ? "" : human(it.size)));
+    const ops = el("td", { class: "ops" });
+    if (!it.dir) {
+      ops.appendChild(el("a", { class: "btn", href: "/dl?" + q({ path: full }), download: it.name }, "保存"));
+      ops.appendChild(document.createTextNode(" "));
+    }
+    const ren = el("button", {}, "名前変更");
+    ren.onclick = () => rename(it);
+    const del = el("button", { class: "danger" }, "削除");
+    del.onclick = () => remove(it);
+    ops.appendChild(ren);
+    ops.appendChild(document.createTextNode(" "));
+    ops.appendChild(del);
+    tr.appendChild(ops);
+    tb.appendChild(tr);
+  }
+}
+
+function validName(n) {
+  return n && n !== "." && n !== ".." && !/[\/\\]/.test(n);
+}
+
+async function rename(it) {
+  const n = prompt("新しい名前", it.name);
+  if (n === null || n === it.name) return;
+  if (!validName(n)) return showError("その名前は使えません");
+  try {
+    await api("POST", "/api/rename", { from: join(cwd, it.name), to: join(cwd, n) });
+  } catch (e) { return showError(e); }
+  load();
+}
+
+async function remove(it) {
+  const msg = it.dir ? "フォルダ「" + it.name + "」を中身ごと削除しますか？" : "「" + it.name + "」を削除しますか？";
+  if (!confirm(msg)) return;
+  try {
+    await api("POST", "/api/delete", { path: join(cwd, it.name) });
+  } catch (e) { return showError(e); }
+  load();
+}
+
+async function mkdir() {
+  const n = prompt("フォルダの名前");
+  if (!n) return;
+  if (!validName(n)) return showError("その名前は使えません");
+  try {
+    await api("POST", "/api/mkdir", { path: join(cwd, n) });
+  } catch (e) { return showError(e); }
+  load();
+}
+
+function uploadOne(file, dir) {
+  const job = el("div", { class: "job" });
+  const label = el("div", {}, file.name + "（待機中）");
+  const bar = el("progress", { max: "1", value: "0" });
+  job.appendChild(label);
+  job.appendChild(bar);
+  $("queue").appendChild(job);
+  return serial(() => new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    const t0 = Date.now();
+    xhr.open("PUT", "/api/upload?" + q({ path: join(dir, file.name) }));
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      bar.value = e.loaded / e.total;
+      const sec = (Date.now() - t0) / 1000;
+      label.textContent = file.name + "  " + human(e.loaded) + " / " + human(e.total) +
+        (sec > 0.5 ? "  (" + human(e.loaded / sec) + "/秒)" : "");
+    };
+    const done = (err) => {
+      if (err) {
+        job.classList.add("err");
+        label.textContent = file.name + "：失敗 " + err;
+      } else {
+        job.remove();
+      }
+      resolve();
+    };
+    xhr.onload = () => {
+      if (xhr.status === 200) return done(null);
+      let m = "HTTP " + xhr.status;
+      try { m = JSON.parse(xhr.responseText).error || m; } catch (_) {}
+      done(m);
+    };
+    xhr.onerror = () => done("通信が切れました");
+    xhr.send(file);
+  }));
+}
+
+async function upload(files) {
+  files = Array.from(files);
+  if (!files.length) return;
+  const dup = files.filter((f) => names.has(f.name)).map((f) => f.name);
+  if (dup.length && !confirm("次のファイルは上書きされます。よろしいですか？\n" + dup.join("\n"))) return;
+  showError(null);
+  const dir = cwd;
+  await Promise.all(files.map((f) => uploadOne(f, dir)));
+  if (dir === cwd) load();
+}
+
+$("upBtn").onclick = () => $("fileInput").click();
+$("fileInput").onchange = (e) => { upload(e.target.files); e.target.value = ""; };
+$("mkdirBtn").onclick = mkdir;
+$("reloadBtn").onclick = load;
+
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; $("drop").classList.add("on"); });
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").classList.remove("on"); } });
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  $("drop").classList.remove("on");
+  upload(e.dataTransfer.files);
+});
+
+function fromHash() {
+  let h;
+  try { h = location.hash.slice(1).split("/").map(decodeURIComponent).join("/") || "/"; } catch (_) { h = "/"; }
+  if (!h.startsWith("/")) h = "/" + h;
+  cwd = h;
+  load();
+}
+window.addEventListener("hashchange", fromHash);
+fromHash();
+</script>
+</body>
+</html>
