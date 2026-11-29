@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>画像を変換する - m5-launcher</title>
+<style>
+  :root {
+    /* 等幅フォント。日本語版 Windows の既定（MS ゴシック）だと \ が ¥ に見えるので、
+       英数字は Consolas などで出し、日本語だけ後ろの日本語フォントに任せる */
+    --mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono",
+      "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
+    --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
+    --accent: #2d7fc1; --warn-bg: #fff6e5; --warn-fg: #7a5200;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161a; --card: #1b2127; --fg: #e8ecef; --sub: #9aa4ae; --line: #2b333b;
+      --accent: #5aaef0; --warn-bg: #3a2f17; --warn-fg: #f3d08a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg); line-height: 1.7;
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.8rem; margin: 0 0 4px; }
+  h2 { font-size: 1.2rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  p.lead { color: var(--sub); margin: 0 0 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+  .card h3 { margin: 0 0 4px; font-size: 1.1rem; }
+  .card p { margin: 0 0 14px; color: var(--sub); font-size: .92rem; }
+  .muted { color: var(--sub); font-size: .9rem; }
+  .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; font-size: .92rem; }
+  .btn {
+    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+    padding: 10px 18px; font-size: 1rem; cursor: pointer; font-family: inherit;
+  }
+  .btn[disabled] { opacity: .45; cursor: not-allowed; }
+  .btn.sub { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 6px 12px; font-size: .9rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .opt { display: block; font-size: .88rem; color: var(--sub); margin: 0 0 10px; }
+  progress { width: 100%; height: 10px; margin-top: 10px; }
+  select, input[type=text] {
+    font: inherit; font-size: .92rem; color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
+  }
+  #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
+  #term-form { display: flex; gap: 8px; }
+  #term-form input { flex: 1; font-family: var(--mono); }
+  ol li { margin-bottom: 6px; }
+  code, pre { font-family: var(--mono); font-size: .88rem; }
+  .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
+  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .app { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; text-align: center; }
+  .app img { width: 64px; height: 64px; border-radius: 12px; }
+  .app .name { font-weight: 600; margin-top: 6px; }
+  .app .desc { color: var(--sub); font-size: .82rem; }
+  .tags { margin-top: 6px; }
+  .tag { display: inline-block; font-size: .72rem; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; margin: 2px; color: var(--sub); }
+</style>
+<style>
+  .opts { display: grid; gap: 10px; margin: 12px 0; }
+  .opts label { margin-right: 14px; white-space: nowrap; }
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 28px; text-align: center; color: var(--sub); cursor: pointer; }
+  .drop.over { border-color: var(--accent); color: var(--accent); }
+  input[type=number] { width: 5.5em; font: inherit; font-size: .92rem; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+  input[type=range] { vertical-align: middle; width: 12em; }
+  .thumbs { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 12px 0; }
+  .thumb { border: 2px solid var(--line); border-radius: 8px; padding: 2px; background: var(--card); cursor: pointer; position: relative; }
+  .thumb.on { border-color: var(--accent); }
+  .thumb canvas { display: block; max-width: 96px; max-height: 96px; }
+  .thumb .x { position: absolute; top: -8px; right: -8px; width: 20px; height: 20px; line-height: 18px; border-radius: 50%; border: 0; background: var(--sub); color: var(--card); font-size: 14px; cursor: pointer; padding: 0; }
+  .stage { text-align: center; margin: 12px 0; }
+  #view { max-width: 100%; max-height: 72vh; border: 1px solid var(--line); background: repeating-conic-gradient(#ccc 0 25%, #eee 0 50%) 0 0 / 16px 16px; touch-action: none; cursor: grab; }
+  #view.drag { cursor: grabbing; }
+  .result { margin: 6px 0; }
+  .result a { font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <p class="muted"><a href="./">← m5-launcher に戻る</a></p>
+  <h1>画像を変換する</h1>
+  <p class="lead">画像を端末の画面の大きさに切り抜いて、グレースケールのベースライン JPEG にします。変換はこのブラウザの中だけで行い、ファイルはどこにも送りません（「できたら」で端末を選んだときだけ、受け取り箱へ送ります）。</p>
+  <ul class="muted">
+    <li>端末（M5GFX）はプログレッシブ JPEG を描けないので、必ずベースラインで書き出します。色の成分は持たない 1 成分のグレー JPEG なので、カラーの JPEG より小さく、端末での表示も速くなります。</li>
+    <li>M5Paper の電源を切るときの画面（<code>/config/shutdown.jpg</code>）は、縦 540×960 で作ってください。</li>
+  </ul>
+
+  <h2>設定</h2>
+  <div class="opts">
+    <div><b>大きさ:</b>
+      <label><input type="radio" name="dev" value="paper" checked> M5Paper（540×960）</label>
+      <label><input type="radio" name="dev" value="core2"> M5Core2（320×240）</label>
+      <label><input type="radio" name="dev" value="custom"> 指定する</label>
+      <span id="customBox" hidden><input type="number" id="cw" min="8" max="4096" value="960"> × <input type="number" id="ch" min="8" max="4096" value="540"></span>
+    </div>
+    <div id="orientBox"><b>向き:</b>
+      <label><input type="radio" name="orient" value="auto" checked> 画像に合わせる</label>
+      <label><input type="radio" name="orient" value="portrait"> 縦長</label>
+      <label><input type="radio" name="orient" value="landscape"> 横長</label>
+    </div>
+    <div><b>収め方:</b>
+      <label><input type="radio" name="fit" value="cover" checked> 切り抜いて画面いっぱいにする</label>
+      <label><input type="radio" name="fit" value="contain"> 全体を入れる（余白をつける）</label>
+      <select id="pad"><option value="255">余白は白</option><option value="0">余白は黒</option></select>
+    </div>
+    <div><b>明るさ:</b> <input type="range" id="gamma" min="-100" max="100" value="0"> <span id="gammaLabel" class="muted"></span>
+      <button class="btn sub" id="gammaReset">戻す</button></div>
+    <div><b>画質:</b> <input type="range" id="quality" min="30" max="100" value="85"> <span id="qualityLabel" class="muted"></span></div>
+    <div><b>できたら:</b> <select id="sendTo"><option value="">ダウンロードする</option></select>
+      <span id="dirBox" hidden>入れる先: microSD の <code>/books/</code><input type="text" id="dir" value="images" style="width:10em"></span>
+      <div class="muted">端末は<a href="send.html">送信ページ</a>でペアリングすると選べるようになります。受け取り箱の取り込み先（既定は <code>/books</code>）の下に入ります。<code>/config</code> には送れないので、電源オフの画面はダウンロードして microSD に入れてください。</div></div>
+  </div>
+
+  <h2>画像</h2>
+  <div class="drop" id="drop">ここに画像を落とすか、押して選んでください（JPEG / PNG / WebP / GIF など、複数可）
+    <input type="file" id="file" accept="image/*" multiple hidden>
+  </div>
+  <div class="thumbs" id="thumbs"></div>
+
+  <div id="editor" hidden>
+    <div class="stage"><canvas id="view"></canvas></div>
+    <p class="muted" style="text-align:center">画像をドラッグすると切り抜く位置を動かせます。ホイール（スマホは 2 本指）か下のつまみで拡大します。<span id="info"></span></p>
+    <div class="opts">
+      <div class="row"><b>拡大:</b> <input type="range" id="zoom" min="100" max="400" value="100"> <span id="zoomLabel" class="muted"></span>
+        <button class="btn sub" id="rotL">↺ 左に回す</button>
+        <button class="btn sub" id="rotR">↻ 右に回す</button>
+        <button class="btn sub" id="center">真ん中に戻す</button></div>
+      <div class="row"><b>ファイル名:</b> <input type="text" id="name" style="flex:1;min-width:12em"></div>
+      <div class="row">
+        <button class="btn" id="saveOne">この画像を変換</button>
+        <button class="btn sub" id="saveAll">すべて変換</button>
+      </div>
+    </div>
+  </div>
+
+  <pre class="log" id="log" hidden></pre>
+  <div id="results"></div>
+</main>
+
+<script type="module">
+  import { encodeGrayJpeg, rgbaToGray } from "./grayjpeg.js";
+  import { loadDevices, sendFile } from "./inbox.js";
+
+  const $ = (id) => document.getElementById(id);
+  const SIZES = { paper: [540, 960], core2: [320, 240] };
+  const items = []; // { file, bmp, name, rot, zoom, cx, cy, thumb }
+  let cur = null;
+
+  // ---------------------------------------------------------------- 設定
+
+  const radio = (name) => document.querySelector(`input[name=${name}]:checked`).value;
+
+  function rotated(it) {
+    const w = it.bmp.width, h = it.bmp.height;
+    return it.rot % 180 ? [h, w] : [w, h];
+  }
+
+  /** 書き出す大きさ [幅, 高さ]。 */
+  function outSize(it) {
+    const dev = radio("dev");
+    let [w, h] = dev === "custom"
+      ? [Math.max(8, Math.min(4096, +$("cw").value || 8)), Math.max(8, Math.min(4096, +$("ch").value || 8))]
+      : SIZES[dev];
+    if (dev === "custom") return [w, h];
+    const o = radio("orient");
+    let portrait = o === "portrait";
+    if (o === "auto") {
+      const [iw, ih] = it ? rotated(it) : [w, h];
+      portrait = ih > iw;
+    }
+    if (portrait !== h > w) [w, h] = [h, w];
+    return [w, h];
+  }
+
+  // 明るさのつまみ（-100〜100）をガンマにする。右に寄せるほど明るい
+  const gamma = () => Math.pow(2, -$("gamma").value / 100);
+  const quality = () => +$("quality").value;
+
+  // ---------------------------------------------------------------- 描く
+
+  /** 拡大・位置から、画像（回した後）の倍率と左上を求める。位置は画面からはみ出しすぎないように直す。 */
+  function layout(it, W, H) {
+    const [iw, ih] = rotated(it);
+    const base = radio("fit") === "cover" ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
+    const s = base * it.zoom;
+    const dw = iw * s, dh = ih * s;
+    // 画面より大きい向きは端が画面の中に入らないように、小さい向きは真ん中に置く
+    const clamp = (c, d, D, i) => (d <= D ? i / 2 : Math.min(i - D / 2 / s, Math.max(D / 2 / s, c)));
+    it.cx = clamp(it.cx, dw, W, iw);
+    it.cy = clamp(it.cy, dh, H, ih);
+    return { s, x: W / 2 - it.cx * s, y: H / 2 - it.cy * s, dw, dh };
+  }
+
+  /** 画面の大きさのグレーの画素を作る。 */
+  function render(it, W, H, canvas) {
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const pad = +$("pad").value;
+    ctx.fillStyle = `rgb(${pad},${pad},${pad})`;
+    ctx.fillRect(0, 0, W, H);
+    const { x, y, dw, dh } = layout(it, W, H);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.save();
+    ctx.translate(x + dw / 2, y + dh / 2);
+    ctx.rotate((it.rot * Math.PI) / 180);
+    const [bw, bh] = it.rot % 180 ? [dh, dw] : [dw, dh];
+    // 透明な所は白に重ねる（余白が黒でも、画像の透明な所は紙の色にする）
+    ctx.fillStyle = "#fff";
+    if (it.alpha) ctx.fillRect(-bw / 2, -bh / 2, bw, bh);
+    ctx.drawImage(it.bmp, -bw / 2, -bh / 2, bw, bh);
+    ctx.restore();
+    const img = ctx.getImageData(0, 0, W, H);
+    const gray = rgbaToGray(img.data, gamma());
+    return { gray, img, ctx };
+  }
+
+  function showGray(ctx, img, gray) {
+    const d = img.data;
+    for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
+      d[j] = d[j + 1] = d[j + 2] = gray[i];
+      d[j + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  let pending = false;
+  function redraw() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      if (!cur) return;
+      const [W, H] = outSize(cur);
+      const { gray, img, ctx } = render(cur, W, H, $("view"));
+      // Core2 のような小さい画面は、2 倍にして見せる（ぼかさずに）
+      const small = W < 480 && H < 480;
+      $("view").style.width = small ? W * 2 + "px" : "";
+      $("view").style.imageRendering = small ? "pixelated" : "";
+      showGray(ctx, img, gray);
+      $("info").textContent = ` 元の画像 ${cur.bmp.width}×${cur.bmp.height} → ${W}×${H}`;
+      $("zoomLabel").textContent = `${Math.round(cur.zoom * 100)}%`;
+      drawThumb(cur, $("view"));
+    });
+  }
+
+  // src が無ければ、ここで描く
+  function drawThumb(it, src) {
+    const [W, H] = outSize(it);
+    const s = Math.min(96 / W, 96 / H);
+    if (!src) {
+      src = document.createElement("canvas");
+      const { gray, img, ctx } = render(it, W, H, src);
+      showGray(ctx, img, gray);
+    }
+    const c = it.thumb.querySelector("canvas");
+    c.width = Math.round(W * s);
+    c.height = Math.round(H * s);
+    const tc = c.getContext("2d");
+    tc.imageSmoothingQuality = "high";
+    tc.drawImage(src, 0, 0, c.width, c.height);
+  }
+
+  function select(it) {
+    cur = it;
+    for (const t of items) t.thumb.classList.toggle("on", t === it);
+    $("editor").hidden = !it;
+    if (!it) return;
+    $("zoom").value = Math.round(it.zoom * 100);
+    $("name").value = it.name;
+    redraw();
+  }
+
+  // ---------------------------------------------------------------- 読み込み
+
+  function hasAlpha(file) {
+    return !/\.(jpe?g)$/i.test(file.name) && file.type !== "image/jpeg";
+  }
+
+  async function addFiles(files) {
+    for (const file of files) {
+      if (!file.type.startsWith("image/") && !/\.(jpe?g|png|gif|webp|bmp|avif|svg)$/i.test(file.name)) continue;
+      let bmp;
+      try {
+        bmp = await createImageBitmap(file);
+      } catch {
+        // SVG などは <img> を通す
+        const url = URL.createObjectURL(file);
+        try {
+          const img = new Image();
+          img.src = url;
+          await img.decode();
+          bmp = await createImageBitmap(img);
+        } catch {
+          log(`${file.name}: 画像として読めませんでした`);
+          continue;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+      const it = {
+        file, bmp, rot: 0, zoom: 1, cx: bmp.width / 2, cy: bmp.height / 2, alpha: hasAlpha(file),
+        name: file.name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "") + ".jpg",
+      };
+      const t = document.createElement("div");
+      t.className = "thumb";
+      t.innerHTML = `<canvas></canvas><button class="x" title="外す">×</button>`;
+      t.title = file.name;
+      t.addEventListener("click", () => select(it));
+      t.querySelector(".x").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const i = items.indexOf(it);
+        items.splice(i, 1);
+        t.remove();
+        it.bmp.close?.();
+        if (cur === it) select(items[Math.min(i, items.length - 1)] || null);
+      });
+      it.thumb = t;
+      $("thumbs").appendChild(t);
+      items.push(it);
+      drawThumb(it);
+      if (!cur) select(it);
+    }
+  }
+
+  // ---------------------------------------------------------------- 書き出す
+
+  const log = (msg) => {
+    const el = $("log");
+    el.hidden = false;
+    el.textContent += msg + "\n";
+    el.scrollTop = el.scrollHeight;
+  };
+  const human = (n) => (n < 1024 * 1024 ? (n / 1024).toFixed(0) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB");
+
+  const devices = loadDevices();
+  for (const d of devices) {
+    const o = document.createElement("option");
+    o.value = d.id;
+    o.textContent = `${d.name || d.id.slice(0, 6) + "…"} へ送る`;
+    $("sendTo").appendChild(o);
+  }
+  $("sendTo").addEventListener("change", () => ($("dirBox").hidden = !$("sendTo").value));
+
+  async function save(list) {
+    const dev = devices.find((d) => d.id === $("sendTo").value);
+    const dir = $("dir").value.trim().replace(/^\/+|\/+$/g, "");
+    for (const it of list) {
+      try {
+        const [W, H] = outSize(it);
+        const { gray } = render(it, W, H, document.createElement("canvas"));
+        const blob = new Blob([encodeGrayJpeg(gray, W, H, quality())], { type: "image/jpeg" });
+        const name = /\.jpe?g$/i.test(it.name) ? it.name : it.name + ".jpg";
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = name;
+        a.textContent = name;
+        const div = document.createElement("div");
+        div.className = "result";
+        div.append(a, ` （${W}×${H}・${human(blob.size)}）`);
+        $("results").appendChild(div);
+        if (dev) {
+          log(`${name} を ${dev.name || "端末"} へ送っています…`);
+          await sendFile(dev, blob, name, dir);
+          log(`${name}: 送りました。端末で受け取り箱アプリを起動すると入ります`);
+        } else {
+          a.click();
+          // 続けてダウンロードすると、ブラウザによっては 2 つめ以降が止められるので少し待つ
+          if (list.length > 1) await new Promise((r) => setTimeout(r, 300));
+        }
+      } catch (e) {
+        console.error(e);
+        log(`${it.name}: エラー: ${e.message || e}`);
+      }
+    }
+  }
+
+  $("saveOne").addEventListener("click", () => cur && save([cur]));
+  $("saveAll").addEventListener("click", () => save(items));
+  $("name").addEventListener("input", () => cur && (cur.name = $("name").value.replace(/[\\/:*?"<>|\x00-\x1f]/g, "")));
+
+  // ---------------------------------------------------------------- 操作
+
+  function setZoom(z, px, py) {
+    if (!cur) return;
+    z = Math.min(4, Math.max(1, z));
+    // 指やマウスの下の所が動かないように、位置も合わせる
+    if (px !== undefined) {
+      const [W, H] = outSize(cur);
+      const { s } = layout(cur, W, H);
+      const ix = cur.cx + (px - W / 2) / s, iy = cur.cy + (py - H / 2) / s;
+      const s2 = (s / cur.zoom) * z;
+      cur.cx = ix - (px - W / 2) / s2;
+      cur.cy = iy - (py - H / 2) / s2;
+    }
+    cur.zoom = z;
+    $("zoom").value = Math.round(z * 100);
+    redraw();
+  }
+
+  const view = $("view");
+  const pointers = new Map();
+  let pinch = null;
+  // 画面上の点を、書き出す画像の座標にする
+  function toCanvas(ev) {
+    const r = view.getBoundingClientRect();
+    return [((ev.clientX - r.left) * view.width) / r.width, ((ev.clientY - r.top) * view.height) / r.height];
+  }
+  view.addEventListener("pointerdown", (ev) => {
+    view.setPointerCapture(ev.pointerId);
+    pointers.set(ev.pointerId, toCanvas(ev));
+    view.classList.add("drag");
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: cur.zoom };
+    }
+  });
+  view.addEventListener("pointermove", (ev) => {
+    if (!cur || !pointers.has(ev.pointerId)) return;
+    const p = toCanvas(ev);
+    const prev = pointers.get(ev.pointerId);
+    pointers.set(ev.pointerId, p);
+    if (pointers.size === 2 && pinch) {
+      const [a, b] = [...pointers.values()];
+      setZoom((pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1])) / pinch.d, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+      return;
+    }
+    const [W, H] = outSize(cur);
+    const { s } = layout(cur, W, H);
+    cur.cx -= (p[0] - prev[0]) / s;
+    cur.cy -= (p[1] - prev[1]) / s;
+    redraw();
+  });
+  const up = (ev) => {
+    pointers.delete(ev.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (!pointers.size) view.classList.remove("drag");
+  };
+  view.addEventListener("pointerup", up);
+  view.addEventListener("pointercancel", up);
+  view.addEventListener("wheel", (ev) => {
+    if (!cur) return;
+    ev.preventDefault();
+    const [px, py] = toCanvas(ev);
+    setZoom(cur.zoom * Math.exp(-ev.deltaY / 500), px, py);
+  }, { passive: false });
+
+  $("zoom").addEventListener("input", () => setZoom($("zoom").value / 100));
+  const rotate = (d) => {
+    if (!cur) return;
+    cur.rot = (cur.rot + d + 360) % 360;
+    // 回した後の座標に位置を移す
+    const [iw, ih] = rotated(cur);
+    [cur.cx, cur.cy] = d > 0 ? [iw - cur.cy, cur.cx] : [cur.cy, ih - cur.cx];
+    redraw();
+  };
+  $("rotL").addEventListener("click", () => rotate(-90));
+  $("rotR").addEventListener("click", () => rotate(90));
+  $("center").addEventListener("click", () => {
+    if (!cur) return;
+    const [iw, ih] = rotated(cur);
+    cur.zoom = 1;
+    cur.cx = iw / 2;
+    cur.cy = ih / 2;
+    $("zoom").value = 100;
+    redraw();
+  });
+
+  // 設定が変わったら、すべての見本を描き直す
+  function refreshAll() {
+    $("customBox").hidden = radio("dev") !== "custom";
+    $("orientBox").hidden = radio("dev") === "custom";
+    const g = +$("gamma").value;
+    $("gammaLabel").textContent = g === 0 ? "そのまま" : g > 0 ? `明るく ${g}` : `暗く ${-g}`;
+    $("qualityLabel").textContent = quality();
+    for (const it of items) if (it !== cur) drawThumb(it);
+    redraw();
+  }
+  document.querySelectorAll("input[name=dev], input[name=orient], input[name=fit]").forEach((e) => e.addEventListener("change", refreshAll));
+  for (const id of ["cw", "ch", "gamma", "quality", "pad"]) $(id).addEventListener("input", refreshAll);
+  $("gammaReset").addEventListener("click", () => { $("gamma").value = 0; refreshAll(); });
+  refreshAll();
+
+  const drop = $("drop");
+  drop.addEventListener("click", () => $("file").click());
+  $("file").addEventListener("change", (ev) => { addFiles([...ev.target.files]); ev.target.value = ""; });
+  drop.addEventListener("dragover", (ev) => { ev.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (ev) => { ev.preventDefault(); drop.classList.remove("over"); addFiles([...ev.dataTransfer.files]); });
+  // ほかのページから貼り付けた画像も受け取る
+  window.addEventListener("paste", (ev) => {
+    const files = [...(ev.clipboardData?.files || [])];
+    if (files.length) addFiles(files.map((f, i) => f.name && f.name !== "image.png" ? f : new File([f], `貼り付け${items.length + i + 1}.png`, { type: f.type })));
+  });
+  window.m5image = { encodeGrayJpeg, items };
+</script>
+</body>
+</html>
