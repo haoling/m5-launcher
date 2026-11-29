@@ -593,16 +593,20 @@ def _hour_words(h):
     return ("午前%d時" % h) if h < 12 else ("午後%d時" % (h - 12))
 
 
+NEXT_HOUR_WITHIN = 15  # 次の時まで、この分数以内になったら「午後4時まで あと15分」のように言う
+
+
 def phrase(hour, minute, width):
     """「今は minute 分から width 分の間のどこか」を言葉にした 2 行。"""
     if width <= 1:
         return [_hour_words(hour), ("%d分" % minute) if minute else "ちょうど"]
     if minute == 0:
         return [_hour_words(hour) + "を", "すぎたところ"]
-    if minute < 30:
-        return [_hour_words(hour), "%d分すぎ" % minute]
     if minute == 30:
         return [_hour_words(hour), "半すぎ"]
+    if 60 - minute > NEXT_HOUR_WITHIN:
+        # 次の時がまだ遠いうちは、今の時で言う（「午後4時まで」を「午後4時」と見間違えないように）
+        return [_hour_words(hour), "%d分すぎ" % minute]
     if 60 - minute <= 5:
         return ["もうすぐ", _hour_words(hour + 1)]
     return [_hour_words(hour + 1) + "まで", "あと%d分" % (60 - minute)]
