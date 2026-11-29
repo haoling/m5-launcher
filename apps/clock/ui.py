@@ -113,9 +113,28 @@ def menu_rects(n, top):
     return rects
 
 
-def menu(title, status, items, timeout_ms):
-    """ボタンを縦に並べて選ばせる。選んだ番号、ダイヤル押し込みは -1、時間切れは None。"""
+def full_refresh():
+    """画面全体を黒→白と点滅させて書き換え、残像を消す（ランチャーの電源を切るときと同じ）。
+
+    同じ startWrite() の中で塗ると 1 回の書き換えにまとめられてしまうので、毎回 endWrite() する。
+    """
     lcd = M5.Lcd
+    gfx.epd_mode("quality")
+    for color in (BLACK, WHITE):
+        lcd.startWrite()
+        lcd.fillScreen(color)
+        lcd.endWrite()
+        time.sleep_ms(600)
+
+
+def menu(title, status, items, timeout_ms, clean=False):
+    """ボタンを縦に並べて選ばせる。選んだ番号、ダイヤル押し込みは -1、時間切れは None。
+
+    clean なら、描く前に画面全体を点滅させて残像を消す（時計から開いたとき）。
+    """
+    lcd = M5.Lcd
+    if clean:
+        full_refresh()
     gfx.epd_mode("quality")
     lcd.startWrite()
     lcd.fillScreen(WHITE)
