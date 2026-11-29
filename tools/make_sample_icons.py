@@ -34,3 +34,14 @@ for r in (60,42,24):
     rr=r*S; d.arc([c-rr,cy-rr,c+rr,cy+rr],225,315,fill=W,width=11*S)
 d.ellipse([c-8*S,cy-8*S,c+8*S,cy+8*S],fill=W)
 save(im,"apps/wifiscan/icon.png")
+# fileserver: フォルダと上下の矢印
+im,d=base((155,89,182))
+d.rounded_rectangle([c-44*S,c-34*S,c-8*S,c-18*S],radius=5*S,fill=W)
+d.rounded_rectangle([c-44*S,c-26*S,c+44*S,c+38*S],radius=7*S,fill=W)
+P=(155,89,182)
+for x,up in ((c-14*S,True),(c+14*S,False)):
+    y0,y1=c-14*S,c+28*S
+    d.rectangle([x-4*S,y0+(10*S if up else 0),x+4*S,y1-(0 if up else 10*S)],fill=P)
+    tip,bs=(y0,y0+14*S) if up else (y1,y1-14*S)
+    d.polygon([(x,tip),(x-11*S,bs),(x+11*S,bs)],fill=P)
+save(im,"apps/fileserver/icon.png")
