@@ -6,6 +6,10 @@
 <title>m5-launcher</title>
 <style>
   :root {
+    /* 等幅フォント。日本語版 Windows の既定（MS ゴシック）だと \ が ¥ に見えるので、
+       英数字は Consolas などで出し、日本語だけ後ろの日本語フォントに任せる */
+    --mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono",
+      "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
     --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
     --accent: #2d7fc1; --warn-bg: #fff6e5; --warn-fg: #7a5200;
   }
@@ -45,9 +49,9 @@
   }
   #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
   #term-form { display: flex; gap: 8px; }
-  #term-form input { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #term-form input { flex: 1; font-family: var(--mono); }
   ol li { margin-bottom: 6px; }
-  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88rem; }
+  code, pre { font-family: var(--mono); font-size: .88rem; }
   .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
   pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
   .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
