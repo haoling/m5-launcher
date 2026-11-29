@@ -345,8 +345,46 @@ function charsOf(sections) {
   return [...set].sort((a, b) => a - b);
 }
 
-// canvas で字を描いて、VLW フォントを作る
-export function makeVlw(codes, family, size) {
+// 縦書きで 90 度回して置く字。apps/reader/vertical.py の ROT と同じ並びにすること。
+// 回した字形は、私用領域 U+E000 + この並びの番号に入れる。
+export const ROT =
+  Array.from({ length: 0x7f - 0x21 }, (_, i) => String.fromCharCode(0x21 + i)).join("") +
+  "ー―—‐－─…‥～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←";
+const PUA = 0xe000;
+
+// canvas に描いた字の、色の付いた範囲を切り出す
+function scanGlyph(ctx, S) {
+  const px = ctx.getImageData(0, 0, S, S).data;
+  let x0 = S;
+  let y0 = S;
+  let x1 = -1;
+  let y1 = -1;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      if (px[(y * S + x) * 4 + 3] > 8) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  if (x1 < 0) return null;
+  const w = Math.min(255, x1 - x0 + 1);
+  const h = y1 - y0 + 1;
+  const bits = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) bits[y * w + x] = px[((y0 + y) * S + x0 + x) * 4 + 3];
+  }
+  return { x0, y0, w, h, bits };
+}
+
+/**
+ * canvas で字を描いて、VLW フォントを作る。
+ * rotChars（ROT のうち本で使う字）は、縦書き用に 90 度回した字形も私用領域に入れる。
+ * 戻り値: { data: VLW のバイト列, rot: 回した字形を入れた字 }
+ */
+export function makeVlw(codes, family, size, rotChars = "") {
   const S = size * 3;
   const c = document.createElement("canvas");
   c.width = S;
@@ -363,45 +401,54 @@ export function makeVlw(codes, family, size) {
   const descent = Math.max(0, Math.round(mp.actualBoundingBoxDescent));
 
   const glyphs = [];
+  // M5GFX が読み込むときに求める字の上端・下端（VLWfont::loadFont と同じ決め方）
+  let maxA = ascent;
+  let maxD = descent;
   for (const code of codes) {
+    if (code >= PUA && code < PUA + ROT.length) continue; // 回した字形と重なる私用領域の字は入れない
     const ch = String.fromCharCode(code);
     const adv = Math.min(255, Math.max(0, Math.round(ctx.measureText(ch).width)));
-    let w = 0;
-    let h = 0;
-    let dx = 0;
-    let dy = 0;
-    let bits = new Uint8Array(0);
+    let g = { code, w: 0, h: 0, adv, dx: 0, dy: 0, bits: new Uint8Array(0) };
     if (code !== 0x20 && code !== 0x3000) {
       ctx.clearRect(0, 0, S, S);
       ctx.fillText(ch, ox, base);
-      const px = ctx.getImageData(0, 0, S, S).data;
-      let x0 = S;
-      let y0 = S;
-      let x1 = -1;
-      let y1 = -1;
-      for (let y = 0; y < S; y++) {
-        for (let x = 0; x < S; x++) {
-          if (px[(y * S + x) * 4 + 3] > 8) {
-            if (x < x0) x0 = x;
-            if (x > x1) x1 = x;
-            if (y < y0) y0 = y;
-            if (y > y1) y1 = y;
-          }
-        }
-      }
-      if (x1 >= 0) {
-        w = Math.min(255, x1 - x0 + 1);
-        h = y1 - y0 + 1;
-        dx = Math.max(-128, Math.min(127, x0 - ox));
-        dy = base - y0;
-        bits = new Uint8Array(w * h);
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) bits[y * w + x] = px[((y0 + y) * S + x0 + x) * 4 + 3];
+      const r = scanGlyph(ctx, S);
+      if (r) {
+        g = { code, w: r.w, h: r.h, adv, dx: Math.max(-128, Math.min(127, r.x0 - ox)), dy: base - r.y0, bits: r.bits };
+        if (code > 0xff || (code > 0x20 && code < 0xa0 && code !== 0x7f)) {
+          maxA = Math.max(maxA, g.dy);
+          maxD = Math.max(maxD, g.h - g.dy);
         }
       }
     }
-    glyphs.push({ code, w, h, adv, dx, dy, bits });
+    glyphs.push(g);
   }
+
+  // 縦書き用に 90 度（時計回り）回した字形。字の枠（送り幅 × 字の高さ）を回すと
+  // 幅が字の高さ、高さが送り幅になる。左上を枠の左上に合わせて置く。
+  const H0 = maxA + maxD;
+  const R = Math.round(size / 2);
+  let rot = "";
+  for (const ch of rotChars) {
+    const i = ROT.indexOf(ch);
+    if (i < 0) continue;
+    ctx.save();
+    ctx.clearRect(0, 0, S, S);
+    ctx.translate(R + H0, R);
+    ctx.rotate(Math.PI / 2);
+    ctx.fillText(ch, 0, maxA);
+    ctx.restore();
+    const r = scanGlyph(ctx, S);
+    rot += ch;
+    if (!r) {
+      glyphs.push({ code: PUA + i, w: 0, h: 0, adv: Math.min(255, H0), dx: 0, dy: 0, bits: new Uint8Array(0) });
+      continue;
+    }
+    // 上端を枠の上端より上に出さない（M5GFX の字の上端の計算を変えないため）
+    const top = Math.max(0, r.y0 - R);
+    glyphs.push({ code: PUA + i, w: r.w, h: r.h, adv: Math.min(255, H0), dx: Math.max(-128, Math.min(127, r.x0 - R)), dy: maxA - top, bits: r.bits });
+  }
+  glyphs.sort((a, b) => a.code - b.code); // M5GFX は字コードの順に並んでいる前提で探す
 
   const head = 24 + glyphs.length * 28;
   const size2 = head + glyphs.reduce((n, g) => n + g.bits.length, 0);
@@ -426,7 +473,7 @@ export function makeVlw(codes, family, size) {
     out.set(g.bits, p);
     p += g.bits.length;
   });
-  return out;
+  return { data: out, rot };
 }
 
 // ---------------------------------------------------------------- まとめる
@@ -446,7 +493,7 @@ function pack(book, fonts) {
     meta.sections.push([add(b), b.length]);
   }
   for (const im of book.images) meta.images.push([add(im.data), im.data.length, im.w, im.h]);
-  for (const f of fonts) meta.fonts.push({ name: f.name, size: f.size, off: add(f.data), len: f.data.length });
+  for (const f of fonts) meta.fonts.push({ name: f.name, size: f.size, off: add(f.data), len: f.data.length, rot: f.rot });
   const head = enc.encode(JSON.stringify(meta));
   const len = new Uint8Array(4);
   new DataView(len.buffer).setUint32(0, head.length, true);
@@ -466,13 +513,17 @@ export async function convert(file, opt, log = () => {}) {
   else book = await fromText(file);
 
   const codes = charsOf(book.sections);
+  // 縦書き用に回した字形を作る字（ROT のうち、本で使っているもの）
+  const used = new Set(codes);
+  const rotChars = [...ROT].filter((ch) => used.has(ch.charCodeAt(0))).join("");
   const fonts = [];
   for (const f of opt.fonts) {
     await document.fonts.load(`24px ${f.family}`, "あ漢A").catch(() => {});
     for (const size of opt.sizes) {
       log(`フォント ${f.name} ${size}（${codes.length} 字）`);
       await new Promise((r) => setTimeout(r)); // 画面の更新を挟む
-      fonts.push({ name: f.name, size, data: makeVlw(codes, f.family, size) });
+      const v = makeVlw(codes, f.family, size, rotChars);
+      fonts.push({ name: f.name, size, data: v.data, rot: v.rot });
     }
   }
   const blob = pack(book, fonts);

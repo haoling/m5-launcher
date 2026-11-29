@@ -52,6 +52,7 @@ class Vlw:
         self.family = info.get("name") or "フォント"
         self.size = info.get("size") or 0
         self.key = "vlw:%s:%d" % (self.family, self.size)
+        self.rot = info.get("rot") or ""  # 縦書き用に回した字形がある字
         self.label = "%s %d" % (self.family, self.size)
         self.data = None
 

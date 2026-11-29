@@ -34,10 +34,17 @@ def skip_blank(buf, i):
 
 
 class Layout:
-    def __init__(self, width, rows, font):
+    """width は 1 行の長さ、rows は 1 ページの行数。
+
+    縦書きのときは width が列の高さ、rows が列の数で、measure に字（str）の縦の送り幅を
+    返す関数（vertical.Vertical.advance）を渡す。
+    """
+
+    def __init__(self, width, rows, font, measure=None):
         self.width = width
         self.rows = rows
         self.font = font
+        self.measure = measure
         self.widths = {}
 
     def _measure(self, ch):
@@ -50,7 +57,7 @@ class Layout:
             s = "  "
         elif ch[0] < 0x20:
             return 0
-        w = lcd.textWidth(s)
+        w = self.measure(s) if self.measure else lcd.textWidth(s)
         self.widths[ch] = w
         return w
 
