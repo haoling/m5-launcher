@@ -76,7 +76,7 @@ apps/clock/
 | `description` | 説明（Core2 ではアプリ名の下に出る） |
 | `version` | 版。同期の画面に出る |
 | `devices` | 動く端末（`core2` / `paper`）。省略するとすべて |
-| `order` | 並び順（小さいほど先。既定 100） |
+| `order` | 並び順（小さいほど先。既定 100）。`/config/apps.json` に無いアプリを足すときの順番に使う |
 | `entry` | 起動ファイル（既定 `main.py`。`.mpy` も可） |
 | `icon` | アイコンのファイル名（既定 `icon.png`） |
 | `builtin` | `true` ならファームに同梱し、Pages では配信しない |
@@ -178,6 +178,7 @@ npx wrangler deploy
 /apps/<id>/              アプリ（同期アプリが入れる・手で置いてもよい）
 /config/wifi.json        Wi-Fi の設定（同期アプリが使う）
 /config/launcher.json    配信元の URL（省略時は https://haoling.github.io/m5-launcher/）
+/config/apps.json        ランチャーに出すアプリの並び順と非表示（下を参照）
 /config/shutdown.jpg     M5Paper で電源を切るときに表示する画像（省略可）
 /config/reader.json      リーダーの設定と読んでいた位置
 /config/inbox.json       受け取り箱の設定と、この端末の ID・受け取り鍵
@@ -187,6 +188,24 @@ npx wrangler deploy
 ```
 
 同じ id のアプリが `/flash/apps` と `/sd/apps` の両方にある場合は、microSD 側が優先されます。
+
+### アプリの並び順と非表示（`/config/apps.json`）
+
+```json
+{
+  "apps": [
+    {"id": "sync", "name": "アプリ同期", "hidden": false},
+    {"id": "reader", "name": "リーダー", "hidden": false},
+    {"id": "hello", "name": "ハロー", "hidden": true}
+  ]
+}
+```
+
+- ランチャーは `apps` の順にアプリを並べます。`"hidden": true` のアプリは出しません。
+- 配列に無いアプリ（新しく入れたものなど）は、`app.json` の `order` の順で配列の後ろに足して表示し、このファイルを書き直します。ファイルが無いときは、今あるアプリを全部入れて作ります。
+- 配列にあって今は入っていないアプリは、設定を残したまま飛ばします。
+- `name` は見て分かるようにするためのもので、ランチャーは使いません（書き直すときに今の名前に直します）。要素は `"sync"` のように id の文字列だけでも構いません。
+- 同期アプリも隠せますが、隠すと同期できなくなるので、使うときは `false` に戻してください。
 
 ## 開発の流れ
 
