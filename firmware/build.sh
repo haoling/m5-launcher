@@ -42,6 +42,7 @@ pip install future
 make -C m5stack submodules
 make -C m5stack patch
 "$ROOT/firmware/fonts.sh" "$WORK" "$BOARD"
+"$ROOT/firmware/paper-keep-screen.sh" "$WORK"
 make -C m5stack littlefs
 make -C m5stack BOARD="$BOARD" pack_all
 
