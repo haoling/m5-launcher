@@ -7,17 +7,25 @@ import M5
 
 _EPD_MODES = {"quality": 1, "text": 2, "fast": 3, "fastest": 4}
 
-# 字の大きさ（ドット）。全体の標準は TEXT、アプリ名やタイトルなどの見出しは LARGE。
-TEXT = 12
-LARGE = 16
+# 字の大きさ。全体の標準は TEXT、アプリ名やタイトルなどの見出しは LARGE。
+# 実際のドット数は機種で変わる（_SIZES）。数字（12 / 16 / 24）を渡せばその大きさになる。
+TEXT = "text"
+LARGE = "large"
+# Core2（320x240）は小さい字、Paper（540x960）は 24 ドット（見出しも 24 ドット。これより大きい日本語フォントは無い）
+_SIZES = {False: {TEXT: 12, LARGE: 16}, True: {TEXT: 24, LARGE: 24}}
 _FONTS = {12: "EFontJA12", 16: "EFontJA16", 24: "EFontJA24"}
 
 
-def font(size=TEXT):
+def size(kind=TEXT):
+    """字の大きさ（ドット）。kind は TEXT / LARGE か、ドット数そのもの。"""
+    return _SIZES[is_epd()].get(kind, kind)
+
+
+def font(kind=TEXT):
     """日本語フォント。12 / 16 ドットはファームで足したもの（firmware/fonts.sh）で、
     足していないファームでは EFontJA24 になる。"""
     fonts = M5.Lcd.FONTS
-    return getattr(fonts, _FONTS.get(size, "EFontJA24"), None) or fonts.EFontJA24
+    return getattr(fonts, _FONTS.get(size(kind), "EFontJA24"), None) or fonts.EFontJA24
 
 
 def font_h(f):

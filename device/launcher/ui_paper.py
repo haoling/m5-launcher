@@ -178,7 +178,7 @@ def _button(x, label, left, enabled):
     lcd.setFont(f)
     lcd.setTextColor(color, WHITE)
     fh = gfx.font_h(f)
-    size = 14
+    size = fh // 2 + 8  # 三角の大きさは字に合わせる（24 ドットなら 20）
     gap = 10
     total = size + gap + lcd.textWidth(label)
     sx = x + (BTN_W - total) // 2

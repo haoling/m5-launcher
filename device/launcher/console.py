@@ -17,7 +17,7 @@ class Console:
         self.paper = gfx.is_epd()
         self.fg = 0x000000 if self.paper else 0xFFFFFF
         self.bg = 0xFFFFFF if self.paper else 0x000000
-        # 本文は標準の字（12 ドット）、タイトルは見出しの字（16 ドット）
+        # 本文は標準の字、タイトルは見出しの字（Core2 は 12 / 16 ドット、Paper は 24 ドット）
         self.font = gfx.font()
         self.line_h = gfx.font_h(self.font) + 2
         self.margin = 16 if self.paper else 4
