@@ -229,3 +229,66 @@ def menu(title, items, marked=None, disabled=()):
                     if ev[0] == "long":
                         wait_release()
                     return i
+
+
+# ---------------------------------------------------------------- 電源
+
+
+def power_rect():
+    """読書画面の右上の電源ボタン (x, y, w, h)。Paper はランチャーと同じ位置・大きさ。"""
+    s = screen()
+    if PAPER:
+        return s.w - 12 - 64, (s.header_h - 3 - 52) // 2, 64, 52
+    return s.w - 4 - 40, 2, 40, s.header_h - 6
+
+
+def power_hit(x, y):
+    # 小さいボタンなので、ヘッダーの右端は少し広めに反応させる
+    s = screen()
+    px, py, pw, ph = power_rect()
+    return x >= px - 12 and y < s.header_h
+
+
+def draw_power(inverted=False):
+    """電源ボタン。フォントに ⏻ が無いので図形で描く（ランチャーと同じ形）。"""
+    s = screen()
+    lcd = M5.Lcd
+    x, y, w, h = power_rect()
+    fg, bg = (s.bg, s.fg) if inverted else (s.fg, s.bg)
+    r = 12 if PAPER else 5
+    lcd.fillRoundRect(x, y, w, h, r, bg)
+    lcd.drawRoundRect(x, y, w, h, r, fg)
+    if PAPER:
+        lcd.drawRoundRect(x + 1, y + 1, w - 2, h - 2, r - 1, fg)
+    cx = x + w // 2
+    cy = y + h // 2 + (2 if PAPER else 1)
+    rr = 14 if PAPER else 6
+    t = 3 if PAPER else 2
+    lcd.fillCircle(cx, cy, rr, fg)  # 輪
+    lcd.fillCircle(cx, cy, rr - t, bg)
+    lcd.fillRect(cx - rr * 3 // 7, cy - rr - 1, rr * 6 // 7, rr, bg)  # 輪の上を切り欠く
+    lcd.fillRect(cx - t // 2, cy - rr - t, t, rr + 1, fg)  # 縦棒
+
+
+def power_off():
+    """電源を切る。Paper はランチャーの電源ボタンと同じ処理（終了画面を出して切る）。
+
+    読んでいた位置は、呼ぶ前に保存しておくこと。
+    """
+    if PAPER:
+        try:
+            from launcher.ui_paper import _shutdown
+        except ImportError:
+            _shutdown = None
+        if _shutdown is not None:
+            _shutdown()  # 戻ってこない（USB 給電中は眠って、ダイヤルで起きる）
+    gfx.epd_mode("fastest")
+    draw_power(True)
+    time.sleep_ms(300)
+    try:
+        M5.Power.powerOff()
+    except Exception as e:  # noqa: BLE001
+        print("reader: powerOff", e)
+    import machine
+
+    machine.deepsleep()

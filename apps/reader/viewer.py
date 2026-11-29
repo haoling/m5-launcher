@@ -77,7 +77,8 @@ class Reader:
         self.line_h = fh + max(2, fh * 45 // 100)
         self.small = gfx.font(gfx.TEXT)
         self.foot_h = gfx.font_h(self.small) + (16 if ui.PAPER else 4)
-        self.top = s.margin if ui.PAPER else 6
+        # 上にヘッダー（題名・電池・電源ボタン）を置く
+        self.top = s.header_h + (s.margin // 2 if ui.PAPER else 4)
         height = s.h - self.top - self.foot_h
         self.layout = layout.Layout(s.w - s.margin * 2, max(1, height // self.line_h), self.font)
         self.chains = {}
@@ -229,16 +230,32 @@ class Reader:
             if e > a:
                 lcd.drawString(_clean(_decode(b[a:e])), s.margin, y)
             y += self.line_h
-        # 下の端: 題名と進み具合
+        self._header()
+        # 下の端: 進み具合
         ui.font(gfx.TEXT)
         lcd.setTextColor(s.sub, s.bg)
         fy = s.h - self.foot_h + (self.foot_h - gfx.font_h(self.small)) // 2
-        prog = self.progress()
-        pw = lcd.textWidth(prog)
-        lcd.drawRightString(prog, s.w - s.margin, fy)
-        title = self.book.title or self.path.rsplit("/", 1)[-1]
-        lcd.drawString(gfx.fit(title, s.w - s.margin * 3 - pw), s.margin, fy)
+        lcd.drawRightString(self.progress(), s.w - s.margin, fy)
         ui.end()
+
+    def _header(self):
+        """上の端: 題名・電池・電源ボタン（ランチャーと同じ位置）。"""
+        s = self.s
+        lcd = M5.Lcd
+        lcd.fillRect(0, 0, s.w, s.header_h, s.bg)
+        f = ui.font(gfx.TEXT)
+        lcd.setTextColor(s.sub, s.bg)
+        y = (s.header_h - (3 if ui.PAPER else 0) - gfx.font_h(f)) // 2
+        right = ui.power_rect()[0] - (16 if ui.PAPER else 6)
+        bat = gfx.battery()
+        if bat is not None:
+            b = "%d%%" % bat
+            lcd.drawRightString(b, right, y)
+            right -= lcd.textWidth(b) + (16 if ui.PAPER else 6)
+        title = self.book.title or self.path.rsplit("/", 1)[-1]
+        lcd.drawString(gfx.fit(title, right - s.margin), s.margin, y)
+        ui.draw_power()
+        lcd.fillRect(0, s.header_h - (3 if ui.PAPER else 1), s.w, 3 if ui.PAPER else 1, s.light)
 
     def _draw_image(self, pg):
         s = self.s
@@ -274,7 +291,7 @@ class Reader:
             "先頭へ",
             ("10% 戻る", "10% 進む"),
             "ファイル一覧へ",
-            "ランチャーへ",
+            ("ランチャーへ", "電源を切る"),
         ]
         smaller = fonts.step(self.opts, self.font, -1)
         bigger = fonts.step(self.opts, self.font, 1)
@@ -297,6 +314,9 @@ class Reader:
             return "list"
         elif i == 8:
             return "home"
+        elif i == 9:
+            self.save()
+            ui.power_off()
         return None
 
     def choose_font(self):
@@ -309,6 +329,7 @@ class Reader:
 
     def save(self):
         state.set_position(self.path, self.sec, self.off)
+        state.put("open", True)  # 次にリーダーを起動したら、この本の続きから開く
         state.save()
 
     def run(self):
@@ -319,6 +340,10 @@ class Reader:
             ui.wait_release()
             while True:
                 ev = ui.event()
+                if ev[0] == "tap" and pg is not None and pg.kind == "text" and ui.power_hit(ev[1], ev[2]):
+                    self.save()
+                    ui.power_off()
+                    continue
                 t = _turn(ev)
                 if t is None:
                     continue
@@ -393,17 +418,28 @@ def view_images(d, name):
                 print("reader: image", e)
             ui.end()
             data = None
+        # 再開できるよう、見ている画像を残す
+        state.put("last", d + "/" + files[i])
+        state.put("open", True)
+        state.save()
         ui.wait_release()
         while True:
             t = _turn(ui.event())
             if t is None:
                 continue
             if t == 0:
-                k = ui.menu("%s（%d / %d）" % (files[i], i + 1, len(files)), ["画像に戻る", "ファイル一覧へ", "ランチャーへ"])
+                k = ui.menu(
+                    "%s（%d / %d）" % (files[i], i + 1, len(files)),
+                    ["画像に戻る", "ファイル一覧へ", ("ランチャーへ", "電源を切る")],
+                )
                 if k == 1:
                     return "list", files[i]
                 if k == 2:
                     return "home", files[i]
+                if k == 3:
+                    state.put("last", d + "/" + files[i])
+                    state.save()
+                    ui.power_off()
                 break
             j = i + t
             if 0 <= j < len(files):

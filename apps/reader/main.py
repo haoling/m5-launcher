@@ -8,8 +8,12 @@
 #
 # 画面の右 1/3 を触ると前のページ、左 2/3 を触ると次のページ。長押しでメニュー。
 # 読んでいた位置は /sd/config/reader.json に残り、次に開くと続きから読める。
+# 本や画像を開いたまま電源を切ったりランチャーへ戻ったりすると、次にリーダーを
+# 起動したとき、一覧を出さずにその本（画像）の続きから開く。
+# 読書画面の右上の電源ボタンは、ランチャーの電源ボタンと同じ動き。
 
 import gc
+import os
 
 import launcher
 
@@ -29,6 +33,34 @@ def start_dir():
     return browser.ROOT
 
 
+def exists(path):
+    try:
+        os.stat(path)
+        return True
+    except OSError:
+        return False
+
+
+def open_file(path):
+    """本か画像を開く。戻り先（"list" / "home"）を返す。"""
+    d, name = path.rsplit("/", 1)
+    state.put("dir", d)
+    state.put("last", path)
+    # 開いている間に電源を切ったりランチャーへ戻ったりしたら、次はここから再開する。
+    # 印（open）はページを出せてから付ける（読み込み中に落ちる本で、起動のたびに落ちないように）
+    state.put("open", False)
+    state.save()
+    if images.is_image_name(name):
+        where, _ = viewer.view_images(d, name)
+    else:
+        where = viewer.read_book(path)
+    if where == "list":
+        state.put("open", False)
+    state.save()
+    gc.collect()
+    return where
+
+
 def main():
     ui.screen()
     if not browser.is_dir(browser.ROOT):
@@ -36,6 +68,11 @@ def main():
         ui.wait_release()
         ui.event()
         return
+    last = state.get("last") or ""
+    # 前回、読んでいる途中で終わっていたら、一覧を出さずにその続きから開く
+    if state.get("open") and last and exists(last):
+        if open_file(last) == "home":
+            launcher.home()
     br = browser.Browser()
     d = start_dir()
     last = state.get("last") or ""
@@ -45,18 +82,10 @@ def main():
         if path is None:
             break
         d, mark = path.rsplit("/", 1)
-        state.put("dir", d)
-        state.put("last", path)
-        state.save()
-        if images.is_image_name(mark):
-            where, mark = viewer.view_images(d, mark)
-            state.put("last", d + "/" + mark)
-            state.save()
-        else:
-            where = viewer.read_book(path)
-        gc.collect()
-        if where == "home":
+        if open_file(path) == "home":
             break
+        last = state.get("last") or path
+        d, mark = last.rsplit("/", 1)
     launcher.home()
 
 
