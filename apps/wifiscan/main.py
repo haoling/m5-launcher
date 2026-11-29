@@ -40,14 +40,16 @@ def _theme():
         lcd.setRotation((lcd.getRotation() + 1) % 4)
     t.w = lcd.width()
     t.h = lcd.height()
-    t.big = lcd.FONTS.EFontJA24
+    # 字は全体の標準（12 ドット）。目盛りなどの数字は DejaVu12（英数字だけ）
+    t.big = gfx.font()
+    t.big_h = gfx.font_h(t.big)
+    t.small = lcd.FONTS.DejaVu12
+    t.small_h = 12
     if t.paper:
-        t.small = lcd.FONTS.DejaVu18
-        t.small_h = 18
         t.hdr = 64
         t.ftr = 96
-        t.row = 72
-        t.line = 34
+        t.row = 48
+        t.line = t.big_h + 8
         t.bg = 0xFFFFFF
         t.fg = 0x000000
         t.sub = 0x555555
@@ -59,12 +61,10 @@ def _theme():
         t.colors = (0x000000, 0x444444, 0x777777, 0x999999)
         t.good, t.mid, t.bad = 0x000000, 0x000000, 0x000000
     else:
-        t.small = lcd.FONTS.DejaVu12
-        t.small_h = 12
         t.hdr = 26
         t.ftr = 24
-        t.row = 30
-        t.line = 23
+        t.row = t.big_h + 10
+        t.line = t.big_h + 4
         t.bg = 0x101418
         t.fg = 0xFFFFFF
         t.sub = 0x9AA4AE
@@ -172,12 +172,12 @@ def draw_header(view, sc):
             lcd.setTextColor(T.sel_fg, T.sel_bg)
         else:
             lcd.setTextColor(T.fg if i != AP_VIEW or sc.selected else T.sub, T.hdr_bg)
-        lcd.drawCenterString(label, x + tw // 2, (T.hdr - 24) // 2)
+        lcd.drawCenterString(label, x + tw // 2, (T.hdr - T.big_h) // 2)
     if T.paper:  # Paper はタブの右に「終了」
         x = 3 * tw
         lcd.drawRect(x + 6, 6, tw - 12, T.hdr - 12, T.fg)
         lcd.setTextColor(T.fg, T.hdr_bg)
-        lcd.drawCenterString("終了", x + tw // 2, (T.hdr - 24) // 2)
+        lcd.drawCenterString("終了", x + tw // 2, (T.hdr - T.big_h) // 2)
         lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
     draw_status(sc)
 
@@ -189,9 +189,9 @@ def draw_status(sc):
     lcd = M5.Lcd
     x0 = tab_w() * 3
     lcd.fillRect(x0, 0, T.w - x0, T.hdr, T.hdr_bg)
-    lcd.setFont(lcd.FONTS.DejaVu18)
+    lcd.setFont(T.big)
     lcd.setTextColor(T.fg, T.hdr_bg)
-    lcd.drawRightString("%d AP" % len(sc.visible()), T.w - 18, 4)
+    lcd.drawRightString("%d AP" % len(sc.visible()), T.w - 18, (T.hdr - T.big_h) // 2)
     color = T.accent if sc.busy else T.grid
     if sc.error:
         color = T.bad
@@ -223,11 +223,11 @@ def draw_footer(labels):
             lcd.drawRoundRect(x + 12, y0 + 14, bw - 24, T.ftr - 28, 12, T.fg)
             lcd.drawRoundRect(x + 13, y0 + 15, bw - 26, T.ftr - 30, 11, T.fg)
             lcd.setTextColor(T.fg, T.bg)
-            lcd.drawCenterString(label, x + bw // 2, y0 + (T.ftr - 24) // 2)
+            lcd.drawCenterString(label, x + bw // 2, y0 + (T.ftr - T.big_h) // 2)
         return
     for x, label in zip((55, 160, 265), labels):  # Core2 の A / B / C の位置
         lcd.setTextColor(T.accent if x == 160 else T.sub, T.bg)
-        lcd.drawCenterString(label, x, y0)
+        lcd.drawCenterString(label, x, y0 + (T.ftr - T.big_h) // 2)
 
 
 # ---------------------------------------------------------------- 混雑（チャンネル）
@@ -294,7 +294,7 @@ def draw_channels(g, y0, h, sc):
 
     # 名前は強い順に、重ならない分だけ
     g.setFont(T.big if T.paper else T.small)
-    lh = 24 if T.paper else small_h
+    lh = T.big_h if T.paper else small_h
     placed = []
     limit = 8 if T.paper else 5
     order = sorted(aps, key=lambda a: -a.rssi)
@@ -358,7 +358,9 @@ def draw_list(g, y0, h, sc, aps, cursor, scroll):
     if not aps:
         g.setFont(T.big)
         g.setTextColor(T.sub, T.bg)
-        g.drawCenterString("スキャン中…" if not sc.count else "AP が見つかりません", T.w // 2, y0 + h // 2 - 12)
+        g.drawCenterString(
+            "スキャン中…" if not sc.count else "AP が見つかりません", T.w // 2, y0 + (h - T.big_h) // 2
+        )
         return
     for r in range(rows):
         i = scroll + r
@@ -389,35 +391,35 @@ def _row(g, ap, y, cursor, selected):
         g.fillRect(0, y, 4, T.row - 2, T.accent)
     pad = 8
     if T.paper:
-        icon = 32
+        icon = 24
         _signal_icon(g, pad, y + T.row // 2 + icon // 2 - 4, icon, scan.bars(ap.rssi) if ap.seen else 0, fg, T.grid)
         x = pad + icon + 12
         g.setFont(T.big)
         g.setTextColor(fg, bg)
         right_w = 130
+        y2 = y + 6 + T.big_h + 4  # 2 行目
         g.drawString(fit(g, ap.name(), T.w - x - right_w - 8), x, y + 6)
-        g.setTextColor(sub, bg)  # 暗号化の名前に日本語があるので、大きい方の字で
+        g.setTextColor(sub, bg)  # 暗号化の名前に日本語があるので、日本語の字で
         info = "%s %s" % (scan.mac(ap.bssid), scan.security_name(ap.sec))
-        g.drawString(fit(g, info, T.w - x - 80), x, y + 38)
+        g.drawString(fit(g, info, T.w - x - 80), x, y2)
         g.setFont(T.big)
         g.setTextColor(fg, bg)
         g.drawRightString("%ddBm" % ap.rssi if ap.seen else "圏外", T.w - 12, y + 6)
         g.setTextColor(sub, bg)
-        g.drawRightString("ch%d" % ap.ch, T.w - 12, y + 38)
+        g.drawRightString("ch%d" % ap.ch, T.w - 12, y2)
         return
-    icon = 16
+    icon = 12
     color = level_color(ap.rssi) if ap.seen and not cursor else fg
     _signal_icon(g, pad, y + T.row // 2 + icon // 2 - 2, icon, scan.bars(ap.rssi) if ap.seen else 0, color, T.grid)
     x = pad + icon + 8
-    g.setFont(M5.Lcd.FONTS.DejaVu18)
-    g.setTextColor(fg, bg)
-    g.drawRightString(str(ap.rssi) if ap.seen else "--", T.w - 10, y + 6)
-    g.setFont(T.small)
-    g.setTextColor(sub, bg)
-    g.drawRightString("ch%d" % ap.ch, T.w - 46, y + 9)
+    ty = y + (T.row - 2 - T.big_h) // 2
     g.setFont(T.big)
     g.setTextColor(fg, bg)
-    g.drawString(fit(g, ap.name(), T.w - x - 96), x, y + 3)
+    g.drawRightString(str(ap.rssi) if ap.seen else "--", T.w - 10, ty)
+    g.setTextColor(sub, bg)
+    g.drawRightString("ch%d" % ap.ch, T.w - 40, ty)
+    g.setTextColor(fg, bg)
+    g.drawString(fit(g, ap.name(), T.w - x - 84), x, ty)
 
 
 # ---------------------------------------------------------------- 詳細（グラフと情報）
@@ -500,7 +502,7 @@ def draw_info(g, x0, y0, w, h, sc, ap, label_w=None):
     g.setFont(T.big)
     y = y0
     for label, value in info_lines(sc, ap):
-        if y + 24 > y0 + h:
+        if y + T.big_h > y0 + h:
             break
         g.setTextColor(T.sub, T.bg)
         g.drawString(label, x0, y)
@@ -525,17 +527,18 @@ def draw_ap(g, y0, h, sc, ap, page):
     if ap is None:
         g.setFont(T.big)
         g.setTextColor(T.sub, T.bg)
-        g.drawCenterString("一覧で AP を選んでください", T.w // 2, y0 + h // 2 - 12)
+        g.drawCenterString("一覧で AP を選んでください", T.w // 2, y0 + (h - T.big_h) // 2)
         return
     if T.paper:
         draw_title(g, y0 + 12, ap)
         gh = 380
-        draw_graph(g, 0, y0 + 48, T.w, gh, sc, ap)
-        draw_info(g, 16, y0 + 48 + gh + 16, T.w - 24, h - gh - 64, sc, ap, 150)
+        gy = y0 + 12 + T.big_h + 16
+        draw_graph(g, 0, gy, T.w, gh, sc, ap)
+        draw_info(g, 16, gy + gh + 16, T.w - 24, y0 + h - (gy + gh + 16), sc, ap, 100)
         return
     if page == 0:
         draw_title(g, y0 + 2, ap)
-        draw_graph(g, 0, y0 + 28, T.w, h - 28, sc, ap)
+        draw_graph(g, 0, y0 + T.line + 2, T.w, h - T.line - 2, sc, ap)
     else:
         draw_title(g, y0 + 2, ap)
         draw_info(g, 6, y0 + 2 + T.line, T.w - 12, h - T.line, sc, ap)

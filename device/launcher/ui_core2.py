@@ -29,7 +29,7 @@ HEADER_BG = 0x1E252C
 ICON = 128
 ICON_X = (W - ICON) // 2
 ICON_Y = 32
-TITLE_Y = 166
+TITLE_Y = 168
 DESC_Y = 192
 FOOTER_Y = 220
 BTN_X = (55, 160, 265)  # Core2 の画面下にある A / B / C ボタンの位置
@@ -38,36 +38,40 @@ BTN_X = (55, 160, 265)  # Core2 の画面下にある A / B / C ボタンの位�
 def _header(index, count):
     lcd = M5.Lcd
     lcd.fillRect(0, 0, W, 26, HEADER_BG)
-    lcd.setFont(lcd.FONTS.DejaVu18)
+    f = gfx.font()
+    lcd.setFont(f)
     lcd.setTextColor(FG, HEADER_BG)
-    lcd.drawString("M5 Launcher", 6, 4)
+    y = (26 - gfx.font_h(f)) // 2
+    lcd.drawString("M5 Launcher", 6, y)
     right = "%d/%d" % (index + 1, count) if count else ""
     bat = gfx.battery()
     if bat is not None:
         right += "   %d%%" % bat
-    lcd.drawRightString(right, W - 6, 4)
+    lcd.drawRightString(right, W - 6, y)
 
 
 def _footer(launch_label="起動"):
     lcd = M5.Lcd
     lcd.fillRect(0, FOOTER_Y - 2, W, H - FOOTER_Y + 2, BG)
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    f = gfx.font()
+    lcd.setFont(f)
     lcd.setTextColor(SUB, BG)
-    gfx.arrow(BTN_X[0], FOOTER_Y + 8, 16, True, SUB)
-    gfx.arrow(BTN_X[2], FOOTER_Y + 8, 16, False, SUB)
+    gfx.arrow(BTN_X[0], FOOTER_Y + 8, 12, True, SUB)
+    gfx.arrow(BTN_X[2], FOOTER_Y + 8, 12, False, SUB)
     lcd.setTextColor(ACCENT, BG)
-    lcd.drawCenterString(launch_label, BTN_X[1], FOOTER_Y - 4)
+    lcd.drawCenterString(launch_label, BTN_X[1], FOOTER_Y + 8 - gfx.font_h(f) // 2)
 
 
 def _app(app):
     lcd = M5.Lcd
     lcd.fillRect(0, 26, W, FOOTER_Y - 28, BG)
     gfx.draw_icon(app, ICON_X, ICON_Y, ICON, ACCENT, BG)
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.setFont(gfx.font(gfx.LARGE))
     lcd.setTextColor(FG, BG)
     lcd.drawCenterString(gfx.fit(app["name"], W - 16), W // 2, TITLE_Y)
     desc = app.get("description", "")
     if desc:
+        lcd.setFont(gfx.font())
         lcd.setTextColor(SUB, BG)
         lcd.drawCenterString(gfx.fit(desc, W - 16), W // 2, DESC_Y)
 
@@ -90,7 +94,8 @@ def _empty(sd_ok):
     lcd = M5.Lcd
     lcd.fillScreen(BG)
     _header(0, 0)
-    lcd.setFont(lcd.FONTS.EFontJA24)
+    f = gfx.font()
+    lcd.setFont(f)
     lcd.setTextColor(FG, BG)
     y = 60
     lines = ["アプリがありません", ""]
@@ -99,7 +104,7 @@ def _empty(sd_ok):
     lines += ["microSD の /apps に", "アプリを置いてください"]
     for line in lines:
         lcd.drawCenterString(line, W // 2, y)
-        y += 28
+        y += gfx.font_h(f) + 6
 
 
 def run(apps, dev, sd_ok):
