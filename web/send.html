@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>端末へ送る - m5-launcher</title>
+<style>
+  :root {
+    /* 等幅フォント。日本語版 Windows の既定（MS ゴシック）だと \ が ¥ に見えるので、
+       英数字は Consolas などで出し、日本語だけ後ろの日本語フォントに任せる */
+    --mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono",
+      "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
+    --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
+    --accent: #2d7fc1; --warn-bg: #fff6e5; --warn-fg: #7a5200;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161a; --card: #1b2127; --fg: #e8ecef; --sub: #9aa4ae; --line: #2b333b;
+      --accent: #5aaef0; --warn-bg: #3a2f17; --warn-fg: #f3d08a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg); line-height: 1.7;
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.8rem; margin: 0 0 4px; }
+  h2 { font-size: 1.2rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  p.lead { color: var(--sub); margin: 0 0 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+  .card h3 { margin: 0 0 4px; font-size: 1.1rem; }
+  .card p { margin: 0 0 14px; color: var(--sub); font-size: .92rem; }
+  .muted { color: var(--sub); font-size: .9rem; }
+  .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; font-size: .92rem; }
+  .btn {
+    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+    padding: 10px 18px; font-size: 1rem; cursor: pointer; font-family: inherit;
+  }
+  .btn[disabled] { opacity: .45; cursor: not-allowed; }
+  .btn.sub { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 6px 12px; font-size: .9rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .opt { display: block; font-size: .88rem; color: var(--sub); margin: 0 0 10px; }
+  progress { width: 100%; height: 10px; margin-top: 10px; }
+  select, input[type=text] {
+    font: inherit; font-size: .92rem; color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
+  }
+  #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
+  #term-form { display: flex; gap: 8px; }
+  #term-form input { flex: 1; font-family: var(--mono); }
+  ol li { margin-bottom: 6px; }
+  code, pre { font-family: var(--mono); font-size: .88rem; }
+  .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
+  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .app { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; text-align: center; }
+  .app img { width: 64px; height: 64px; border-radius: 12px; }
+  .app .name { font-weight: 600; margin-top: 6px; }
+  .app .desc { color: var(--sub); font-size: .82rem; }
+  .tags { margin-top: 6px; }
+  .tag { display: inline-block; font-size: .72rem; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; margin: 2px; color: var(--sub); }
+</style>
+<style>
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 28px; text-align: center; color: var(--sub); cursor: pointer; }
+  .drop.over { border-color: var(--accent); color: var(--accent); }
+  .drop.off { opacity: .45; pointer-events: none; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  td.num { text-align: right; white-space: nowrap; color: var(--sub); }
+  .item { margin: 8px 0; }
+  .item .name { font-weight: 600; }
+  .item.err .name { color: #c0392b; }
+  textarea { width: 100%; font: inherit; font-size: .95rem; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
+</style>
+</head>
+<body>
+<main>
+  <p class="muted"><a href="./">← m5-launcher に戻る</a></p>
+  <h1>端末へ送る</h1>
+  <p class="lead">ファイルを、ペアリングした M5 端末の「受け取り箱」に送ります。端末で受け取り箱アプリを起動すると取り込まれます（起動中なら、1 分ほどで届きます）。</p>
+
+  <h2>送り先</h2>
+  <div id="pairHelp" class="warn" hidden>
+    まだ端末がありません。端末で「受け取り箱」アプリを起動し、画面の QR コードをスマホのカメラで読み取ってください。
+    PC では、QR コードの URL か、端末 ID を下に貼っても追加できます。
+  </div>
+  <div class="row">
+    <select id="device" style="min-width:16em"></select>
+    <button class="btn sub" id="forget">この端末を忘れる</button>
+  </div>
+  <p class="row" style="margin-top:10px">
+    <input type="text" id="pairText" placeholder="QR コードの URL か端末 ID を貼って追加" style="flex:1;min-width:16em">
+    <button class="btn sub" id="pairBtn">追加</button>
+  </p>
+  <p class="row"><b>入れる先:</b> microSD の <code>/books/</code><input type="text" id="dir" placeholder="（空なら /books の直下）" style="flex:1;min-width:12em"></p>
+  <p class="muted">端末側の設定（<code>/config/inbox.json</code> の <code>dest</code>）を変えていれば、そのフォルダの下になります。</p>
+
+  <h2>ファイル</h2>
+  <div class="drop" id="drop">ここにファイルを落とすか、押して選んでください（複数可・1 ファイル 25 MiB まで）
+    <input type="file" id="file" multiple hidden>
+  </div>
+  <h3>テキストを送る</h3>
+  <p><input type="text" id="textTitle" placeholder="ファイル名（空なら 1 行目）" style="width:100%"></p>
+  <textarea id="text" rows="6" placeholder="ここに文章を貼り付けてください（.txt で送ります）"></textarea>
+  <p><button class="btn" id="textBtn">テキストを送る</button></p>
+  <div id="sent"></div>
+
+  <h2>まだ受け取られていないもの</h2>
+  <p class="row"><button class="btn sub" id="reload">更新</button> <span class="muted">送ってすぐは出ないことがあります（最大 1 分ほど）。受け取られないまま 3 日たつと消えます。</span></p>
+  <table id="pending"></table>
+</main>
+
+<script type="module">
+  import {
+    loadDevices, rememberDevice, forgetDevice, parsePairing,
+    deviceInfo, listFiles, cancelFile, sendFile, MAX_SIZE,
+  } from "./inbox.js";
+
+  const $ = (id) => document.getElementById(id);
+  const human = (n) => (n < 1024 * 1024 ? Math.ceil(n / 1024) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB");
+  let devices = loadDevices();
+
+  const current = () => devices.find((d) => d.id === $("device").value);
+
+  function renderDevices(select) {
+    $("device").innerHTML = "";
+    for (const d of devices) {
+      const o = document.createElement("option");
+      o.value = d.id;
+      o.textContent = `${d.name || "（名前を確認中）"} — ${d.id.slice(0, 6)}…`;
+      $("device").appendChild(o);
+    }
+    if (select) $("device").value = select;
+    const none = devices.length === 0;
+    $("pairHelp").hidden = !none;
+    $("device").disabled = $("forget").disabled = none;
+    $("drop").classList.toggle("off", none);
+    $("textBtn").disabled = none;
+    refresh();
+  }
+
+  async function addDevice(dev) {
+    try {
+      const info = await deviceInfo(dev);
+      dev.name = info.name;
+    } catch (e) {
+      alert("端末が見つかりません: " + e.message + "\n端末で受け取り箱アプリを一度起動してから、やり直してください。");
+      return;
+    }
+    devices = rememberDevice(dev);
+    renderDevices(dev.id);
+  }
+
+  async function refresh() {
+    const dev = current();
+    const t = $("pending");
+    t.innerHTML = "";
+    if (!dev) return;
+    let files;
+    try {
+      files = await listFiles(dev);
+    } catch (e) {
+      t.innerHTML = `<tr><td class="muted">読み込めませんでした: ${e.message}</td></tr>`;
+      return;
+    }
+    if (!files.length) {
+      t.innerHTML = `<tr><td class="muted">ありません</td></tr>`;
+      return;
+    }
+    for (const f of files) {
+      const tr = document.createElement("tr");
+      const name = document.createElement("td");
+      name.textContent = (f.dir ? f.dir + "/" : "") + f.name;
+      const size = document.createElement("td");
+      size.className = "num";
+      size.textContent = human(f.size || 0);
+      const act = document.createElement("td");
+      act.className = "num";
+      const b = document.createElement("button");
+      b.className = "btn sub";
+      b.textContent = "取り消す";
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await cancelFile(dev, f.fid);
+          tr.remove();
+        } catch (e) {
+          alert(e.message);
+          b.disabled = false;
+        }
+      };
+      act.appendChild(b);
+      tr.append(name, size, act);
+      t.appendChild(tr);
+    }
+  }
+
+  async function send(files) {
+    const dev = current();
+    if (!dev) return;
+    const dir = $("dir").value.trim();
+    for (const file of files) {
+      const div = document.createElement("div");
+      div.className = "item";
+      div.innerHTML = `<span class="name"></span> <span class="muted msg"></span><progress max="1" value="0"></progress>`;
+      div.querySelector(".name").textContent = file.name;
+      $("sent").prepend(div);
+      const msg = div.querySelector(".msg");
+      const bar = div.querySelector("progress");
+      if (file.size > MAX_SIZE) {
+        div.classList.add("err");
+        msg.textContent = `${human(file.size)}: 25 MiB を超えるので送れません`;
+        bar.remove();
+        continue;
+      }
+      try {
+        await sendFile(dev, file, file.name, dir, (a, b) => { bar.value = b ? a / b : 0; });
+        msg.textContent = `${human(file.size)} → ${dev.name} に送りました`;
+        bar.remove();
+      } catch (e) {
+        div.classList.add("err");
+        msg.textContent = "失敗: " + e.message;
+        bar.remove();
+      }
+    }
+    setTimeout(refresh, 1500);
+  }
+
+  // QR コードから開いたとき（#d=...）は、その端末を覚えてから URL の # を消す
+  const fromHash = parsePairing(location.hash);
+  if (fromHash) {
+    history.replaceState(null, "", location.pathname + location.search);
+    addDevice(fromHash);
+  }
+  renderDevices();
+
+  $("device").addEventListener("change", refresh);
+  $("reload").addEventListener("click", refresh);
+  $("forget").addEventListener("click", () => {
+    const dev = current();
+    if (dev && confirm(`${dev.name || dev.id} を忘れますか？（端末の中のファイルは消えません）`)) {
+      devices = forgetDevice(dev.id);
+      renderDevices();
+    }
+  });
+  $("pairBtn").addEventListener("click", () => {
+    const dev = parsePairing($("pairText").value.trim());
+    if (!dev) return alert("端末 ID が読み取れません");
+    $("pairText").value = "";
+    addDevice(dev);
+  });
+  $("textBtn").addEventListener("click", () => {
+    const text = $("text").value.replace(/\r\n?/g, "\n");
+    if (!text.trim()) return;
+    let title = ($("textTitle").value.trim() || text.trim().split("\n")[0].trim().slice(0, 40) || "メモ")
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, "");
+    if (!/\.[A-Za-z0-9]+$/.test(title)) title += ".txt";
+    send([new File([text], title, { type: "text/plain" })]);
+  });
+
+  const drop = $("drop");
+  drop.addEventListener("click", () => $("file").click());
+  $("file").addEventListener("change", (ev) => { send([...ev.target.files]); ev.target.value = ""; });
+  drop.addEventListener("dragover", (ev) => { ev.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (ev) => { ev.preventDefault(); drop.classList.remove("over"); send([...ev.dataTransfer.files]); });
+</script>
+</body>
+</html>

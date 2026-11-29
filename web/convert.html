@@ -95,6 +95,8 @@
     <div><b>大きさ:</b> <span id="sizes"></span></div>
     <div><label><input type="checkbox" id="pdfimages"> PDF はすべてのページを画像にする（図や表が多いとき）</label></div>
     <div class="muted">フォントの見本: <canvas id="preview" width="640" height="56"></canvas></div>
+    <div><b>できたら:</b> <select id="sendTo"><option value="">ダウンロードする</option></select>
+      <span class="muted">端末は<a href="send.html">送信ページ</a>でペアリングすると選べるようになります。送ると <code>/books</code> に入ります。</span></div>
   </div>
 
   <h2>ファイル</h2>
@@ -109,11 +111,12 @@
 
   <pre class="log" id="log" hidden></pre>
   <div id="results"></div>
-  <p class="muted">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。ファイルサーバーアプリを使えば、ブラウザから端末に送れます。</p>
+  <p class="muted">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。上の「できたら」で端末を選ぶと、受け取り箱アプリへそのまま送れます。同じ LAN にいるなら、ファイルサーバーアプリでもブラウザから入れられます。</p>
 </main>
 
 <script type="module">
   import { convert, FAMILIES, makeVlw } from "./convert.js";
+  import { loadDevices, sendFile } from "./inbox.js";
 
   const SIZES = [12, 16, 20, 24, 28, 32];
   const DEFAULT_SIZES = { "540x960": [20, 24, 28], "320x240": [12, 16, 20] };
@@ -152,6 +155,13 @@
       ctx.fillText(t, x, 38);
       x += ctx.measureText(t).width + 24;
     }
+  }
+  const devices = loadDevices();
+  for (const d of devices) {
+    const o = document.createElement("option");
+    o.value = d.id;
+    o.textContent = `${d.name || d.id.slice(0, 6) + "…"} へ送る`;
+    $("sendTo").appendChild(o);
   }
   renderFamilies();
   renderSizes();
@@ -201,8 +211,15 @@
         div.className = "result";
         div.append(a, ` （${human(r.blob.size)}。章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}）`);
         $("results").appendChild(div);
-        a.click();
         log(`できました（${((performance.now() - t0) / 1000).toFixed(1)} 秒）`);
+        const dev = devices.find((d) => d.id === $("sendTo").value);
+        if (dev) {
+          log(`${dev.name || "端末"} へ送っています…`);
+          await sendFile(dev, r.blob, r.name);
+          log("送りました。端末で受け取り箱アプリを起動すると入ります");
+        } else {
+          a.click();
+        }
       } catch (e) {
         console.error(e);
         log("エラー: " + (e.message || e));

@@ -55,3 +55,11 @@ for k in range(3):
     d.line([(c-36*S,y-4*S),(c-10*S,y+2*S)],fill=P,width=3*S)
     d.line([(c+10*S,y+2*S),(c+36*S,y-4*S)],fill=P,width=3*S)
 save(im,"apps/reader/icon.png")
+# inbox: トレイと、上から入る矢印
+im,d=base((242,201,76)); P=(242,201,76)
+d.rounded_rectangle([c-46*S,c+2*S,c+46*S,c+44*S],radius=8*S,fill=W)
+d.rounded_rectangle([c-36*S,c+2*S,c+36*S,c+20*S],radius=4*S,fill=P)
+d.polygon([(c-46*S,c+8*S),(c-36*S,c+8*S),(c-36*S,c+2*S)],fill=W)
+d.rectangle([c-8*S,c-50*S,c+8*S,c-12*S],fill=W)
+d.polygon([(c,c+14*S),(c-24*S,c-14*S),(c+24*S,c-14*S)],fill=W)
+save(im,"apps/inbox/icon.png")
