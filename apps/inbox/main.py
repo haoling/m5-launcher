@@ -298,7 +298,7 @@ def receive(conf, seen):
         if fid in seen:
             continue
         path = dest_path(conf.get("dest") or "/books", f.get("dir"), f.get("name") or fid)
-        con.print("↓ %s (%s)" % (path[4:], human(f.get("size"))))
+        con.print("↓ %s (%s)" % (path[3:], human(f.get("size"))))
         makedirs(path.rsplit("/", 1)[0])
         gc.collect()
         ok = download(base + "/" + fid, conf["key"], path)
@@ -336,7 +336,9 @@ def main():
         return
 
     name = conf.get("name") or ("M5Paper" if launcher.device() == "paper" else "M5Core2")
-    api("POST", conf["server"] + "api/devices", {"id": conf["id"], "key": conf["key"], "name": name})
+    # 取り込み先も知らせて、送信ページに「まだ受け取られていないもの」をフルパスで出してもらう
+    dest = conf.get("dest") or "/books"
+    api("POST", conf["server"] + "api/devices", {"id": conf["id"], "key": conf["key"], "name": name, "dest": dest})
     con.print("端末名: " + name)
 
     seen = load_json(SEEN, {}) or {}

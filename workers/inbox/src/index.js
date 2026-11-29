@@ -12,15 +12,15 @@
 //   受け取り鍵（key）… 端末だけが持つ。ファイルの中身を取り出すのに要る。KV には SHA-256 だけを置く。
 //
 // API（CORS はどこからでも可。クッキーは使わない）:
-//   POST   /api/devices                     {"id", "key", "name"} 端末を登録する（同じ id と key なら名前の更新）
-//   GET    /api/devices/<id>                {"name"} 端末の名前（送信ページの表示用）
+//   POST   /api/devices                     {"id", "key", "name", "dest"} 端末を登録する（同じ id と key なら名前・取り込み先の更新）
+//   GET    /api/devices/<id>                {"name", "dest"} 端末の名前と取り込み先（送信ページの表示用）
 //   GET    /api/devices/<id>/files          {"files": [{fid, name, dir, size, t}]} 箱の中身
 //   PUT    /api/devices/<id>/files?name=&dir=  本文をそのままファイルにする → {"fid"}
 //   GET    /api/devices/<id>/files/<fid>    中身（Authorization: Bearer <key> が要る）
 //   DELETE /api/devices/<id>/files/<fid>    消す（送った人の取り消し・端末の受け取り済み）
 //
 // KV のキー:
-//   dev:<id>          {"k": sha256(key), "name", "t"}
+//   dev:<id>          {"k": sha256(key), "name", "d": 取り込み先（"books" など。先頭の / なし）, "t"}
 //   f:<id>:<fid>      ファイルの中身。メタデータに {n: 名前, d: フォルダ, s: 大きさ, t: 時刻}
 //
 // KV は結果整合なので、入れたファイルが一覧に出るまで・消したファイルが一覧から消えるまで
@@ -136,15 +136,16 @@ async function register(request, env) {
   }
   const { id, key } = body;
   const name = String(body.name || "M5").slice(0, 40);
+  const d = cleanDir(typeof body.dest === "string" ? body.dest : "") || "books";
   if (!validId(id)) return error(400, "id の形が違います");
   if (typeof key !== "string" || key.length < 32 || key.length > 128) return error(400, "key は 32〜128 文字");
   const k = await sha256(key);
   const old = await env.INBOX.get("dev:" + id, { type: "json" });
   if (old && old.k !== k) return error(409, "この id は別の端末が使っています");
-  if (!old || old.name !== name) {
-    await env.INBOX.put("dev:" + id, JSON.stringify({ k, name, t: Date.now() }));
+  if (!old || old.name !== name || old.d !== d) {
+    await env.INBOX.put("dev:" + id, JSON.stringify({ k, name, d, t: Date.now() }));
   }
-  return json({ id, name }, old ? 200 : 201);
+  return json({ id, name, dest: "/" + d }, old ? 200 : 201);
 }
 
 async function upload(request, env, id, dev, url) {
@@ -208,7 +209,7 @@ async function handle(request, env) {
   if (!dev) return error(404, "端末が見つかりません（端末で受け取り箱アプリを一度起動してください）");
 
   if (parts.length === 3) {
-    if (method === "GET") return json({ id, name: dev.name });
+    if (method === "GET") return json({ id, name: dev.name, dest: "/" + (dev.d || "books") });
     return error(405, "使えないメソッドです");
   }
   if (parts[3] !== "files") return error(404, "ありません");

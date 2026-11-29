@@ -95,8 +95,8 @@
     <button class="btn sub" id="pairBtn">追加</button>
   </p>
   <p class="muted" id="pairMsg"></p>
-  <p class="row"><b>入れる先:</b> microSD の <code>/books/</code><input type="text" id="dir" placeholder="（空なら /books の直下）" style="flex:1;min-width:12em"></p>
-  <p class="muted">端末側の設定（<code>/config/inbox.json</code> の <code>dest</code>）を変えていれば、そのフォルダの下になります。</p>
+  <p class="row"><b>入れる先:</b> microSD の <code id="destLabel">/books/</code><input type="text" id="dir" placeholder="（空なら /books の直下）" style="flex:1;min-width:12em"></p>
+  <p class="muted">端末の取り込み先（<code>/config/inbox.json</code> の <code>dest</code>。既定は <code>/books</code>）の下になります。</p>
 
   <h2>ファイル</h2>
   <div class="drop" id="drop">ここにファイルを落とすか、押して選んでください（複数可・1 ファイル 25 MiB まで）
@@ -147,6 +147,7 @@
     try {
       const info = await deviceInfo(dev);
       dev.name = info.name;
+      dev.dest = info.dest;
     } catch (e) {
       $("pairMsg").textContent = "端末が見つかりません（" + e.message + "）。端末 ID を確かめるか、端末で受け取り箱アプリを一度起動してから、やり直してください。";
       return false;
@@ -157,11 +158,32 @@
     return true;
   }
 
+  const destOf = (dev) => (dev && dev.dest) || "/books";
+
+  function renderDest() {
+    const dest = destOf(current());
+    $("destLabel").textContent = dest + "/";
+    $("dir").placeholder = `（空なら ${dest} の直下）`;
+  }
+
   async function refresh() {
     const dev = current();
     const t = $("pending");
     t.innerHTML = "";
+    renderDest();
     if (!dev) return;
+    // 端末の名前と取り込み先は、端末を起動するたびに変わりうるので取り直す
+    try {
+      const info = await deviceInfo(dev);
+      if (info.name !== dev.name || info.dest !== dev.dest) {
+        Object.assign(dev, { name: info.name, dest: info.dest });
+        devices = rememberDevice(dev);
+        renderDevices(dev.id);
+        return;
+      }
+    } catch {
+      /* 一覧の読み込みでエラーを出す */
+    }
     let files;
     try {
       files = await listFiles(dev);
@@ -176,7 +198,7 @@
     for (const f of files) {
       const tr = document.createElement("tr");
       const name = document.createElement("td");
-      name.textContent = (f.dir ? f.dir + "/" : "") + f.name;
+      name.textContent = [destOf(dev), f.dir, f.name].filter(Boolean).join("/");
       const size = document.createElement("td");
       size.className = "num";
       size.textContent = human(f.size || 0);
