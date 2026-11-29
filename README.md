@@ -177,7 +177,7 @@ npx wrangler deploy
 ```
 /apps/<id>/              アプリ（同期アプリが入れる・手で置いてもよい）
 /config/wifi.json        Wi-Fi の設定（同期アプリが使う）
-/config/launcher.json    配信元の URL（省略時は https://haoling.github.io/m5-launcher/）
+/config/launcher.json    配信元の URL（省略時は https://haoling.github.io/m5-launcher/）と時差（下を参照）
 /config/apps.json        ランチャーに出すアプリの並び順と非表示（下を参照）
 /config/shutdown.jpg     M5Paper で電源を切るときに表示する画像（省略可）
 /config/reader.json      リーダーの設定と読んでいた位置
@@ -188,6 +188,19 @@ npx wrangler deploy
 ```
 
 同じ id のアプリが `/flash/apps` と `/sd/apps` の両方にある場合は、microSD 側が優先されます。
+
+### 時刻合わせと時差（`/config/launcher.json`）
+
+アプリ同期は、配信元の応答の Date ヘッダーで本体の時計を合わせます（本体の RTC にも書き込むので、電源を切っても残ります）。合わせた日時は本体情報に出ます。
+
+時計は UTC で持ち、表示するときに `utc_offset`（UTC からの時差、時間。省略時は 9 = 日本）を足します。
+
+```json
+{
+  "repo": "https://haoling.github.io/m5-launcher/",
+  "utc_offset": 9
+}
+```
 
 ### アプリの並び順と非表示（`/config/apps.json`）
 

@@ -89,14 +89,39 @@ def _mac():
 safe("MAC", _mac)
 
 
-def _clock():
-    t = time.localtime()
-    if t[0] < 2024:
-        return "未設定"
+def _utc_offset():
+    """/sd/config/launcher.json の "utc_offset"（UTC からの時差、時間）。省略時は日本の 9。"""
+    import json
+
+    try:
+        with open("/sd/config/launcher.json") as f:
+            return float(json.load(f).get("utc_offset", 9))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 9
+
+
+def _local(secs):
+    t = time.gmtime(secs + int(_utc_offset() * 3600))
     return "%04d-%02d-%02d %02d:%02d" % t[:5]
 
 
+def _clock():
+    if time.gmtime()[0] < 2024:
+        return "未設定（アプリ同期で合わせます）"
+    return _local(time.time())
+
+
+def _clock_set():
+    buf = bytearray(16)
+    try:
+        n = esp32.NVS("m5launcher").get_blob("clock", buf)
+    except OSError:
+        return "まだ"
+    return _local(int(buf[:n].decode()))
+
+
 safe("時刻", _clock)
+safe("時刻合わせ", _clock_set)
 
 section("電池")
 safe("残量", lambda: "%d%%" % M5.Power.getBatteryLevel())
