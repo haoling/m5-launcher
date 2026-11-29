@@ -24,9 +24,10 @@ class Console:
         self.font = small or lcd.FONTS.EFontJA24
         self.line_h = 14 if small else (28 if self.paper else 24)
         self.margin = 16 if self.paper else 4
-        # タイトルも小さい字があればそれにして、本文の行を増やす
-        self.title_font = self.font
-        title_h = 18 if small else 30
+        # タイトルも小さい字があれば 16 ドットにして、本文の行を増やす
+        title16 = None if self.paper else getattr(lcd.FONTS, "EFontJA16", None)
+        self.title_font = title16 or self.font
+        title_h = 20 if title16 else (18 if small else 30)
         gfx.epd_mode("fast")
         lcd.fillScreen(self.bg)
         self.top = self.margin

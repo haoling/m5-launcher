@@ -41,7 +41,7 @@ source esp-idf/export.sh
 pip install future
 make -C m5stack submodules
 make -C m5stack patch
-"$ROOT/firmware/fonts.sh" "$WORK"
+"$ROOT/firmware/fonts.sh" "$WORK" "$BOARD"
 make -C m5stack littlefs
 make -C m5stack BOARD="$BOARD" pack_all
 
