@@ -1,0 +1,448 @@
+# リーダー: 本を読む画面と、画像を見る画面
+#
+# 画面の右 1/3 を触ると前のページ、左 2/3 を触ると次のページ。長押しでメニュー。
+# Core2 のボタン: A 次のページ / B メニュー / C 前のページ
+# Paper のダイヤル: 上 前のページ / 押し込み メニュー / 下 次のページ
+
+import gc
+
+import M5
+from launcher import gfx
+
+import books
+import browser
+import fonts
+import images
+import layout
+import state
+import ui
+
+FULL_REFRESH = 10  # 電子ペーパーは、このページ数ごとにきれいに描き直す（残像を消す）
+
+
+def _decode(b):
+    try:
+        return b.decode()
+    except UnicodeError:
+        return "".join(chr(c) if c < 0x80 else "?" for c in b)
+
+
+def _clean(s):
+    if "\t" in s:
+        s = s.replace("\t", "  ")
+    return s
+
+
+def _turn(ev):
+    """操作をページの向きにする。1 次 / -1 前 / 0 メニュー / None 何もしない。"""
+    s = ui.screen()
+    k = ev[0]
+    if k == "tap":
+        return -1 if ev[1] >= s.w * 2 // 3 else 1
+    if k == "long" or k == "B":
+        return 0
+    if k == "A":
+        return -1 if ui.PAPER else 1
+    if k == "C":
+        return 1 if ui.PAPER else -1
+    return None
+
+
+# ---------------------------------------------------------------- 本
+
+
+class Reader:
+    def __init__(self, path, book):
+        self.path = path
+        self.book = book
+        self.s = ui.screen()
+        self.bufs = {}
+        self.opts = fonts.options(book)
+        key = state.get("font_key")
+        if key is None and state.get("font"):
+            key = "builtin:%d" % state.get("font")  # 前の版の設定
+        self.font = None
+        if not self._try_font(fonts.pick(self.opts, key, 24 if ui.PAPER else 16)):
+            self._try_font(fonts.pick(self.opts, "builtin:16", 16))
+        sec, off = state.position(path)
+        if not (0 <= sec < book.count):
+            sec, off = 0, 0
+        self.sec = sec
+        self.off = off if 0 <= off <= len(self.buf(sec)) else 0
+        self.turns = 0
+
+    def _setup(self):
+        s = self.s
+        fh = self.font.height()
+        self.line_h = fh + max(2, fh * 45 // 100)
+        self.small = gfx.font(gfx.TEXT)
+        self.foot_h = gfx.font_h(self.small) + (16 if ui.PAPER else 4)
+        # 上にヘッダー（題名・電池・電源ボタン）を置く
+        self.top = s.header_h + (s.margin // 2 if ui.PAPER else 4)
+        height = s.h - self.top - self.foot_h
+        self.layout = layout.Layout(s.w - s.margin * 2, max(1, height // self.line_h), self.font)
+        self.chains = {}
+
+    def _try_font(self, f):
+        """f を本文のフォントにする。読み込めなければ False（フォントは前のまま）。"""
+        old = self.font
+        if old is not None and old is not f:
+            old.release()
+        self.font = f
+        try:
+            self._setup()
+            return True
+        except (MemoryError, ValueError, OSError) as e:
+            print("reader: font", f.label, e)
+            f.release()
+            self.font = old
+            if old is not None:
+                self._setup()
+            return False
+
+    def set_font(self, f):
+        if f is None or f is self.font:
+            return
+        if self._try_font(f):
+            state.put("font_key", f.key)
+        else:
+            ui.message(["フォント「%s」を読み込めませんでした" % f.label, "（メモリが足りないかもしれません）"])
+            ui.wait_release()
+            ui.event()
+
+    def buf(self, i):
+        b = self.bufs.get(i)
+        if b is None:
+            if len(self.bufs) >= 3:
+                self.bufs = {}
+                gc.collect()
+            try:
+                b = self.book.section(i)
+            except MemoryError:
+                b = "（メモリが足りず、この部分を読めませんでした）".encode()
+            except Exception as e:  # noqa: BLE001
+                print("reader: section", i, e)
+                b = ("（この部分を読めませんでした: %s）" % e).encode()
+            self.bufs[i] = b
+        return b
+
+    def chain(self, i):
+        c = self.chains.get(i)
+        if c is None:
+            c = self.chains[i] = {}
+        return c
+
+    def _first(self, sec, step):
+        """sec から step の向きに、ページのある章を探す。(章, 位置) か None。"""
+        while 0 <= sec < self.book.count:
+            b = self.buf(sec)
+            if step > 0:
+                if self.layout.page(b, 0) is not None:
+                    return sec, 0
+            else:
+                p = self.layout.last_start(b, self.chain(sec))
+                if p is not None:
+                    return sec, p
+            sec += step
+        return None
+
+    def page(self):
+        pg = self.layout.page(self.buf(self.sec), self.off)
+        if pg is None:  # 章の終わりにいる（文字の大きさを変えたときなど）
+            pos = self._first(self.sec, -1) or self._first(self.sec + 1, 1)
+            if pos is None:
+                return None
+            self.sec, self.off = pos
+            pg = self.layout.page(self.buf(self.sec), self.off)
+        return pg
+
+    def next(self, pg):
+        b = self.buf(self.sec)
+        if pg is not None and self.layout.page(b, pg.next) is not None:
+            self.chain(self.sec)[pg.next] = self.off
+            self.off = pg.next
+            return True
+        pos = self._first(self.sec + 1, 1)
+        if pos is None:
+            return False
+        self.sec, self.off = pos
+        return True
+
+    def prev(self):
+        b = self.buf(self.sec)
+        p = self.layout.prev_start(b, self.off, self.chain(self.sec))
+        if p is not None:
+            self.off = p
+            return True
+        pos = self._first(self.sec - 1, -1)
+        if pos is None:
+            return False
+        self.sec, self.off = pos
+        return True
+
+    def jump(self, frac):
+        """全体の frac（-0.1 など）だけ動く。"""
+        book = self.book
+        if book.count > 1:
+            step = max(1, int(book.count * abs(frac)))
+            sec = self.sec + (step if frac > 0 else -step)
+            self.sec = min(max(0, sec), book.count - 1)
+            self.off = 0
+            return
+        b = self.buf(0)
+        off = int(self.off + len(b) * frac)
+        off = min(max(0, off), len(b))
+        if off > 0:
+            nl = b.rfind(b"\n", max(0, off - 2048), off)
+            if nl >= 0:
+                off = nl + 1
+            while off < len(b) and b[off] & 0xC0 == 0x80:
+                off += 1
+        self.off = off
+
+    def progress(self):
+        book = self.book
+        n = len(self.buf(self.sec)) or 1
+        if book.kind == "pdf" or getattr(book, "paged", False):
+            return "%d / %d" % (self.sec + 1, book.count)
+        pct = (self.sec + min(1.0, self.off / n)) * 100 / book.count
+        return "%d%%" % int(pct)
+
+    # ------------------------------------------------ 描画
+
+    def draw(self, pg):
+        s = self.s
+        lcd = M5.Lcd
+        if pg is None:
+            ui.message(["表示できるページがありません"])
+            return
+        if pg.kind == "image":
+            self._draw_image(pg)
+            return
+        b = self.buf(self.sec)
+        self.turns += 1
+        ui.begin("quality" if self.turns % FULL_REFRESH == 1 else "text")
+        lcd.fillScreen(s.bg)
+        self.font.use()
+        lcd.setTextColor(s.fg, s.bg)
+        y = self.top
+        for a, e in pg.lines:
+            if e > a:
+                lcd.drawString(_clean(_decode(b[a:e])), s.margin, y)
+            y += self.line_h
+        self._header()
+        # 下の端: 進み具合
+        ui.font(gfx.TEXT)
+        lcd.setTextColor(s.sub, s.bg)
+        fy = s.h - self.foot_h + (self.foot_h - gfx.font_h(self.small)) // 2
+        lcd.drawRightString(self.progress(), s.w - s.margin, fy)
+        ui.end()
+
+    def _header(self):
+        """上の端: 題名・電池・電源ボタン（ランチャーと同じ位置）。"""
+        s = self.s
+        lcd = M5.Lcd
+        lcd.fillRect(0, 0, s.w, s.header_h, s.bg)
+        f = ui.font(gfx.TEXT)
+        lcd.setTextColor(s.sub, s.bg)
+        y = (s.header_h - (3 if ui.PAPER else 0) - gfx.font_h(f)) // 2
+        right = ui.power_rect()[0] - (16 if ui.PAPER else 6)
+        bat = gfx.battery()
+        if bat is not None:
+            b = "%d%%" % bat
+            lcd.drawRightString(b, right, y)
+            right -= lcd.textWidth(b) + (16 if ui.PAPER else 6)
+        title = self.book.title or self.path.rsplit("/", 1)[-1]
+        lcd.drawString(gfx.fit(title, right - s.margin), s.margin, y)
+        ui.draw_power()
+        lcd.fillRect(0, s.header_h - (3 if ui.PAPER else 1), s.w, 3 if ui.PAPER else 1, s.light)
+
+    def _draw_image(self, pg):
+        s = self.s
+        lcd = M5.Lcd
+        try:
+            data = self.book.image(pg.ref)
+            why = images.problem(data)
+        except MemoryError:
+            data, why = None, "メモリが足りず、画像を読めませんでした"
+        except Exception as e:  # noqa: BLE001
+            data, why = None, str(e)
+        if why:
+            data = None
+            ui.message([why], "画像")
+            return
+        ui.begin("quality")
+        lcd.fillScreen(s.img_bg)
+        try:
+            images.draw(data, 0, 0, s.w, s.h)
+        except Exception as e:  # noqa: BLE001
+            print("reader: image", e)
+        ui.end()
+        data = None
+        gc.collect()
+
+    # ------------------------------------------------ 操作
+
+    def menu(self):
+        items = [
+            "読書に戻る",
+            ("文字を小さく", "文字を大きく"),
+            "フォント: " + self.font.label,
+            "先頭へ",
+            ("10% 戻る", "10% 進む"),
+            "ファイル一覧へ",
+            ("ランチャーへ", "電源を切る"),
+        ]
+        smaller = fonts.step(self.opts, self.font, -1)
+        bigger = fonts.step(self.opts, self.font, 1)
+        disabled = [i for i, f in ((1, smaller), (2, bigger)) if f is None]
+        title = self.book.title or self.path.rsplit("/", 1)[-1]
+        i = ui.menu(title, items, disabled=disabled)
+        if i == 1:
+            self.set_font(smaller)
+        elif i == 2:
+            self.set_font(bigger)
+        elif i == 3:
+            self.set_font(self.choose_font())
+        elif i == 4:
+            self.sec, self.off = 0, 0
+        elif i == 5:
+            self.jump(-0.1)
+        elif i == 6:
+            self.jump(0.1)
+        elif i == 7:
+            return "list"
+        elif i == 8:
+            return "home"
+        elif i == 9:
+            self.save()
+            ui.power_off()
+        return None
+
+    def choose_font(self):
+        """フォントを一覧から選ばせる（2 つずつ横に並べる）。"""
+        opts = self.opts
+        labels = [f.label for f in opts]
+        rows = [tuple(labels[k : k + 2]) for k in range(0, len(labels), 2)]
+        i = ui.menu("フォント", rows, marked=opts.index(self.font))
+        return opts[i] if i is not None else None
+
+    def save(self):
+        state.set_position(self.path, self.sec, self.off)
+        state.put("open", True)  # 次にリーダーを起動したら、この本の続きから開く
+        state.save()
+
+    def run(self):
+        while True:
+            pg = self.page()
+            self.draw(pg)
+            self.save()
+            ui.wait_release()
+            while True:
+                ev = ui.event()
+                if ev[0] == "tap" and pg is not None and pg.kind == "text" and ui.power_hit(ev[1], ev[2]):
+                    self.save()
+                    ui.power_off()
+                    continue
+                t = _turn(ev)
+                if t is None:
+                    continue
+                if t == 0:
+                    r = self.menu()
+                    if r:
+                        self.save()
+                        return r
+                    break
+                moved = self.next(pg) if t > 0 else self.prev()
+                if moved:
+                    break
+                ui.notice("最後のページです" if t > 0 else "最初のページです")
+
+
+def read_book(path):
+    ui.message(["読み込み中…"], path.rsplit("/", 1)[-1])
+    gc.collect()
+    try:
+        book = books.open_book(path)
+    except MemoryError:
+        return _fail(path, "メモリが足りず、開けませんでした")
+    except Exception as e:  # noqa: BLE001
+        print("reader: open", path, e)
+        return _fail(path, str(e) or "開けませんでした")
+    reader = None
+    try:
+        reader = Reader(path, book)
+        return reader.run()
+    finally:
+        if reader is not None and reader.font is not None:
+            reader.font.release()
+        book.close()
+        gc.collect()
+
+
+def _fail(path, why):
+    ui.message([why, "", "触ると一覧へ戻ります"], path.rsplit("/", 1)[-1])
+    ui.wait_release()
+    ui.event()
+    return "list"
+
+
+# ---------------------------------------------------------------- 画像
+
+
+def view_images(d, name):
+    """フォルダの画像を 1 枚ずつ見る。(戻り先, 最後に見ていたファイル名) を返す。"""
+    s = ui.screen()
+    lcd = M5.Lcd
+    files = browser.image_files(d)
+    i = files.index(name) if name in files else 0
+    while True:
+        gc.collect()
+        try:
+            with open(d + "/" + files[i], "rb") as f:
+                data = f.read()
+            why = images.problem(data)
+        except MemoryError:
+            data, why = None, "メモリが足りず、画像を読めませんでした"
+        except OSError as e:
+            data, why = None, "読めませんでした: %s" % e
+        if why:
+            data = None
+            ui.message([why], files[i])
+        else:
+            ui.begin("quality")
+            lcd.fillScreen(s.img_bg)
+            try:
+                images.draw(data, 0, 0, s.w, s.h)
+            except Exception as e:  # noqa: BLE001
+                print("reader: image", e)
+            ui.end()
+            data = None
+        # 再開できるよう、見ている画像を残す
+        state.put("last", d + "/" + files[i])
+        state.put("open", True)
+        state.save()
+        ui.wait_release()
+        while True:
+            t = _turn(ui.event())
+            if t is None:
+                continue
+            if t == 0:
+                k = ui.menu(
+                    "%s（%d / %d）" % (files[i], i + 1, len(files)),
+                    ["画像に戻る", "ファイル一覧へ", ("ランチャーへ", "電源を切る")],
+                )
+                if k == 1:
+                    return "list", files[i]
+                if k == 2:
+                    return "home", files[i]
+                if k == 3:
+                    state.put("last", d + "/" + files[i])
+                    state.save()
+                    ui.power_off()
+                break
+            j = i + t
+            if 0 <= j < len(files):
+                i = j
+                break
+            ui.notice("最後の画像です" if t > 0 else "最初の画像です")

@@ -1,0 +1,485 @@
+// m5-launcher: リーダー用に本を変換する（.txt / .epub / .pdf → .m5b）
+//
+// 端末（ESP32 の MicroPython）で HTML や PDF を解析すると重いので、ブラウザで先に
+// 「本文のテキスト」「JPEG にした画像」「本で使う字だけのフォント」に分けておく。
+// 形式は apps/reader/m5book.py の説明を参照。
+//
+//   本文   UTF-8。\x01 画像番号 \x02 は画像のページ、\x0c は改ページ
+//   画像   端末の画面に収まる大きさのベースライン JPEG（端末はプログレッシブ JPEG を描けない）
+//   フォント VLW 形式（M5GFX の loadFont() で読める、8 ビットの濃淡つき）
+
+const JSZIP_URL = "https://unpkg.com/jszip@3.10.1/dist/jszip.min.js";
+const PDFJS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.min.mjs";
+const PDFJS_WORKER_URL = "https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
+// 埋め込まれていない日本語フォント（CID フォント）の字の対応表と、標準フォント
+const PDFJS_CMAPS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/cmaps/";
+const PDFJS_FONTS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/standard_fonts/";
+
+export const FAMILIES = {
+  明朝: '"Hiragino Mincho ProN", "Yu Mincho", YuMincho, "BIZ UDPMincho", "Noto Serif JP", "Noto Serif CJK JP", "IPAexMincho", "IPAMincho", "MS PMincho", serif',
+  ゴシック: '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", YuGothic, "BIZ UDPGothic", Meiryo, "Noto Sans JP", "Noto Sans CJK JP", "IPAexGothic", "IPAGothic", sans-serif',
+};
+
+const MAGIC = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x01]); // "M5BOOK" 00 01
+const enc = new TextEncoder();
+
+// ---------------------------------------------------------------- 読み込み
+
+function loadScript(url) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = url;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error(url + " を読み込めませんでした"));
+    document.head.appendChild(s);
+  });
+}
+
+async function jszip() {
+  if (!window.JSZip) await loadScript(JSZIP_URL);
+  return window.JSZip;
+}
+
+let pdfjs = null;
+async function pdfjsLib() {
+  if (!pdfjs) {
+    pdfjs = await import(PDFJS_URL);
+    pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+  }
+  return pdfjs;
+}
+
+// ---------------------------------------------------------------- テキスト
+
+function decodeText(buf) {
+  const b = new Uint8Array(buf);
+  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return new TextDecoder("utf-8").decode(b.subarray(3));
+  if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder("utf-16le").decode(b.subarray(2));
+  if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder("utf-16be").decode(b.subarray(2));
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(b);
+  } catch {
+    return new TextDecoder("shift_jis").decode(b);
+  }
+}
+
+// 端末で印として使う制御文字を本文から消す
+function clean(s) {
+  return s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "");
+}
+
+// 青空文庫の書式を、読むのに邪魔にならない形にする。
+// ルビ《》・ルビの始まり｜・注記［＃…］は外し、改ページの注記は改ページ（\x0c）にする。
+// 冒頭の「【テキスト中に現れる記号について】」の説明（----- の行で囲まれた所）も外す。
+function aozora(s) {
+  if (s.slice(0, 8192).includes("記号について")) {
+    const a = s.indexOf("\n-----");
+    const b = a >= 0 && a < 8192 ? s.indexOf("\n-----", a + 6) : -1;
+    if (b >= 0 && b < a + 8192) {
+      const e = s.indexOf("\n", b + 6);
+      s = s.slice(0, a + 1) + (e >= 0 ? s.slice(e + 1) : "");
+    }
+  }
+  return s
+    .replace(/［＃(改ページ|改丁|改見開き|改段)］/g, "\x0c")
+    .replace(/《[^》\n]{0,60}》/g, "")
+    .replace(/［＃[^］\n]{0,150}］/g, "")
+    .replace(/｜/g, "");
+}
+
+// 行頭の空白をそろえ、空行は 1 行までにする
+function tidy(s) {
+  return s
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function fromText(file) {
+  let s = decodeText(await file.arrayBuffer()).replace(/\r\n?/g, "\n");
+  if (/\.(txt|text)$/i.test(file.name)) s = aozora(s);
+  // 改ページ（\x0c）だけは残して、ほかの制御文字を消す
+  return { title: file.name.replace(/\.[^.]+$/, ""), source: "txt", sections: [clean(s.replace(/\x0c/g, "\uE000")).replace(/\uE000/g, "\x0c")], images: [] };
+}
+
+// ---------------------------------------------------------------- 画像
+
+// 画面に収まる大きさの JPEG にする。大きくはしない。
+async function toJpeg(blob, maxW, maxH, quality = 0.85) {
+  let bmp;
+  try {
+    bmp = await createImageBitmap(blob);
+  } catch {
+    // SVG などは <img> を通す
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      bmp = img;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  const w0 = bmp.width || bmp.naturalWidth;
+  const h0 = bmp.height || bmp.naturalHeight;
+  const s = Math.min(1, maxW / w0, maxH / h0);
+  return canvasToJpeg(bmp, Math.max(1, Math.round(w0 * s)), Math.max(1, Math.round(h0 * s)), quality);
+}
+
+async function canvasToJpeg(src, w, h, quality = 0.85) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; // 透明な所は白に
+  ctx.fillRect(0, 0, w, h);
+  if (src) ctx.drawImage(src, 0, 0, w, h);
+  const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", quality));
+  return { data: new Uint8Array(await blob.arrayBuffer()), w, h };
+}
+
+// ---------------------------------------------------------------- EPUB
+
+const BLOCK = new Set(
+  "p div br h1 h2 h3 h4 h5 h6 li tr blockquote section article dt dd hr pre figure figcaption table ul ol aside header footer nav".split(" "),
+);
+const SKIP = new Set(["head", "script", "style", "rt", "rp", "title"]);
+
+function joinPath(base, href) {
+  href = href.split("#")[0];
+  try {
+    href = decodeURIComponent(href);
+  } catch {
+    /* そのまま */
+  }
+  const parts = base.split("/").slice(0, -1);
+  for (const p of href.split("/")) {
+    if (p === "..") parts.pop();
+    else if (p && p !== ".") parts.push(p);
+  }
+  return parts.join("/");
+}
+
+function parseXml(text, html) {
+  let doc = new DOMParser().parseFromString(text, html ? "application/xhtml+xml" : "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) doc = new DOMParser().parseFromString(text, "text/html");
+  return doc;
+}
+
+async function fromEpub(file, opt, log) {
+  const JSZip = await jszip();
+  const zip = await JSZip.loadAsync(file);
+  const read = (p) => zip.file(p)?.async("string");
+  const container = parseXml(await read("META-INF/container.xml"));
+  const opfPath = container.getElementsByTagName("rootfile")[0]?.getAttribute("full-path");
+  if (!opfPath) throw new Error("EPUB の目録（OPF）が見つかりません");
+  const opf = parseXml(await read(opfPath));
+  const title = opf.getElementsByTagNameNS("*", "title")[0]?.textContent?.trim();
+  const items = {};
+  for (const it of opf.getElementsByTagNameNS("*", "item")) items[it.getAttribute("id")] = joinPath(opfPath, it.getAttribute("href") || "");
+  const spine = opf.getElementsByTagNameNS("*", "spine")[0];
+  const rtl = spine?.getAttribute("page-progression-direction") === "rtl";
+  const refs = [...opf.getElementsByTagNameNS("*", "itemref")].map((r) => items[r.getAttribute("idref")]).filter((p) => p && zip.file(p));
+
+  const images = [];
+  const imageIndex = {};
+  const sections = [];
+  for (const [n, path] of refs.entries()) {
+    log(`本文 ${n + 1} / ${refs.length}`);
+    const doc = parseXml(await read(path), true);
+    const out = [];
+    const pending = []; // 画像（後でまとめて変換する）
+    // 段落の区切りは改行 1 つ（直前が改行なら足さない）。<br> は必ず改行する
+    const newline = (force) => {
+      const last = out.length ? out[out.length - 1] : "\n";
+      if (force || !/\n\s*$/.test(last)) out.push("\n");
+    };
+    const walk = (node, pre) => {
+      if (node.nodeType === 3) {
+        let t = node.nodeValue;
+        if (!pre) t = t.replace(/\s+/g, " ");
+        out.push(t);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const name = (node.localName || "").toLowerCase();
+      if (SKIP.has(name)) return;
+      if (name === "img" || name === "image") {
+        const src = node.getAttribute("src") || node.getAttribute("href") || node.getAttributeNS("http://www.w3.org/1999/xlink", "href");
+        if (src) {
+          const p = joinPath(path, src);
+          if (zip.file(p)) {
+            if (!(p in imageIndex)) {
+              imageIndex[p] = images.length;
+              images.push(null);
+              pending.push(p);
+            }
+            newline();
+            out.push("\x01" + imageIndex[p] + "\x02\n");
+          }
+        }
+        return;
+      }
+      if (name === "br") {
+        newline(true);
+        return;
+      }
+      const block = BLOCK.has(name);
+      if (block) newline();
+      for (const c of node.childNodes) walk(c, pre || name === "pre");
+      if (block) newline();
+    };
+    walk(doc.body || doc.documentElement, false);
+    for (const p of pending) {
+      try {
+        images[imageIndex[p]] = await toJpeg(await zip.file(p).async("blob"), opt.maxW, opt.maxH);
+      } catch (e) {
+        log(`画像を変換できませんでした: ${p}（${e.message}）`);
+        images[imageIndex[p]] = await canvasToJpeg(null, 8, 8);
+      }
+    }
+    // 印の \x01 \x02 は残し、それ以外の制御文字を消す
+    const text = tidy(out.join("").replace(/[\x00\x03-\x08\x0b\x0c\x0e-\x1f]/g, ""));
+    sections.push(text + "\x0c");
+  }
+  if (!sections.length) throw new Error("EPUB に本文がありません");
+  return { title: title || file.name.replace(/\.[^.]+$/, ""), rtl, source: "epub", sections, images };
+}
+
+// ---------------------------------------------------------------- PDF
+
+const END_CHARS = /[。」』！？.!?:）]$/;
+
+// PDF の行を段落にまとめる。短い行や「。」で終わる行で段落を切る
+function joinLines(lines) {
+  if (!lines.length) return "";
+  const longest = Math.max(...lines.map((l) => l.length));
+  let out = "";
+  for (const l of lines) {
+    out += l;
+    if (l.length < longest * 0.8 || END_CHARS.test(l)) out += "\n";
+    else if (/[\x21-\x7e]$/.test(l)) out += " ";
+  }
+  return out;
+}
+
+async function fromPdf(file, opt, log) {
+  const lib = await pdfjsLib();
+  const pdf = await lib.getDocument({
+    data: new Uint8Array(await file.arrayBuffer()),
+    cMapUrl: PDFJS_CMAPS_URL,
+    cMapPacked: true,
+    standardFontDataUrl: PDFJS_FONTS_URL,
+  }).promise;
+  let title = null;
+  try {
+    title = (await pdf.getMetadata()).info?.Title?.trim() || null;
+    if (title && /^untitled$/i.test(title)) title = null;
+  } catch {
+    /* 無くてもよい */
+  }
+  const sections = [];
+  const images = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    log(`ページ ${i} / ${pdf.numPages}`);
+    const page = await pdf.getPage(i);
+    const tc = await page.getTextContent();
+    const chars = tc.items.reduce((n, it) => n + (it.str ? it.str.trim().length : 0), 0);
+    if (opt.pdfImages || chars < 30) {
+      // 文字がほとんど無いページ（スキャン・マンガ・図）は、ページを画像にする
+      const vp1 = page.getViewport({ scale: 1 });
+      const scale = Math.min(opt.maxW / vp1.width, opt.maxH / vp1.height);
+      const vp = page.getViewport({ scale });
+      const c = document.createElement("canvas");
+      c.width = Math.round(vp.width);
+      c.height = Math.round(vp.height);
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      images.push(await canvasToJpeg(c, c.width, c.height));
+      sections.push("\x01" + (images.length - 1) + "\x02\x0c");
+    } else {
+      // 文字を行に組み直す。横書きは y、縦書きは x が変わったら次の行
+      const lines = [];
+      let cur = "";
+      let last = null;
+      for (const it of tc.items) {
+        if (it.str === undefined) continue;
+        const vertical = tc.styles[it.fontName]?.vertical;
+        const pos = vertical ? it.transform[4] : it.transform[5];
+        if (last !== null && Math.abs(pos - last) > 1 && cur) {
+          lines.push(cur.trim());
+          cur = "";
+        }
+        cur += it.str;
+        last = pos;
+        if (it.hasEOL) {
+          lines.push(cur.trim());
+          cur = "";
+          last = null;
+        }
+      }
+      if (cur.trim()) lines.push(cur.trim());
+      sections.push(tidy(clean(joinLines(lines.filter((l) => l)))) + "\x0c");
+    }
+    page.cleanup();
+  }
+  return { title: title || file.name.replace(/\.[^.]+$/, ""), source: "pdf", sections, images };
+}
+
+// ---------------------------------------------------------------- フォント（VLW）
+
+// 本で使っている字（基本多言語面のみ。VLW は 16 ビットの字コード）
+function charsOf(sections) {
+  const set = new Set();
+  for (let c = 0x20; c < 0x7f; c++) set.add(c);
+  for (const s of sections) {
+    for (const ch of s) {
+      const c = ch.codePointAt(0);
+      if (c >= 0x20 && c <= 0xffff && !(c >= 0x7f && c < 0xa0)) set.add(c);
+    }
+  }
+  return [...set].sort((a, b) => a - b);
+}
+
+// canvas で字を描いて、VLW フォントを作る
+export function makeVlw(codes, family, size) {
+  const S = size * 3;
+  const c = document.createElement("canvas");
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.font = `${size}px ${family}`;
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#000";
+  const ox = size;
+  const base = size * 2;
+  const md = ctx.measureText("d");
+  const mp = ctx.measureText("p");
+  const ascent = Math.max(1, Math.round(md.actualBoundingBoxAscent));
+  const descent = Math.max(0, Math.round(mp.actualBoundingBoxDescent));
+
+  const glyphs = [];
+  for (const code of codes) {
+    const ch = String.fromCharCode(code);
+    const adv = Math.min(255, Math.max(0, Math.round(ctx.measureText(ch).width)));
+    let w = 0;
+    let h = 0;
+    let dx = 0;
+    let dy = 0;
+    let bits = new Uint8Array(0);
+    if (code !== 0x20 && code !== 0x3000) {
+      ctx.clearRect(0, 0, S, S);
+      ctx.fillText(ch, ox, base);
+      const px = ctx.getImageData(0, 0, S, S).data;
+      let x0 = S;
+      let y0 = S;
+      let x1 = -1;
+      let y1 = -1;
+      for (let y = 0; y < S; y++) {
+        for (let x = 0; x < S; x++) {
+          if (px[(y * S + x) * 4 + 3] > 8) {
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+          }
+        }
+      }
+      if (x1 >= 0) {
+        w = Math.min(255, x1 - x0 + 1);
+        h = y1 - y0 + 1;
+        dx = Math.max(-128, Math.min(127, x0 - ox));
+        dy = base - y0;
+        bits = new Uint8Array(w * h);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) bits[y * w + x] = px[((y0 + y) * S + x0 + x) * 4 + 3];
+        }
+      }
+    }
+    glyphs.push({ code, w, h, adv, dx, dy, bits });
+  }
+
+  const head = 24 + glyphs.length * 28;
+  const size2 = head + glyphs.reduce((n, g) => n + g.bits.length, 0);
+  const out = new Uint8Array(size2);
+  const dv = new DataView(out.buffer);
+  dv.setInt32(0, glyphs.length);
+  dv.setInt32(4, 11); // VLW の版
+  dv.setInt32(8, size);
+  dv.setInt32(12, 0);
+  dv.setInt32(16, ascent);
+  dv.setInt32(20, descent);
+  let p = head;
+  glyphs.forEach((g, i) => {
+    const o = 24 + i * 28;
+    dv.setInt32(o, g.code);
+    dv.setInt32(o + 4, g.h);
+    dv.setInt32(o + 8, g.w);
+    dv.setInt32(o + 12, g.adv);
+    dv.setInt32(o + 16, g.dy);
+    dv.setInt32(o + 20, g.dx);
+    dv.setInt32(o + 24, 0);
+    out.set(g.bits, p);
+    p += g.bits.length;
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------- まとめる
+
+function pack(book, fonts) {
+  const parts = [];
+  let off = 0;
+  const add = (data) => {
+    const at = off;
+    parts.push(data);
+    off += data.length;
+    return at;
+  };
+  const meta = { title: book.title, rtl: !!book.rtl, source: book.source, sections: [], images: [], fonts: [] };
+  for (const s of book.sections) {
+    const b = enc.encode(s);
+    meta.sections.push([add(b), b.length]);
+  }
+  for (const im of book.images) meta.images.push([add(im.data), im.data.length, im.w, im.h]);
+  for (const f of fonts) meta.fonts.push({ name: f.name, size: f.size, off: add(f.data), len: f.data.length });
+  const head = enc.encode(JSON.stringify(meta));
+  const len = new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0, head.length, true);
+  return new Blob([MAGIC, len, head, ...parts], { type: "application/octet-stream" });
+}
+
+/**
+ * 本を変換する。
+ * opt: { maxW, maxH, pdfImages, fonts: [{ name, family }], sizes: [16, 24, …] }
+ * 戻り値: { blob, name, info }
+ */
+export async function convert(file, opt, log = () => {}) {
+  const ext = (file.name.match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
+  let book;
+  if (ext === "epub") book = await fromEpub(file, opt, log);
+  else if (ext === "pdf") book = await fromPdf(file, opt, log);
+  else book = await fromText(file);
+
+  const codes = charsOf(book.sections);
+  const fonts = [];
+  for (const f of opt.fonts) {
+    await document.fonts.load(`24px ${f.family}`, "あ漢A").catch(() => {});
+    for (const size of opt.sizes) {
+      log(`フォント ${f.name} ${size}（${codes.length} 字）`);
+      await new Promise((r) => setTimeout(r)); // 画面の更新を挟む
+      fonts.push({ name: f.name, size, data: makeVlw(codes, f.family, size) });
+    }
+  }
+  const blob = pack(book, fonts);
+  const fontBytes = fonts.reduce((n, f) => n + f.data.length, 0);
+  return {
+    blob,
+    name: file.name.replace(/\.[^.]+$/, "") + ".m5b",
+    info: { title: book.title, sections: book.sections.length, images: book.images.length, chars: codes.length, fonts: fonts.length, fontBytes },
+  };
+}

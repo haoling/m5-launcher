@@ -34,6 +34,12 @@
   .job progress { width: 100%; height: 8px; }
   .job.err { color: #c62828; }
   #msg { color: #c62828; margin-bottom: 8px; min-height: 1em; }
+  dialog { width: min(720px, 94vw); border: 0; border-radius: 10px; padding: 16px; box-shadow: 0 8px 32px rgba(0,0,0,.3); }
+  dialog h2 { font-size: 16px; margin: 0 0 10px; }
+  dialog input[type=text] { width: 100%; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid #b8c0cc; border-radius: 6px; margin-bottom: 8px; }
+  dialog textarea { width: 100%; height: 50vh; font: inherit; font-size: 14px; padding: 8px; border: 1px solid #b8c0cc; border-radius: 6px; resize: vertical; }
+  dialog .bar { justify-content: flex-end; margin: 10px 0 0; }
+  dialog .note { font-size: 12px; color: #777; margin: 6px 0 0; }
   @media (max-width: 600px) { td.size { display: none; } th.size { display: none; } }
 </style>
 </head>
@@ -46,6 +52,7 @@
   <div id="crumbs"></div>
   <div class="bar">
     <button class="primary" id="upBtn">アップロード</button>
+    <button id="pasteBtn">テキストを貼る</button>
     <button id="mkdirBtn">新しいフォルダ</button>
     <button id="reloadBtn">更新</button>
     <input type="file" id="fileInput" multiple hidden>
@@ -59,6 +66,18 @@
   <p style="font-size:12px;color:#777">ファイルはこのページにドラッグ＆ドロップしてもアップロードできます。端末は 1 度に 1 つの通信しか扱えないので、アップロードは 1 つずつ順に行います。</p>
 </main>
 <div id="drop">ここにドロップしてアップロード</div>
+<dialog id="pasteDlg">
+  <form method="dialog" id="pasteForm">
+    <h2>テキストを貼って保存</h2>
+    <input type="text" id="pasteName" placeholder="ファイル名（.txt）" autocomplete="off">
+    <textarea id="pasteText" placeholder="ここに文章を貼り付けてください"></textarea>
+    <p class="note" id="pasteInfo">今いるフォルダに UTF-8 のテキストファイルとして保存します。リーダーアプリで読めます。</p>
+    <div class="bar">
+      <button type="button" id="pasteCancel">やめる</button>
+      <button class="primary" type="submit" id="pasteSave">保存</button>
+    </div>
+  </form>
+</dialog>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -253,6 +272,34 @@ async function upload(files) {
   await Promise.all(files.map((f) => uploadOne(f, dir)));
   if (dir === cwd) load();
 }
+
+// ---- テキストを貼って保存（ファイルを作らずに、貼った文章をそのまま .txt にする）
+function pasteDefaultName() {
+  // 日本語のファイル名は、microSD を PC で見ると文字化けすることがあるので英数字にする
+  const d = new Date();
+  const z = (n) => String(n).padStart(2, "0");
+  return "memo-" + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + "-" + z(d.getHours()) + z(d.getMinutes()) + ".txt";
+}
+$("pasteBtn").onclick = () => {
+  $("pasteName").value = "";
+  $("pasteName").placeholder = "ファイル名（空なら " + pasteDefaultName() + "）";
+  $("pasteText").value = "";
+  $("pasteInfo").textContent = "「" + cwd + "」に UTF-8 のテキストファイルとして保存します。リーダーアプリで読めます。" +
+    "日本語のファイル名は、microSD を PC で見ると文字化けすることがあります。";
+  $("pasteDlg").showModal();
+  $("pasteText").focus();
+};
+$("pasteCancel").onclick = () => $("pasteDlg").close();
+$("pasteForm").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("pasteText").value;
+  if (!text.trim()) return;
+  let name = $("pasteName").value.trim() || pasteDefaultName();
+  if (!/\.[A-Za-z0-9]+$/.test(name)) name += ".txt";
+  if (!validName(name)) return alert("そのファイル名は使えません");
+  $("pasteDlg").close();
+  upload([new File([text.replace(/\r\n?/g, "\n")], name, { type: "text/plain" })]);
+};
 
 $("upBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = (e) => { upload(e.target.files); e.target.value = ""; };
