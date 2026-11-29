@@ -11,13 +11,12 @@ from launcher import gfx
 
 import books
 import browser
+import fonts
 import images
 import layout
 import state
 import ui
 
-SIZES = (12, 16, 24)
-SIZE_NAMES = {12: "小", 16: "中", 24: "大"}
 FULL_REFRESH = 10  # 電子ペーパーは、このページ数ごとにきれいに描き直す（残像を消す）
 
 
@@ -57,11 +56,14 @@ class Reader:
         self.path = path
         self.book = book
         self.s = ui.screen()
-        self.size = state.get("font") or (24 if ui.PAPER else 16)
-        if self.size not in SIZES:
-            self.size = 16
         self.bufs = {}
-        self._setup()
+        self.opts = fonts.options(book)
+        key = state.get("font_key")
+        if key is None and state.get("font"):
+            key = "builtin:%d" % state.get("font")  # 前の版の設定
+        self.font = None
+        if not self._try_font(fonts.pick(self.opts, key, 24 if ui.PAPER else 16)):
+            self._try_font(fonts.pick(self.opts, "builtin:16", 16))
         sec, off = state.position(path)
         if not (0 <= sec < book.count):
             sec, off = 0, 0
@@ -71,8 +73,7 @@ class Reader:
 
     def _setup(self):
         s = self.s
-        self.font = gfx.font(self.size)
-        fh = gfx.font_h(self.font)
+        fh = self.font.height()
         self.line_h = fh + max(2, fh * 45 // 100)
         self.small = gfx.font(gfx.TEXT)
         self.foot_h = gfx.font_h(self.small) + (16 if ui.PAPER else 4)
@@ -80,6 +81,33 @@ class Reader:
         height = s.h - self.top - self.foot_h
         self.layout = layout.Layout(s.w - s.margin * 2, max(1, height // self.line_h), self.font)
         self.chains = {}
+
+    def _try_font(self, f):
+        """f を本文のフォントにする。読み込めなければ False（フォントは前のまま）。"""
+        old = self.font
+        if old is not None and old is not f:
+            old.release()
+        self.font = f
+        try:
+            self._setup()
+            return True
+        except (MemoryError, ValueError, OSError) as e:
+            print("reader: font", f.label, e)
+            f.release()
+            self.font = old
+            if old is not None:
+                self._setup()
+            return False
+
+    def set_font(self, f):
+        if f is None or f is self.font:
+            return
+        if self._try_font(f):
+            state.put("font_key", f.key)
+        else:
+            ui.message(["フォント「%s」を読み込めませんでした" % f.label, "（メモリが足りないかもしれません）"])
+            ui.wait_release()
+            ui.event()
 
     def buf(self, i):
         b = self.bufs.get(i)
@@ -174,7 +202,7 @@ class Reader:
     def progress(self):
         book = self.book
         n = len(self.buf(self.sec)) or 1
-        if book.kind == "pdf":
+        if book.kind == "pdf" or getattr(book, "paged", False):
             return "%d / %d" % (self.sec + 1, book.count)
         pct = (self.sec + min(1.0, self.off / n)) * 100 / book.count
         return "%d%%" % int(pct)
@@ -194,7 +222,7 @@ class Reader:
         self.turns += 1
         ui.begin("quality" if self.turns % FULL_REFRESH == 1 else "text")
         lcd.fillScreen(s.bg)
-        lcd.setFont(self.font)
+        self.font.use()
         lcd.setTextColor(s.fg, s.bg)
         y = self.top
         for a, e in pg.lines:
@@ -202,7 +230,7 @@ class Reader:
                 lcd.drawString(_clean(_decode(b[a:e])), s.margin, y)
             y += self.line_h
         # 下の端: 題名と進み具合
-        lcd.setFont(self.small)
+        ui.font(gfx.TEXT)
         lcd.setTextColor(s.sub, s.bg)
         fy = s.h - self.foot_h + (self.foot_h - gfx.font_h(self.small)) // 2
         prog = self.progress()
@@ -241,30 +269,43 @@ class Reader:
     def menu(self):
         items = [
             "読書に戻る",
-            "文字の大きさ: " + SIZE_NAMES[self.size],
+            ("文字を小さく", "文字を大きく"),
+            "フォント: " + self.font.label,
             "先頭へ",
-            "10% 戻る",
-            "10% 進む",
+            ("10% 戻る", "10% 進む"),
             "ファイル一覧へ",
             "ランチャーへ",
         ]
+        smaller = fonts.step(self.opts, self.font, -1)
+        bigger = fonts.step(self.opts, self.font, 1)
+        disabled = [i for i, f in ((1, smaller), (2, bigger)) if f is None]
         title = self.book.title or self.path.rsplit("/", 1)[-1]
-        i = ui.menu(title, items)
+        i = ui.menu(title, items, disabled=disabled)
         if i == 1:
-            self.size = SIZES[(SIZES.index(self.size) + 1) % len(SIZES)]
-            state.put("font", self.size)
-            self._setup()
+            self.set_font(smaller)
         elif i == 2:
-            self.sec, self.off = 0, 0
+            self.set_font(bigger)
         elif i == 3:
-            self.jump(-0.1)
+            self.set_font(self.choose_font())
         elif i == 4:
-            self.jump(0.1)
+            self.sec, self.off = 0, 0
         elif i == 5:
-            return "list"
+            self.jump(-0.1)
         elif i == 6:
+            self.jump(0.1)
+        elif i == 7:
+            return "list"
+        elif i == 8:
             return "home"
         return None
+
+    def choose_font(self):
+        """フォントを一覧から選ばせる（2 つずつ横に並べる）。"""
+        opts = self.opts
+        labels = [f.label for f in opts]
+        rows = [tuple(labels[k : k + 2]) for k in range(0, len(labels), 2)]
+        i = ui.menu("フォント", rows, marked=opts.index(self.font))
+        return opts[i] if i is not None else None
 
     def save(self):
         state.set_position(self.path, self.sec, self.off)
@@ -303,9 +344,13 @@ def read_book(path):
     except Exception as e:  # noqa: BLE001
         print("reader: open", path, e)
         return _fail(path, str(e) or "開けませんでした")
+    reader = None
     try:
-        return Reader(path, book).run()
+        reader = Reader(path, book)
+        return reader.run()
     finally:
+        if reader is not None and reader.font is not None:
+            reader.font.release()
         book.close()
         gc.collect()
 

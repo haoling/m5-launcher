@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本を変換する - m5-launcher</title>
+<style>
+  :root {
+    /* 等幅フォント。日本語版 Windows の既定（MS ゴシック）だと \ が ¥ に見えるので、
+       英数字は Consolas などで出し、日本語だけ後ろの日本語フォントに任せる */
+    --mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono",
+      "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
+    --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
+    --accent: #2d7fc1; --warn-bg: #fff6e5; --warn-fg: #7a5200;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161a; --card: #1b2127; --fg: #e8ecef; --sub: #9aa4ae; --line: #2b333b;
+      --accent: #5aaef0; --warn-bg: #3a2f17; --warn-fg: #f3d08a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg); line-height: 1.7;
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.8rem; margin: 0 0 4px; }
+  h2 { font-size: 1.2rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  p.lead { color: var(--sub); margin: 0 0 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+  .card h3 { margin: 0 0 4px; font-size: 1.1rem; }
+  .card p { margin: 0 0 14px; color: var(--sub); font-size: .92rem; }
+  .muted { color: var(--sub); font-size: .9rem; }
+  .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; font-size: .92rem; }
+  .btn {
+    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
+    padding: 10px 18px; font-size: 1rem; cursor: pointer; font-family: inherit;
+  }
+  .btn[disabled] { opacity: .45; cursor: not-allowed; }
+  .btn.sub { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 6px 12px; font-size: .9rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .opt { display: block; font-size: .88rem; color: var(--sub); margin: 0 0 10px; }
+  progress { width: 100%; height: 10px; margin-top: 10px; }
+  select, input[type=text] {
+    font: inherit; font-size: .92rem; color: var(--fg); background: var(--card);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
+  }
+  #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
+  #term-form { display: flex; gap: 8px; }
+  #term-form input { flex: 1; font-family: var(--mono); }
+  ol li { margin-bottom: 6px; }
+  code, pre { font-family: var(--mono); font-size: .88rem; }
+  .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
+  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .app { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; text-align: center; }
+  .app img { width: 64px; height: 64px; border-radius: 12px; }
+  .app .name { font-weight: 600; margin-top: 6px; }
+  .app .desc { color: var(--sub); font-size: .82rem; }
+  .tags { margin-top: 6px; }
+  .tag { display: inline-block; font-size: .72rem; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; margin: 2px; color: var(--sub); }
+</style>
+<style>
+  .opts { display: grid; gap: 10px; margin: 12px 0; }
+  .opts label { margin-right: 14px; white-space: nowrap; }
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 28px; text-align: center; color: var(--sub); cursor: pointer; }
+  .drop.over { border-color: var(--accent); color: var(--accent); }
+  .result { margin: 8px 0; }
+  .result a { font-weight: 600; }
+  #preview { display: block; margin-top: 8px; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <p class="muted"><a href="./">← m5-launcher に戻る</a></p>
+  <h1>本を変換する</h1>
+  <p class="lead">テキスト・EPUB・PDF を、リーダーアプリで軽く読める形式（<code>.m5b</code>）にします。変換はこのブラウザの中だけで行い、ファイルはどこにも送りません。</p>
+  <ul class="muted">
+    <li>本文は文字のまま入れます。端末で文字の大きさやフォントを変えると、その場で組み直します。</li>
+    <li>フォントは、本で使っている字だけを入れて同梱します（下で選んだ種類と大きさ）。端末に入っているフォント（12 / 16 / 24 ドット）も選べます。</li>
+    <li>挿絵や、文字のほとんど無い PDF のページ（スキャン・マンガ）は、画面に合わせた JPEG にします。</li>
+  </ul>
+
+  <h2>設定</h2>
+  <div class="opts">
+    <div><b>端末:</b>
+      <label><input type="radio" name="dev" value="540x960" checked> M5Paper（画像 540×960）</label>
+      <label><input type="radio" name="dev" value="320x240"> M5Core2（画像 320×240）</label>
+    </div>
+    <div><b>フォント:</b> <span id="families"></span>
+      <label class="btn sub" style="display:inline-block">フォントファイルを足す…<input type="file" id="fontfile" accept=".ttf,.otf,.woff,.woff2" hidden></label>
+    </div>
+    <div><b>大きさ:</b> <span id="sizes"></span></div>
+    <div><label><input type="checkbox" id="pdfimages"> PDF はすべてのページを画像にする（図や表が多いとき）</label></div>
+    <div class="muted">フォントの見本: <canvas id="preview" width="640" height="56"></canvas></div>
+  </div>
+
+  <h2>ファイル</h2>
+  <div class="drop" id="drop">ここにファイルを落とすか、押して選んでください（.txt / .epub / .pdf、複数可）
+    <input type="file" id="file" accept=".txt,.text,.md,.epub,.pdf" multiple hidden>
+  </div>
+  <pre class="log" id="log" hidden></pre>
+  <div id="results"></div>
+  <p class="muted">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。ファイルサーバーアプリを使えば、ブラウザから端末に送れます。</p>
+</main>
+
+<script type="module">
+  import { convert, FAMILIES, makeVlw } from "./convert.js";
+
+  const SIZES = [12, 16, 20, 24, 28, 32];
+  const DEFAULT_SIZES = { "540x960": [20, 24, 28], "320x240": [12, 16, 20] };
+  const families = { ...FAMILIES };
+  const $ = (id) => document.getElementById(id);
+
+  function renderFamilies(checked = ["明朝", "ゴシック"]) {
+    const prev = [...document.querySelectorAll("#families input:checked")].map((e) => e.value);
+    $("families").innerHTML = "";
+    for (const name of Object.keys(families)) {
+      const l = document.createElement("label");
+      const on = prev.length ? prev.includes(name) || checked.includes(name) : checked.includes(name);
+      l.innerHTML = `<input type="checkbox" value="${name}" ${on ? "checked" : ""}> ${name}`;
+      $("families").appendChild(l);
+    }
+  }
+  function renderSizes() {
+    const dev = document.querySelector("input[name=dev]:checked").value;
+    $("sizes").innerHTML = "";
+    for (const s of SIZES) {
+      const l = document.createElement("label");
+      l.innerHTML = `<input type="checkbox" value="${s}" ${DEFAULT_SIZES[dev].includes(s) ? "checked" : ""}> ${s}`;
+      $("sizes").appendChild(l);
+    }
+  }
+  function preview() {
+    const c = $("preview");
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.fillStyle = "#000";
+    let x = 8;
+    for (const e of document.querySelectorAll("#families input:checked")) {
+      ctx.font = `24px ${families[e.value]}`;
+      const t = `${e.value}: 吾輩は猫である Abc`;
+      ctx.fillText(t, x, 38);
+      x += ctx.measureText(t).width + 24;
+    }
+  }
+  renderFamilies();
+  renderSizes();
+  document.fonts.ready.then(preview);
+  $("families").addEventListener("change", preview);
+  document.querySelectorAll("input[name=dev]").forEach((e) => e.addEventListener("change", renderSizes));
+
+  $("fontfile").addEventListener("change", async (ev) => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    const name = f.name.replace(/\.[^.]+$/, "");
+    const face = new FontFace("m5user-" + Object.keys(families).length, await f.arrayBuffer());
+    await face.load();
+    document.fonts.add(face);
+    families[name] = `"${face.family}"`;
+    renderFamilies([name]);
+    preview();
+    ev.target.value = "";
+  });
+
+  const log = (msg) => {
+    const el = $("log");
+    el.hidden = false;
+    el.textContent += msg + "\n";
+    el.scrollTop = el.scrollHeight;
+  };
+  const human = (n) => (n < 1024 * 1024 ? (n / 1024).toFixed(0) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB");
+
+  async function run(files) {
+    const [maxW, maxH] = document.querySelector("input[name=dev]:checked").value.split("x").map(Number);
+    const opt = {
+      maxW, maxH,
+      pdfImages: $("pdfimages").checked,
+      fonts: [...document.querySelectorAll("#families input:checked")].map((e) => ({ name: e.value, family: families[e.value] })),
+      sizes: [...document.querySelectorAll("#sizes input:checked")].map((e) => Number(e.value)),
+    };
+    for (const file of files) {
+      log(`--- ${file.name}`);
+      try {
+        const t0 = performance.now();
+        const r = await convert(file, opt, log);
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(r.blob);
+        a.download = r.name;
+        a.textContent = r.name;
+        const div = document.createElement("div");
+        div.className = "result";
+        div.append(a, ` （${human(r.blob.size)}。章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}）`);
+        $("results").appendChild(div);
+        a.click();
+        log(`できました（${((performance.now() - t0) / 1000).toFixed(1)} 秒）`);
+      } catch (e) {
+        console.error(e);
+        log("エラー: " + (e.message || e));
+      }
+    }
+  }
+
+  const drop = $("drop");
+  drop.addEventListener("click", () => $("file").click());
+  $("file").addEventListener("change", (ev) => { run([...ev.target.files]); ev.target.value = ""; });
+  drop.addEventListener("dragover", (ev) => { ev.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (ev) => { ev.preventDefault(); drop.classList.remove("over"); run([...ev.dataTransfer.files]); });
+  window.m5convert = { convert, makeVlw, run };
+</script>
+</body>
+</html>

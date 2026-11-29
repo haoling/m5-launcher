@@ -4,6 +4,7 @@
 #   テキスト  章は 1 つ（ファイル全体）
 #   EPUB      spine の 1 項目が 1 章
 #   PDF       1 ページが 1 章
+#   .m5b      変換ページで作った本（章は変換したときのまま）
 # 本文の中の \x01 参照 \x02 は画像のページ、\x0c は改ページ。
 # 本は次のものを持つ: kind, title, count, rtl, section(i), image(ref), close()
 
@@ -11,7 +12,7 @@ import markup
 import textenc
 
 TEXT_EXTS = ("txt", "text", "md", "log", "csv", "json", "py", "ini")
-BOOK_EXTS = TEXT_EXTS + ("epub", "pdf")
+BOOK_EXTS = TEXT_EXTS + ("epub", "pdf", "m5b")
 
 
 def ext(name):
@@ -28,6 +29,10 @@ def open_book(path):
         import epub
 
         return epub.EpubBook(path)
+    if e == "m5b":
+        import m5book
+
+        return m5book.M5Book(path)
     if e == "pdf":
         import pdf
 

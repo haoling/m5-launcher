@@ -50,7 +50,6 @@ class Layout:
             s = "  "
         elif ch[0] < 0x20:
             return 0
-        lcd.setFont(self.font)
         w = lcd.textWidth(s)
         self.widths[ch] = w
         return w
@@ -66,6 +65,7 @@ class Layout:
             if e < 0:
                 e = n
             return Page("image", off, e + 1, ref=buf[i + 1 : e])
+        self.font.use()  # 字の幅を測るフォント（fonts.Builtin / fonts.Vlw）
         widths = self.widths
         width = self.width
         rows = self.rows

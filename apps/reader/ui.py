@@ -109,8 +109,11 @@ def event():
 
 
 def font(size):
+    import fonts
+
     f = gfx.font(size)
     M5.Lcd.setFont(f)
+    fonts.invalidate()
     return f
 
 
@@ -177,8 +180,13 @@ def notice(text):
     lcd.drawCenterString(text, s.w // 2, y + (th - gfx.font_h(f)) // 2)
 
 
-def menu(title, items):
-    """縦に並んだボタンから選ばせる。選んだ添字を返す。B ボタン・ダイヤル押し込みは None。"""
+def menu(title, items, marked=None, disabled=()):
+    """ボタンから選ばせる。選んだ項目の番号を返す。B ボタン・ダイヤル押し込みは None。
+
+    items の 1 つが (ラベル, ラベル) のような tuple なら、その行は横に並べる。
+    番号は横に並べたものも 1 つずつ数える。marked の番号のボタンは反転して出し、
+    disabled の番号のボタンは薄く出して選べなくする。
+    """
     s = screen()
     lcd = M5.Lcd
     begin("fast")
@@ -190,16 +198,23 @@ def menu(title, items):
     gap = 16 if PAPER else 5
     bh = 80 if PAPER else 30
     avail = s.h - s.header_h - gap
-    while len(items) * (bh + gap) > avail and bh > 24:
+    while len(items) * (bh + gap) > avail and bh > 20:
         bh -= 2
     y0 = s.header_h + gap
     bx = s.margin * 2 if PAPER else s.margin
     bw = s.w - bx * 2
     rects = []
-    for i, label in enumerate(items):
-        y = y0 + i * (bh + gap)
-        button(bx, y, bw, bh, label)
-        rects.append((bx, y, bw, bh))
+    labels = []
+    for row, item in enumerate(items):
+        y = y0 + row * (bh + gap)
+        cols = item if isinstance(item, tuple) else (item,)
+        cw = (bw - gap * (len(cols) - 1)) // len(cols)
+        for k, label in enumerate(cols):
+            x = bx + k * (cw + gap)
+            n = len(labels)
+            button(x, y, cw, bh, label, n not in disabled, n == marked)
+            rects.append((x, y, cw, bh))
+            labels.append(label)
     end()
     wait_release()
     while True:
@@ -208,9 +223,9 @@ def menu(title, items):
             return None
         if ev[0] in ("tap", "long"):
             for i, (x, y, w, h) in enumerate(rects):
-                if x <= ev[1] < x + w and y <= ev[2] < y + h:
+                if i not in disabled and x <= ev[1] < x + w and y <= ev[2] < y + h:
                     gfx.epd_mode("fastest")
-                    button(x, y, w, h, items[i], inverted=True)
+                    button(x, y, w, h, labels[i], inverted=True)
                     if ev[0] == "long":
                         wait_release()
                     return i
