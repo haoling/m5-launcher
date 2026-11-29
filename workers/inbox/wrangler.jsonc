@@ -6,8 +6,9 @@
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
-  // id を書かないと、初回の deploy で wrangler が名前空間を作る
-  "kv_namespaces": [{ "binding": "INBOX" }],
+  // KV の名前空間 m5-inbox-INBOX（2026-11-29 に作成）。別のアカウントで使うときは id を消すと、
+  // 初回の deploy で wrangler が新しく作る
+  "kv_namespaces": [{ "binding": "INBOX", "id": "275590c4ca614c2f83828b4bfbd433cd" }],
   // 端末 ID を使うリクエストの回数制限（IP ごと・1 分あたり）。namespace_id はアカウントの中で一意な整数
   "ratelimits": [
     { "name": "RATE_LIMIT", "namespace_id": "5170", "simple": { "limit": 60, "period": 60 } }

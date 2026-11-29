@@ -156,7 +156,7 @@ Shift_JIS の変換表 `apps/reader/sjis.bin` は `tools/make_sjis_table.py` で
 
 ### Worker のデプロイ
 
-Worker 本体は wrangler でデプロイします（Node.js が要ります）。KV の名前空間は、初回の deploy で wrangler が作ります。
+Worker 本体は wrangler でデプロイします（Node.js が要ります）。KV の名前空間（`m5-inbox-INBOX`）の id は `wrangler.jsonc` に書いてあります。別のアカウントで使うときは、その id を消すと初回の deploy で wrangler が新しく作ります。
 
 ```bash
 cd workers/inbox
