@@ -40,15 +40,16 @@ def _theme():
         lcd.setRotation((lcd.getRotation() + 1) % 4)
     t.w = lcd.width()
     t.h = lcd.height()
-    # 字は全体の標準（12 ドット）。目盛りなどの数字は DejaVu12（英数字だけ）
+    # 字は全体の標準（Core2 は 12 ドット、Paper は 24 ドット）。
+    # 目盛りなどの数字は DejaVu（英数字だけ）で、Core2 は 12、Paper は 18 ドット
     t.big = gfx.font()
     t.big_h = gfx.font_h(t.big)
-    t.small = lcd.FONTS.DejaVu12
-    t.small_h = 12
     if t.paper:
+        t.small = lcd.FONTS.DejaVu18
+        t.small_h = 18
         t.hdr = 64
         t.ftr = 96
-        t.row = 48
+        t.row = t.big_h * 2 + 24  # 2 行（24 ドットなら 72）
         t.line = t.big_h + 8
         t.bg = 0xFFFFFF
         t.fg = 0x000000
@@ -61,6 +62,8 @@ def _theme():
         t.colors = (0x000000, 0x444444, 0x777777, 0x999999)
         t.good, t.mid, t.bad = 0x000000, 0x000000, 0x000000
     else:
+        t.small = lcd.FONTS.DejaVu12
+        t.small_h = 12
         t.hdr = 26
         t.ftr = 24
         t.row = t.big_h + 10
@@ -391,7 +394,7 @@ def _row(g, ap, y, cursor, selected):
         g.fillRect(0, y, 4, T.row - 2, T.accent)
     pad = 8
     if T.paper:
-        icon = 24
+        icon = T.big_h + 8  # 字に合わせる（24 ドットなら 32）
         _signal_icon(g, pad, y + T.row // 2 + icon // 2 - 4, icon, scan.bars(ap.rssi) if ap.seen else 0, fg, T.grid)
         x = pad + icon + 12
         g.setFont(T.big)
