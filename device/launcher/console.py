@@ -17,29 +17,38 @@ class Console:
         self.paper = gfx.is_epd()
         self.fg = 0x000000 if self.paper else 0xFFFFFF
         self.bg = 0xFFFFFF if self.paper else 0x000000
-        self.line_h = 28 if self.paper else 26
+        # Core2 の画面（320x240）では 24 ドットの字だと数行しか入らないので小さめにする
+        self.font = lcd.FONTS.EFontJA24 if self.paper else lcd.FONTS.EFontJA16
+        self.line_h = 28 if self.paper else 18
         self.margin = 16 if self.paper else 4
         gfx.epd_mode("fast")
         lcd.fillScreen(self.bg)
-        self.y = self.margin
+        self.top = self.margin
         if title:
-            lcd.fillRect(0, 0, self.w, self.line_h + 6, self.fg)
+            title_h = 30
+            lcd.fillRect(0, 0, self.w, title_h, self.fg)
             lcd.setFont(lcd.FONTS.EFontJA24)
             lcd.setTextColor(self.bg, self.fg)
             lcd.drawString(gfx.fit(title, self.w - 8), 4, 3)
-            self.y = self.line_h + 12
+            self.top = title_h + 4
+        self.rows = max(1, (self.h - self.top) // self.line_h)
+        self.lines = []  # 今画面に出ている行
 
     def print(self, text=""):
         lcd = M5.Lcd
-        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setFont(self.font)
         lcd.setTextColor(self.fg, self.bg)
         for line in gfx.wrap(str(text), self.w - self.margin * 2):
-            if self.y + self.line_h > self.h:
-                # 画面の下まで来たら上から書き直す
-                lcd.fillScreen(self.bg)
-                self.y = self.margin
-            lcd.drawString(line, self.margin, self.y)
-            self.y += self.line_h
+            if len(self.lines) >= self.rows:
+                # 画面の下まで来たら 1 行ずつ上へ送る（タイトルは残す）
+                self.lines.pop(0)
+                self.lines.append(line)
+                lcd.fillRect(0, self.top, self.w, self.h - self.top, self.bg)
+                for i, s in enumerate(self.lines):
+                    lcd.drawString(s, self.margin, self.top + i * self.line_h)
+            else:
+                lcd.drawString(line, self.margin, self.top + len(self.lines) * self.line_h)
+                self.lines.append(line)
         print(text)
 
     def wait_input(self, timeout_ms=None):
