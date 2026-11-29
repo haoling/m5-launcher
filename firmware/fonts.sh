@@ -19,6 +19,7 @@ BOARD="$2"
 CPP="$SRC/components/M5Unified/mpy_m5gfx.cpp"
 TABLE="$SRC/cmodules/m5unified/m5unified_gfx.c"
 BOARD_CMAKE="$SRC/boards/$BOARD/mpconfigboard.cmake"
+LV_CONF="$SRC/cmodules/lv_binding_micropython/lv_conf.h"
 
 # 中国語・韓国語フォントを外す
 sed -i \
@@ -27,6 +28,13 @@ sed -i \
   "$BOARD_CMAKE"
 grep -q '^set(FONT_ALIBABAPUHUITI_CN24 0)' "$BOARD_CMAKE"
 grep -q '^set(FONT_ALIBABASANS_KR24 0)' "$BOARD_CMAKE"
+# LVGL にも同じフォントが登録されていて（lv.AlibabaPuHuiTi_CN24 など）、
+# 上の設定だけでは字形データがファームに残るので、登録も外す（make patch の後に行うこと）
+sed -i \
+  -e 's/ *LV_FONT_DECLARE(AlibabaPuHuiTi_CN24)//' \
+  -e 's/ *LV_FONT_DECLARE(AlibabaSans_KR24)//' \
+  "$LV_CONF"
+grep -q '^#define LV_FONT_CUSTOM_DECLARE LV_FONT_DECLARE(AlibabaSans_JP24)$' "$LV_CONF"
 echo "fonts: removed CN24 / KR24 ($BOARD)"
 
 if grep -q gfx_font_efontJA_12_obj "$CPP"; then
