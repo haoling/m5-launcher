@@ -63,21 +63,26 @@ def remember(utc):
     nvs.commit()
 
 
-def save_frame(start, end, usb):
-    """今描いた絵（時間の範囲と USB 給電中か）を残す。次に起きたとき、同じ絵を描き直すため。"""
+def save_frame(start, end, usb, notes):
+    """今描いた絵（時間の範囲・USB 給電中か・電池などの行）を残す。次に起きたとき、同じ絵を
+    描き直してから変わったところだけ書き換えるため。"""
+    import json
+
     nvs = esp32.NVS(_NVS_NS)
-    nvs.set_blob("frame", ("%d,%d,%d" % (start, end, 1 if usb else 0)).encode())
+    nvs.set_blob("frame", json.dumps([start, end, 1 if usb else 0, notes]).encode())
     nvs.commit()
 
 
 def last_frame():
-    """save_frame で残した (始まり, 終わり, USB 給電中か)。無ければ None。"""
-    buf = bytearray(48)
+    """save_frame で残した (始まり, 終わり, USB 給電中か, 電池などの行)。無ければ None。"""
+    import json
+
+    buf = bytearray(512)
     try:
         n = esp32.NVS(_NVS_NS).get_blob("frame", buf)
-        s, e, u = buf[:n].decode().split(",")
-        return int(s), int(e), u == "1"
-    except (OSError, ValueError):
+        s, e, u, notes = json.loads(buf[:n].decode())
+        return int(s), int(e), bool(u), list(notes)
+    except (OSError, ValueError, TypeError):
         return None
 
 
