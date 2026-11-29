@@ -189,7 +189,7 @@ def menu(title, items, marked=None, disabled=()):
     """
     s = screen()
     lcd = M5.Lcd
-    begin("fast")
+    begin("quality")  # 電子ペーパーは、メニューを開くとき画面全体をきれいに描き直す
     lcd.fillScreen(s.bg)
     f = font(s.list_font)
     lcd.setTextColor(s.fg, s.bg)
