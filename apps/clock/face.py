@@ -495,5 +495,7 @@ def update(cfg, prev, f, image, prime, mode):
             boxes.append(nb)
     for box in boxes:
         if prime:
-            render_part(cfg, prev, image, box, "fastest")
+            # fast / fastest で描くと、M5GFX は灰色を白黒の網点にして送るので、チップが覚える絵が
+            # 画面と食い違い、古い分針の灰色の帯が薄く残る。灰色をそのまま送る text で描く
+            render_part(cfg, prev, image, box, "text")
         render_part(cfg, f, image, box, mode)
