@@ -157,6 +157,7 @@ Shift_JIS の変換表 `apps/reader/sjis.bin` は `tools/make_sjis_table.py` で
   - 時刻を合わせる（Wi-Fi）: アプリ同期と同じく、配信元の応答の時刻で合わせます。時差も同じく `/config/launcher.json` の `utc_offset` を使います。
   - ランチャーへ: 時計をやめてランチャーに戻ります。
 - 設定は `/config/clock.json` に残ります。
+- 起きた理由・仕掛けたアラーム・電源を切ったこと・エラーを `/clock_log.txt` に書き残します（16KB を超えたら古い半分を捨てます）。電池で動かしているときに時計が進まないときは、これを見てください。
 - 言葉の字体は、言い回しに出る字（32 字ほど）だけを入れた VLW フォントを `apps/clock/fonts/` に同梱しています。`tools/make_clock_fonts.py` が Google Fonts のリポジトリからフォントを取ってきて作ります（Noto Sans JP・Noto Serif JP・Zen Maru Gothic・Klee One・DotGothic16。どれも SIL Open Font License 1.1 で、ライセンスは同じフォルダの `*-OFL.txt`）。言い回し（`apps/clock/words.py`）を変えて新しい字が出るようにしたら、このスクリプトで作り直してください。
 - ランチャーの「続きから起動する」仕組みを使うので、ランチャーも新しくしてください（ファームを書き直すか、Pages の「ランチャーを更新」）。
 - M5Paper のファームは、起動の最初（UIFlow2 の `board_init()`）で次の 2 つをしないようにしてあります（`firmware/paper-boot.sh`）。どちらもランチャーがふつうに起動するときに行い、続きから起動するアプリ（時計）のときは行いません。
@@ -222,6 +223,7 @@ npx wrangler deploy
 /config/shutdown.jpg     M5Paper で電源を切るときに表示する画像（省略可）
 /config/reader.json      リーダーの設定と読んでいた位置
 /config/clock.json       時計の設定
+/clock_log.txt           時計の動きの記録（起きた理由・アラーム・電源を切ったこと）
 /clock/                  時計の背景に使う画像
 /config/inbox.json       受け取り箱の設定と、この端末の ID・受け取り鍵
 /config/inbox_seen.json  受け取り箱で受け取ったファイルの記録（二重に取り込まないため）

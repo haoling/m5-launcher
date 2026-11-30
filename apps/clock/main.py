@@ -60,6 +60,7 @@ def log_error(e):
     buf = io.StringIO()
     sys.print_exception(e, buf)
     print(buf.getvalue())
+    power.log("error: " + " / ".join(x.strip() for x in buf.getvalue().strip().split("\n")[-2:]))
     try:
         with open("/sd/launcher_error.txt", "w") as f:
             f.write(APP_ID + "\n" + buf.getvalue())
@@ -137,7 +138,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
         else:
             power.power_off()  # 電池なら戻らない
         if not usb:
-            print("clock: still powered (USB), stay awake")
+            power.log("still powered (USB), stay awake")
             usb = True
         if wait_until(end):
             return usb
@@ -369,6 +370,7 @@ def main():
 
     cfg = C.load()
     usb = False
+    power.log("start (%s)" % ("resumed" if core.resumed() else "from launcher"))
     if core.resumed() and power.woke_by_alarm():
         usb = run_clock(cfg, wake=True)  # 電池なら戻らない
     while True:
