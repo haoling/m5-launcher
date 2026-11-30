@@ -117,10 +117,13 @@ def bar_on_top(lay):
 #
 # 画面に書き込んでいる間（startWrite〜endWrite）は microSD にログを書けない（同じ SPI バス）。
 # そこで、今どの手順かを ESP32 の RTC メモリに書いておく。ウォッチドッグでリセットされても
-# 消えないので、次の起動で読めば固まった場所が分かる（main.py）。
+# 消えないので、次の起動で読めば固まった場所が分かる（main.py）。print もするので、Grove ログを
+# オンにしていれば、受信アプリでその場で見られる。
 
 
 def crumb(step):
+    # Grove ログ（launcher/grovelog.py）がオンなら、print は画面の書き込み中でも Port A に出る
+    print("clock: @", step)
     try:
         import machine
 
