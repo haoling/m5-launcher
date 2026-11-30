@@ -20,6 +20,17 @@ import time
 
 PATH = "/sd/config/clock.json"
 IMAGE_DIR = "/sd/clock"
+
+
+def make_image_dir():
+    """背景画像のフォルダ（/sd/clock）が無ければ作る。"""
+    try:
+        os.stat(IMAGE_DIR)
+    except OSError:
+        try:
+            os.mkdir(IMAGE_DIR)
+        except OSError as e:
+            print("clock: mkdir", IMAGE_DIR, e)
 INTERVALS = (5, 10, 15, 30, 1)  # 1 分はデバッグ用（電池の減りが速い）
 DEFAULTS = {"layout": "center", "background": "", "plate": True, "interval": 5, "battery": True, "refresh": "soft"}
 WEEKDAYS = ("月", "火", "水", "木", "金", "土", "日")  # time.gmtime の曜日（0 が月曜）

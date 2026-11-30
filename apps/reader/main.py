@@ -11,6 +11,12 @@
 # 本や画像を開いたまま電源を切ったりランチャーへ戻ったりすると、次にリーダーを
 # 起動したとき、一覧を出さずにその本（画像）の続きから開く。
 # 読書画面の右上の電源ボタンは、ランチャーの電源ボタンと同じ動き。
+#
+# ほかのアプリ（ファイル）から開かれたとき: そのアプリが reader.json に "back"（アプリの id）を
+# 書いてから、続きから起動する仕組みでリーダーを起動する。このときは「ファイル一覧へ」で
+# リーダーの一覧ではなく、そのアプリに戻る。
+#
+# 起動したとき /sd/books が無ければ作る（端末ではフォルダを作れないため）。
 
 import gc
 import os
@@ -41,6 +47,27 @@ def exists(path):
         return False
 
 
+def makedirs(path):
+    cur = ""
+    for part in path.strip("/").split("/"):
+        cur += "/" + part
+        if not browser.is_dir(cur):
+            try:
+                os.mkdir(cur)
+            except OSError as e:
+                print("reader: mkdir", cur, e)
+                return
+
+
+def go_back(app_id):
+    """リーダーを開いたアプリへ戻る（続きから起動する仕組みで、再起動してそのアプリを起動する）。"""
+    try:
+        launcher.set_resume(app_id)
+    except Exception as e:  # noqa: BLE001
+        print("reader: back", e)
+    launcher.home()
+
+
 def open_file(path):
     """本か画像を開く。戻り先（"list" / "home"）を返す。"""
     d, name = path.rsplit("/", 1)
@@ -68,11 +95,25 @@ def main():
         ui.wait_release()
         ui.event()
         return
+    makedirs("/sd/books")
     last = state.get("last") or ""
+    # ほかのアプリから開かれたなら、閉じたらそのアプリへ戻る（印は 1 回きり）
+    back = state.get("back")
+    if back:
+        state.put("back", None)
+        state.save()
     # 前回、読んでいる途中で終わっていたら、一覧を出さずにその続きから開く
     if state.get("open") and last and exists(last):
-        if open_file(last) == "home":
+        where = open_file(last)
+        if where == "home":
             launcher.home()
+        if back:
+            go_back(back)
+    elif back:
+        ui.message(["ファイルが見つかりません", last], "リーダー")
+        ui.wait_release()
+        ui.event()
+        go_back(back)
     d = start_dir()
     last = state.get("last") or ""
     mark = last.rsplit("/", 1)[-1] if last.rsplit("/", 1)[0] == d else None
