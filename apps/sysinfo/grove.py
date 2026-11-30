@@ -25,7 +25,8 @@ PORTS = {
 # 図の中の目印（向きが分かるように）。(辺, 位置, 名前)
 MARKS = {
     "core2": [("left", 0.22, "電源"), ("left", 0.5, "USB")],
-    "paper": [("right", 0.2, "ダイヤル"), ("bottom", 0.20, "USB")],
+    # Paper: 右の辺の上下の真ん中にダイヤル、ダイヤルと下の辺の中ほどに microSD
+    "paper": [("right", 0.5, "ダイヤル"), ("right", 0.75, "microSD"), ("bottom", 0.20, "USB")],
 }
 # 本体の外形の縦横比（幅 / 高さ）
 ASPECT = {"core2": 54 / 54, "paper": 67 / 118}
