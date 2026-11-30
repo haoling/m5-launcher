@@ -111,12 +111,18 @@
   <h2>まだ受け取られていないもの</h2>
   <p class="row"><button class="btn sub" id="reload">更新</button> <span class="muted">送ってすぐは出ないことがあります（最大 1 分ほど）。受け取られないまま 3 日たつと消えます。</span></p>
   <table id="pending"></table>
+
+  <h2>コマンドで送る</h2>
+  <p>この Python スクリプトを使って、CLI でファイルを送ることもできます（Python 3.8 以上。追加で入れるものはありません）。</p>
+  <p><a class="btn sub" href="m5-inbox-send.py" download style="text-decoration:none;display:inline-block">m5-inbox-send.py をダウンロード</a></p>
+  <pre id="cliExample"></pre>
+  <p class="muted">端末は一度 <code>add</code> すれば覚えます（<code>~/.config/m5-inbox.json</code>）。箱の中身は <code>list</code>、取り消しは <code>cancel &lt;fid&gt;</code>。くわしくは <code>python3 m5-inbox-send.py -h</code> で。</p>
 </main>
 
 <script type="module">
   import {
     loadDevices, rememberDevice, forgetDevice, parsePairing, formatId,
-    deviceInfo, listFiles, cancelFile, sendFile, MAX_SIZE,
+    deviceInfo, listFiles, cancelFile, sendFile, MAX_SIZE, DEFAULT_SERVER,
   } from "./inbox.js";
 
   const $ = (id) => document.getElementById(id);
@@ -166,11 +172,24 @@
     $("dir").placeholder = `（空なら ${dest} の直下）`;
   }
 
+  // コマンドの例。選んでいる端末の ID を入れておく
+  function renderCli() {
+    const dev = current();
+    const id = dev ? formatId(dev.id) : "ABCD-EFGH-JKMN";
+    const server = dev && dev.server && dev.server !== DEFAULT_SERVER ? ` --server ${dev.server}` : "";
+    const dir = $("dir").value.trim();
+    $("cliExample").textContent = [
+      `python3 m5-inbox-send.py add ${id}${server}`,
+      `python3 m5-inbox-send.py send${dir ? ` -d '${dir.replace(/'/g, "'\\''")}'` : ""} book.m5b`,
+    ].join("\n");
+  }
+
   async function refresh() {
     const dev = current();
     const t = $("pending");
     t.innerHTML = "";
     renderDest();
+    renderCli();
     if (!dev) return;
     // 端末の名前と取り込み先は、端末を起動するたびに変わりうるので取り直す
     try {
@@ -264,6 +283,7 @@
   renderDevices();
 
   $("device").addEventListener("change", refresh);
+  $("dir").addEventListener("input", renderCli);
   $("reload").addEventListener("click", refresh);
   $("forget").addEventListener("click", () => {
     const dev = current();

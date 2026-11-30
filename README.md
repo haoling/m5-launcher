@@ -64,7 +64,7 @@ firmware/          ファームのビルド（uiflow-version.txt で UIFlow2 の
 tools/
   build_site.py    Pages に載せるサイトを組み立てる
   push.sh          開発用: USB でつないだ端末へ直接書き込む
-  inbox_send.py    受け取り箱へ PC からファイルを送る（送信ページのコマンド版）
+  m5-inbox-send.py 受け取り箱へ PC からファイルを送る（送信ページのコマンド版）
   make_sjis_table.py  リーダーの Shift_JIS 変換表（apps/reader/sjis.bin）を作る
 sdcard/config/     microSD に置く設定ファイルの例
 ```
@@ -204,18 +204,18 @@ Shift_JIS の変換表 `apps/reader/sjis.bin` は `tools/make_sjis_table.py` で
 2. 送信ページでファイルを選ぶか、テキストを貼って送ります。本の変換ページでも「できたら」で端末を選ぶと、変換した `.m5b` をそのまま送れます。
 3. 端末で受け取り箱アプリを起動すると、その時点で届いているファイルを `/books`（送るときにフォルダを指定すればその下）に入れ、箱から消して終わります（待ち受けはしません）。送ってすぐだと、KV の反映待ちで最大 1 分ほど見えないことがあるので、そのときはもう一度起動してください。
 
-PC からはコマンドでも送れます（`tools/inbox_send.py`。Python 3.8 以上の標準ライブラリだけで動きます）。覚えた端末は `~/.config/m5-inbox.json` に残ります。
+PC からはコマンドでも送れます（`tools/m5-inbox-send.py`。Python 3.8 以上の標準ライブラリだけで動きます）。覚えた端末は `~/.config/m5-inbox.json` に残ります。
 
 ```bash
-python3 tools/inbox_send.py add ABCD-EFGH-JKMN
+python3 tools/m5-inbox-send.py add ABCD-EFGH-JKMN
 ```
 
 ```bash
-python3 tools/inbox_send.py send book.m5b
+python3 tools/m5-inbox-send.py send book.m5b
 ```
 
 ```bash
-python3 tools/inbox_send.py send -d clock bg1.jpg bg2.jpg
+python3 tools/m5-inbox-send.py send -d clock bg1.jpg bg2.jpg
 ```
 
 `list` で箱の中身、`cancel <fid>`（`all` ですべて）で取り消し、`devices` / `forget` で覚えた端末の一覧と削除です。端末が複数あるときは `-D <名前か端末 ID>` で選びます。
