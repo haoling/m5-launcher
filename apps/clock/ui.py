@@ -5,6 +5,8 @@ import time
 import M5
 from launcher import gfx
 
+import power
+
 BLACK = 0x000000
 WHITE = 0xFFFFFF
 LIGHT = 0xCCCCCC
@@ -47,6 +49,7 @@ def release():
     M5.update()
     while _button_down() or _touch() is not None:
         M5.update()
+        power.feed()
         time.sleep_ms(20)
     M5.update()
     for name in _BUTTONS:  # 離すまでに溜まった wasPressed を読み捨てる
@@ -73,6 +76,7 @@ def event(timeout_ms=None):
             return ("tap", p[0], p[1])
         if timeout_ms is not None and time.ticks_diff(time.ticks_ms(), start) > timeout_ms:
             return None
+        power.feed()
         time.sleep_ms(20)
 
 

@@ -80,6 +80,7 @@ def wait_until(utc):
                 return True
         except Exception:  # noqa: BLE001
             pass
+        power.feed()
         time.sleep_ms(50)
     return False
 
@@ -105,6 +106,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             prev = face.Frame(cfg, last[0], last[1], last[2], last[3])
     known = False
     while True:
+        power.feed()
         start, end = window(cfg, usb)
         try:
             f = face.Frame(cfg, start, end, usb)
@@ -119,7 +121,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             else:
                 # 毎時 0 分は、文字盤のまわりだけ点滅させて残像を消す
                 clean = C.local(start)[4] == 0
-                face.update(cfg, prev, f, image, not known and not clean, "quality" if clean else "text")
+                face.update(cfg, prev, f, image, not known and not clean, "quality" if clean else "text", power.log)
             prev = f
             known = True
             power.save_frame(f.start, f.end, f.usb, f.notes)
@@ -264,6 +266,7 @@ def pick_background(cfg):
         con.print("受け取り箱で送るときは、送り先のフォルダを clock にします。")
         con.print("")
         con.print("触るとメニューに戻ります")
+        power.feed()
         con.wait_input(MENU_TIMEOUT_MS)
         return
     start, end = window(cfg, False)
@@ -290,9 +293,11 @@ def sync_time():
 
     face.set_rotation(False)
     con = Console(title="時刻を合わせる")
+    power.feed()
     timesync.sync(con)
     con.print("")
     con.print("触るとメニューに戻ります")
+    power.feed()
     con.wait_input(30000)
 
 
@@ -375,7 +380,22 @@ def main():
     cfg = C.load()
     usb = False
     power.log("start (%s)" % ("resumed" if core.resumed() else "from launcher"))
+    if core.resumed() and power.reset_by_watchdog():
+        # 前の回は描いている途中で固まった。今回は描かずに、次の更新時刻に起きるようにする
+        # （固まったまま電池を使い切らないように）
+        power.log("reset by watchdog, skip drawing")
+        start, end = window(cfg, False)
+        core.set_resume(APP_ID)
+        try:
+            power.arm_alarm(end)
+        except Exception as e:  # noqa: BLE001
+            log_error(e)
+            power.deep_sleep_until(end)
+        power.power_off()  # 電池なら戻らない（USB ならそのまま時計を描く）
     if core.resumed() and power.woke_by_alarm():
+        # 描いている途中で固まっても、ウォッチドッグでリセットされてまたここへ来るように
+        core.set_resume(APP_ID)
+        power.start_watchdog()
         usb = run_clock(cfg, wake=True)  # 電池なら戻らない
     while True:
         if settings(cfg) == "home":
