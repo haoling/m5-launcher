@@ -123,6 +123,7 @@ class Reader:
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
         self._next = None
         self._pre = None
+        self._pre_prev = None
         self.tdraw = (0, 0)
         # 時差の設定（microSD の launcher.json）はここで読んでおく。ページを描いている間
         # （startWrite 中）に microSD を読むと、画面と同じ SPI バスを取り合って止まるため
@@ -135,6 +136,10 @@ class Reader:
             sec, off = 0, 0
         self.sec = sec
         self.off = off if 0 <= off <= len(self.buf(sec)) else 0
+        # 前回、1 つ前のページの始まりも残してあれば使う（割り方が同じときだけ）
+        prev, sig = state.prev_page(path)
+        if isinstance(prev, int) and sig == self.sig() and 0 <= prev < self.off:
+            self.chain(self.sec)[self.off] = prev
         self.turns = 0
 
     def _setup(self):
@@ -232,13 +237,21 @@ class Reader:
             pg = self.layout.page(self.buf(self.sec), self.off)
         return pg
 
+    def sig(self):
+        """ページの割り方（これが同じなら、ページの区切りも同じ）。"""
+        return "%s|%d" % (self.font.key, 1 if self.vertical else 0)
+
     def prefetch(self, pg):
-        """次のページを先に割っておく（電子ペーパーが書き換わっている間にやれば、
-        次に触ったときに割る時間がかからない）。"""
+        """次のページと前のページを先に割っておく（電子ペーパーが書き換わっている間に
+        やれば、次に触ったときに割る時間がかからない）。"""
         if pg is None or pg.kind != "text":
             return
-        nxt = self.layout.page(self.buf(self.sec), pg.next)
+        b = self.buf(self.sec)
+        nxt = self.layout.page(b, pg.next)
         self._pre = (self.layout, self.sec, pg.next, nxt)
+        p = self.chain(self.sec).get(self.off)  # 前のページの始まりが分かっているときだけ
+        if p is not None:
+            self._pre_prev = (self.layout, self.sec, p, self.layout.page(b, p))
 
     def next(self, pg):
         b = self.buf(self.sec)
@@ -264,6 +277,10 @@ class Reader:
         p = self.layout.prev_start(b, self.off, self.chain(self.sec))
         if p is not None:
             self.off = p
+            pp = self._pre_prev
+            if pp is not None and pp[0] is self.layout and pp[1] == self.sec and pp[2] == p:
+                self._next = pp  # 先に割ってあった前のページを使う
+            self._pre_prev = None
             return True
         pos = self._first(self.sec - 1, -1)
         if pos is None:
@@ -496,7 +513,7 @@ class Reader:
         return opts[i] if i is not None else None
 
     def save(self):
-        state.set_position(self.path, self.sec, self.off)
+        state.set_position(self.path, self.sec, self.off, self.chain(self.sec).get(self.off), self.sig())
         state.put("open", True)  # 次にリーダーを起動したら、この本の続きから開く
         state.save()
 
@@ -518,6 +535,7 @@ class Reader:
                 # 触ってから画面を送り終わるまでが turn。prefetch と save はその後
                 print(
                     "reader: turn %dms (move %d, layout %d, draw %d = render %d + push %d) after: prefetch %d, save %d"
+                    " [%s%s%s]"
                     % (
                         time.ticks_diff(t3, self.t0),
                         time.ticks_diff(t1, self.t0),
@@ -527,6 +545,9 @@ class Reader:
                         self.tdraw[1],
                         time.ticks_diff(t4, t3),
                         time.ticks_diff(time.ticks_ms(), t4),
+                        self.font.label,
+                        " 縦書き" if self.vertical else "",
+                        " 太字" if self.bold else "",
                     )
                 )
             self.t0 = None

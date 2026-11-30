@@ -163,9 +163,11 @@ class Layout:
             return None
         if off in chain:
             return chain[off]
-        # 前のページを含むくらい前の段落の頭から割り直す
-        window = max(4096, self.rows * (self.width // 6) * 3 * 2)
-        if off <= 65536:
+        # 前のページを含むくらい前の段落の頭から割り直す。window は 1 ページに入りうる
+        # いちばん多いバイト数（細い字 6 ドット・1 字 3 バイトとして）。本の頭から割り直すと、
+        # 本の後ろの方では何十ページも割ることになって数秒かかるので、頭からは近いときだけ
+        window = max(2048, self.rows * (self.width // 6) * 3)
+        if off <= window:
             anchor = 0
         else:
             lo = off - window
