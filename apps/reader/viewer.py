@@ -122,6 +122,8 @@ class Reader:
         self.bold = bool(state.get("bold"))
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
         self._next = None
+        self._pre = None
+        self.tdraw = (0, 0)
         # 時差の設定（microSD の launcher.json）はここで読んでおく。ページを描いている間
         # （startWrite 中）に microSD を読むと、画面と同じ SPI バスを取り合って止まるため
         ui.utc_offset()
@@ -230,9 +232,22 @@ class Reader:
             pg = self.layout.page(self.buf(self.sec), self.off)
         return pg
 
+    def prefetch(self, pg):
+        """次のページを先に割っておく（電子ペーパーが書き換わっている間にやれば、
+        次に触ったときに割る時間がかからない）。"""
+        if pg is None or pg.kind != "text":
+            return
+        nxt = self.layout.page(self.buf(self.sec), pg.next)
+        self._pre = (self.layout, self.sec, pg.next, nxt)
+
     def next(self, pg):
         b = self.buf(self.sec)
-        nxt = self.layout.page(b, pg.next) if pg is not None else None
+        pre = self._pre
+        if pg is not None and pre is not None and pre[0] is self.layout and pre[1] == self.sec and pre[2] == pg.next:
+            nxt = pre[3]  # 先に割ってあったもの
+        else:
+            nxt = self.layout.page(b, pg.next) if pg is not None else None
+        self._pre = None
         if nxt is not None:
             self.chain(self.sec)[pg.next] = self.off
             self.off = pg.next
@@ -308,6 +323,7 @@ class Reader:
         # ページはキャンバスに描いてから、まとめて画面に送る（ui.page_gfx() を参照）
         g = ui.page_gfx()
         self.clock = ui.clock()  # 描き始める前に（microSD を読むことがあるので）
+        self.tdraw0 = time.ticks_ms()
         ui.begin("text" if ui.PAPER else "quality")
         g.fillScreen(s.bg)
         self._header(g)
@@ -328,8 +344,10 @@ class Reader:
                         g.setTextColor(s.fg, s.fg)
                         g.drawString(text, s.margin + 1, y)
                 y += self.line_h
+        t = time.ticks_ms()
         ui.push_page()
         ui.end()
+        self.tdraw = (time.ticks_diff(t, self.tdraw0), time.ticks_diff(time.ticks_ms(), t))
 
     def _draw_vertical(self, b, pg):
         """縦書き: 列を右から左へ、字を上から下へ置く。"""
@@ -490,17 +508,25 @@ class Reader:
             t2 = time.ticks_ms()
             self.draw(pg)
             t3 = time.ticks_ms()
+            # ここからは電子ペーパーが書き換わっている間（触っても次の操作はまだできない）に、
+            # 次のページを先に割り、読んでいる位置を残す
+            self.prefetch(pg)
+            t4 = time.ticks_ms()
             self.save()
             if self.t0 is not None:
                 # 遅いときに、どこに時間がかかっているか分かるように出す（ターミナルで見られる）
+                # 触ってから画面を送り終わるまでが turn。prefetch と save はその後
                 print(
-                    "reader: turn %dms (move %d, layout %d, draw %d, save %d)"
+                    "reader: turn %dms (move %d, layout %d, draw %d = render %d + push %d) after: prefetch %d, save %d"
                     % (
-                        time.ticks_diff(time.ticks_ms(), self.t0),
+                        time.ticks_diff(t3, self.t0),
                         time.ticks_diff(t1, self.t0),
                         time.ticks_diff(t2, t1),
                         time.ticks_diff(t3, t2),
-                        time.ticks_diff(time.ticks_ms(), t3),
+                        self.tdraw[0],
+                        self.tdraw[1],
+                        time.ticks_diff(t4, t3),
+                        time.ticks_diff(time.ticks_ms(), t4),
                     )
                 )
             self.t0 = None
