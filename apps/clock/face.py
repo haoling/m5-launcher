@@ -113,6 +113,31 @@ def bar_on_top(lay):
     return y + h // 2 > (270 if lay.get("land") else 480)
 
 
+# ---------------------------------------------------------------- 足あと
+#
+# 画面に書き込んでいる間（startWrite〜endWrite）は microSD にログを書けない（同じ SPI バス）。
+# そこで、今どの手順かを ESP32 の RTC メモリに書いておく。ウォッチドッグでリセットされても
+# 消えないので、次の起動で読めば固まった場所が分かる（main.py）。
+
+
+def crumb(step):
+    try:
+        import machine
+
+        machine.RTC().memory(step.encode())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def last_crumb():
+    try:
+        import machine
+
+        return bytes(machine.RTC().memory()).decode()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 # ---------------------------------------------------------------- 画面の向き
 
 _portrait = None
@@ -414,8 +439,10 @@ def _background(lay, look, x, y, w, h, g=None):
     """
     ox, oy = (x, y) if g is not None else (0, 0)
     g = g or M5.Lcd
+    crumb("bg: fill %s" % ("canvas" if ox or oy else "lcd"))
     g.fillRect(x - ox, y - oy, w, h, WHITE)
     if look.image:
+        crumb("bg: image %s" % ("canvas" if ox or oy else "lcd"))
         try:
             # 画像の (x, y) から w x h だけを、(x, y) に描く
             g.drawImage(look.image, x - ox, y - oy, w, h, x, y)
@@ -689,6 +716,7 @@ def _draw_words(f, look):
     lines = phrase(f.hour, f.minute, f.width)
     g = None
     try:
+        crumb("words: newCanvas %dx%d" % (w, h))
         g = M5.Lcd.newCanvas(w, h, 16, True)
         if g.width() != w or g.height() != h:
             raise MemoryError("canvas")
@@ -707,6 +735,7 @@ def _draw_words(f, look):
     elif look.plate and "band" not in f.lay:
         tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, WHITE)
     halo = look.halo  # 背景画像に直接描くときは、字のまわりを地の色で縁取る
+    crumb("words: font")
 
     # 欄に収まるいちばん大きい字にする
     limit = 24 * scale
@@ -726,6 +755,7 @@ def _draw_words(f, look):
         _words_font(tg, fid, 24)
         chosen = (24, tg.fontHeight(), 8)
     size, lh, gap = chosen
+    crumb("words: text %d" % size)
     ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
     for ln in lines:
         tw = tg.textWidth(ln)
@@ -741,7 +771,9 @@ def _draw_words(f, look):
     tg.setTextSize(1)
     if g is not None:
         g.unloadFont()
+        crumb("words: push")
         g.push(x, y)
+        crumb("words: delete")
         g.delete()
     else:
         M5.Lcd.setFont(_font("EFontJA24"))
@@ -828,11 +860,15 @@ def render_part(cfg, f, image, name, box, mode):
     日付は日付が変わったときに画面全体を描き直すので、ここでは描かない。
     """
     look = _Look(cfg, image)
+    crumb("part %s: begin" % name)
     _begin(f, mode)
     x, y, w, h = box
     _background(f.lay, look, x, y, w, h)
+    crumb("part %s: draw" % name)
     _draw_part(name, f, look)
+    crumb("part %s: endWrite" % name)
     M5.Lcd.endWrite()
+    crumb("part %s: done" % name)
 
 
 def update(cfg, prev, f, image, prime, mode, log=None):
