@@ -1,6 +1,6 @@
 # 本体情報: 本体・電池・メモリ・保存領域・ソフトの情報を表示する
 #
-# 1 画面に収まらないとき（Core2）はページに分ける。最後のページは「Grove ログ」（grove.py）で、
+# 1 画面に収まらないとき（Core2）はページに分ける。最後のページは「Grove ログ」（launcher/groveguide.py）で、
 # Grove（Port A）へのログ送信をオン / オフする。
 #   Core2: A 前のページ / C 次のページ / B ランチャーへ。画面を触ると次へ
 #   Paper: ダイヤル上 前 / 下 次 / 押し込み ランチャーへ。画面を触ると次へ
@@ -233,7 +233,7 @@ def _grove_log():
 
 
 try:
-    import launcher.grovelog  # noqa: F401
+    import launcher.groveguide  # noqa: F401
     HAS_GROVE = True
 except ImportError:  # 古いランチャー
     HAS_GROVE = False
@@ -303,10 +303,10 @@ n = 0
 while True:
     title = TITLE + (" %d/%d" % (n + 1, total) if total > 1 else "")
     if n == GROVE:
-        import grove
+        from launcher import groveguide
 
         hint = HINT + (" / ボタンを触って切替" if not PAPER else "")
-        k = grove.run(launcher.device(), title + " Grove ログ", hint)
+        k = groveguide.switch_page(launcher.device(), title + " Grove ログ", hint)
         if k == 0:
             break
         n = (n + k) % total

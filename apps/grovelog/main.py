@@ -10,11 +10,15 @@
 # 見出しの「記録」ボタンで、記録する / しないを切り替える（/sd/config/grovelog.json に残る）。
 # microSD が無ければ記録しない。
 #
+# 起動するたびに、まずつなぎ方と注意の画面（launcher/groveguide.py）を出し、「受信を始める」を
+# 触ってから受け始める。この画面を出す前に Grove の 5V を止めるので、そのまま電圧を測れる。
+#
 # 操作:
 #   Core2: A 上へ / C 下へ（いちばん下まで行くと、また新しい行を追いかける）/ B 画面を消す
 #   Paper: ダイヤル上 上へ / 下 下へ / 押し込み 画面を消す
 #   画面右上の「記録」を触ると記録する / しないを切り替え、「終了」でランチャーへ戻る
-#   （Core2 は B の長押しでも戻る）
+#   （Core2 は B の長押しでも戻る）。戻る前に「ケーブルを抜いてから」の確認を出す
+#   （ランチャーに戻ると、この端末の Port A に 5V が出るため）
 
 import machine
 import os
@@ -22,7 +26,21 @@ import time
 
 import M5
 import launcher
-from launcher import gfx, grovelog
+from launcher import gfx
+
+try:
+    from launcher import grovelog, groveguide
+except ImportError:  # 古いランチャー
+    from launcher.console import Console
+
+    _c = Console(title="Grove ログ")
+    _c.print("ランチャーが古いため使えません。")
+    _c.print("Pages の「ランチャーを更新」で")
+    _c.print("新しくしてください。")
+    _c.print("")
+    _c.print("押す/触るとランチャーへ戻ります")
+    _c.wait_input()
+    raise SystemExit
 
 LOG_PATH = "/sd/grovelog.txt"
 OLD_PATH = "/sd/grovelog.old.txt"
@@ -69,10 +87,24 @@ if pins is None:
     raise RuntimeError("この端末には対応していません: " + dev)
 grovelog.stop()  # ランチャーが送る側として始めていたらやめる（同じ口を使うため）
 grovelog.ext_power_off()
+# 起動するたびに、つなぎ方と「つなぐ前に 5V と GND の間を測る」注意を出す（5V は止めてから）
+if not groveguide.confirm_receive(
+    dev,
+    "Grove ログ: つなぐ前に",
+    "ダイヤル押し込みで戻る" if PAPER else "B 戻る / ボタンを触ると受信を始める",
+):
+    raise SystemExit
+lcd.setFont(FONT)
 yellow, white = pins
-uart = machine.UART(grovelog.UART_ID, baudrate=grovelog.BAUD, rx=yellow, tx=white, rxbuf=4096)
-# 白の線には何も出さない。UART の送信をピンから外し、ただの入力にする
-machine.Pin(white, machine.Pin.IN)
+# 送る側は反転して送る（何も送っていない間の黄の線は 0V。launcher/grovelog.py を参照）
+uart = machine.UART(
+    grovelog.UART_ID, baudrate=grovelog.BAUD, rx=yellow, tx=white, rxbuf=4096, invert=machine.UART.INV_RX
+)
+# 白の線には何も出さない。UART の送信をピンから外し、ただの入力にして 0V 側に寄せる
+machine.Pin(white, machine.Pin.IN, machine.Pin.PULL_DOWN)
+# 黄の線も、UART が掛けた 3.3V への引き上げをやめて 0V 側に寄せる。相手の電源が切れていても
+# 「何も送っていない」と読め、こちらから相手へ電気を送らない
+machine.Pin(yellow, pull=machine.Pin.PULL_DOWN)
 
 
 def clean(raw):
@@ -195,6 +227,13 @@ def add_line(text):
     dirty = True
 
 
+def add_raw(raw):
+    """受けた 1 行を出す。中身が壊れた字だけ（相手の電源が入った・切れたときの雑音）なら捨てる。"""
+    text = clean(raw)
+    if text or not raw.strip(b"\r"):
+        add_line(text)
+
+
 def bottom_top():
     return max(0, len(rows) - ROWS)
 
@@ -296,8 +335,9 @@ last_save = time.ticks_ms()
 page = max(1, ROWS - 1)
 step = page if PAPER else max(1, ROWS // 2)
 
-while True:
-    M5.update()
+def pump():
+    """UART に来た分を読んで行にする（画面は描かない）。"""
+    global buf, last_rx
     n = uart.any()
     if n:
         buf += uart.read(n) or b""
@@ -308,14 +348,99 @@ while True:
                 break
             line = buf[:i]
             buf = buf[i + 1 :]
-            add_line(clean(line))
+            add_raw(line)
         if len(buf) > 1024:  # 改行の来ない長い行は区切って出す
-            add_line(clean(buf))
+            add_raw(buf)
             buf = b""
     elif buf and time.ticks_diff(time.ticks_ms(), last_rx) > PARTIAL_MS:
-        add_line(clean(buf))
+        add_raw(buf)
         buf = b""
 
+
+def save_now():
+    global last_save
+    now = time.ticks_ms()
+    # microSD への書き込みは 1 秒ごとにまとめる（画面と同じ SPI バスなので、描いている最中には書かない）
+    if pending_file and time.ticks_diff(now, last_save) >= 1000:
+        save()
+        last_save = now
+
+
+def confirm_quit():
+    """「ケーブルを抜いてから終了」の確認。終了するなら True、受信に戻るなら False。
+
+    ランチャーに戻ると再起動し、この端末の Port A に 5V が出る（受信アプリの中だけで止めているため）。
+    つないだままだと、その 5V が相手へ流れ込む。確認している間も受信と記録は続ける。
+    """
+    gfx.epd_mode("quality" if PAPER else "fast")
+    lcd.fillScreen(BG)
+    lcd.fillRect(0, 0, W, HEAD_H, FG)
+    lcd.setFont(HEAD_FONT)
+    lcd.setTextColor(BG, FG)
+    lcd.drawString("Grove ログ: 終了する前に", 4, 3)
+    m = 16 if PAPER else 6
+    warn_bg = 0x000000 if PAPER else 0xC00000
+    lcd.setFont(FONT)
+    msg = (
+        "ケーブルを抜いてから終了してください。"
+        "ランチャーに戻ると、この端末の Port A に 5V が出ます。"
+        "つないだままだと、その 5V が相手の端末へ流れ込むおそれがあります。"
+    )
+    rows = gfx.wrap(msg, W - 4 * m)
+    box_h = len(rows) * LINE_H + 2 * m
+    y = HEAD_H + m
+    lcd.fillRoundRect(m, y, W - 2 * m, box_h, 6, warn_bg)
+    lcd.setTextColor(0xFFFFFF, warn_bg)
+    for k, r in enumerate(rows):
+        lcd.drawString(r, 2 * m, y + m + k * LINE_H)
+    # ボタン 2 つ（下: 抜いた・終了する / 上: 受信に戻る）
+    bh = 80 if PAPER else 36
+    gap = 16 if PAPER else 8
+    by2 = H - m - bh
+    by1 = by2 - gap - bh
+    lcd.setFont(HEAD_FONT)
+    lcd.fillRoundRect(m, by1, W - 2 * m, bh, 8, BG)
+    lcd.drawRoundRect(m, by1, W - 2 * m, bh, 8, FG)
+    lcd.drawRoundRect(m + 1, by1 + 1, W - 2 * m - 2, bh - 2, 8, FG)
+    lcd.setTextColor(FG, BG)
+    lcd.drawCenterString("受信に戻る", W // 2, by1 + (bh - gfx.font_h(HEAD_FONT)) // 2)
+    lcd.fillRoundRect(m, by2, W - 2 * m, bh, 8, FG)
+    lcd.setTextColor(BG, FG)
+    lcd.drawCenterString("抜いた・終了する", W // 2, by2 + (bh - gfx.font_h(HEAD_FONT)) // 2)
+
+    while M5.Touch.getCount() > 0:
+        M5.update()
+        time.sleep_ms(10)
+    result = None
+    while result is None:
+        M5.update()
+        pump()
+        save_now()
+        if not PAPER and M5.BtnB.wasPressed():
+            result = False
+        elif M5.Touch.getCount() > 0:
+            x = M5.Touch.getX()
+            ty = M5.Touch.getY()
+            while M5.Touch.getCount() > 0:
+                M5.update()
+                time.sleep_ms(10)
+            if m <= x < W - m:
+                if by2 <= ty < by2 + bh:
+                    result = True
+                elif by1 <= ty < by1 + bh:
+                    result = False
+        time.sleep_ms(5)
+    if not result:
+        lcd.fillScreen(BG)
+        draw()
+    return result
+
+
+while True:
+    M5.update()
+    pump()
+
+    quit_req = False
     if M5.BtnA.wasPressed():
         scroll(-step)
     elif M5.BtnC.wasPressed():
@@ -324,22 +449,21 @@ while True:
         if M5.BtnB.wasPressed():
             clear()
     elif M5.BtnB.wasHold():
-        break
+        quit_req = True
     elif M5.BtnB.wasClicked():
         clear()
     t = touched()
     if t == "quit":
-        break
+        quit_req = True
     if t == "rec":
         toggle_record()
+    if quit_req and confirm_quit():
+        break
 
     now = time.ticks_ms()
     if dirty and time.ticks_diff(now, last_draw) >= REDRAW_MS:
         draw()
-    # microSD への書き込みは 1 秒ごとにまとめる（画面と同じ SPI バスなので、描いている最中には書かない）
-    if pending_file and time.ticks_diff(now, last_save) >= 1000:
-        save()
-        last_save = now
+    save_now()
     time.sleep_ms(5)
 
 save()
