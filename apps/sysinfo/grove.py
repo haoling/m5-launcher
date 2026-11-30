@@ -13,17 +13,19 @@ import M5
 from launcher import gfx
 
 PORTS = {
-    "core2": [("left", 0.78, "Port A", True)],
+    # Core2: 左の側面の下寄りに赤い Port A（左の側面には上から電源ボタン・USB・Port A）
+    "core2": [("left", 0.80, "Port A", True)],
+    # Paper: 下の辺に Port A、左の辺に Port C（上）と Port B（下）
     "paper": [
-        ("bottom", 0.22, "A", True),
-        ("bottom", 0.50, "B", False),
-        ("bottom", 0.78, "C", False),
+        ("bottom", 0.5, "Port A", True),
+        ("left", 0.62, "C", False),
+        ("left", 0.80, "B", False),
     ],
 }
 # 図の中の目印（向きが分かるように）。(辺, 位置, 名前)
 MARKS = {
-    "core2": [("right", 0.5, "USB")],
-    "paper": [("right", 0.12, "ダイヤル"), ("bottom", 0.36, "USB")],
+    "core2": [("left", 0.22, "電源"), ("left", 0.5, "USB")],
+    "paper": [("right", 0.2, "ダイヤル")],
 }
 # 本体の外形の縦横比（幅 / 高さ）
 ASPECT = {"core2": 54 / 54, "paper": 67 / 118}
@@ -70,16 +72,22 @@ def _edge_point(bx, by, bw, bh, side, pos):
 def _draw_device(dev, x, y, w, h, small):
     """本体の正面の図と口の位置を、(x, y, w, h) の中に描く。"""
     font = gfx.font()
+    lcd.setFont(font)
     label_h = gfx.font_h(font) + 4
-    # 口の名前を外側に書くので、その分の余白を取ってから本体の大きさを決める
-    pad_x = 0 if small else 8
-    room_w = w - 2 * (label_h * 3 if dev == "core2" else pad_x)
-    room_h = h - 2 * label_h - 8
+    # 口の名前を外側に書くので、辺ごとに名前の幅（高さ）と口の出っ張りの分の余白を取る
+    pad = {"left": 0, "right": 0, "top": 0, "bottom": 0}
+    items = [(sd, _name(n, t, small)) for sd, _, n, t in PORTS.get(dev, [])]
+    items += [(sd, n) for sd, _, n in MARKS.get(dev, [])]
+    for side, name in items:
+        need = (lcd.textWidth(name) if side in ("left", "right") else label_h) + 22
+        pad[side] = max(pad[side], need)
+    room_w = w - pad["left"] - pad["right"]
+    room_h = h - pad["top"] - pad["bottom"]
     aspect = ASPECT.get(dev, 1)
     bw = min(room_w, int(room_h * aspect))
     bh = int(bw / aspect)
-    bx = x + (w - bw) // 2
-    by = y + (h - bh) // 2
+    bx = x + pad["left"] + (room_w - bw) // 2
+    by = y + pad["top"] + (room_h - bh) // 2
     r = max(4, bw // 12)
     lcd.fillRoundRect(bx, by, bw, bh, r, GRAY)
     lcd.drawRoundRect(bx, by, bw, bh, r, FG)
@@ -109,8 +117,11 @@ def _draw_device(dev, x, y, w, h, small):
         px, py = _edge_point(bx, by, bw, bh, side, pos)
         size = max(10, bw // 7)
         _port(px, py, side, size, ACCENT if target else FG, target)
-        _label(px, py, side, name + ("（ここ）" if target and not small else ""), font,
-               ACCENT if target else FG)
+        _label(px, py, side, _name(name, target, small), font, ACCENT if target else FG)
+
+
+def _name(name, target, small):
+    return name + ("（ここ）" if target and not small else "")
 
 
 def _port(px, py, side, size, color, filled):
@@ -132,7 +143,7 @@ def _label(px, py, side, text, font, color):
     lcd.setTextColor(color, BG)
     fh = gfx.font_h(font)
     tw = lcd.textWidth(text)
-    gap = 10
+    gap = 18  # 口の出っ張りより外に書く
     if side == "left":
         lcd.drawString(text, max(0, px - gap - tw), py - fh // 2)
     elif side == "right":
@@ -167,18 +178,29 @@ class Page:
         font = gfx.font()
         fh = gfx.font_h(font) + 2
         m = 16 if PAPER else 4
-        port = "Port A（赤い口）" if dev == "core2" else "Port A（いちばん左）"
-        explain = (
-            "Grove ケーブルで %s と、受ける端末の Port A をつなぎます。"
-            "受ける端末では「Grove ログ」アプリを起動します。"
-            "ケーブルは 4 本ともそのままでかまいません。" % port
-        )
-        warn = (
-            "注意: オンにしたら、ケーブルをつなぐ前に、両方の端末で Port A の"
-            " 5V（赤の線）と GND（黒の線）の間をテスターで測り、0V 近くになっていることを"
-            "確かめてください（受ける端末は Grove ログアプリを起動した状態で）。"
-            "5V が出ていると、片方からもう片方へ電気が流れ込むおそれがあります。"
-        )
+        port = "左の側面の Port A（赤い口）" if dev == "core2" else "下の辺の Port A"
+        if PAPER:
+            explain = (
+                "Grove ケーブルで %s と、受ける端末の Port A をつなぎます。"
+                "受ける端末では「Grove ログ」アプリを起動します。"
+                "ケーブルは 4 本ともそのままでかまいません。" % port
+            )
+            warn = (
+                "注意: オンにしたら、ケーブルをつなぐ前に、両方の端末で Port A の"
+                " 5V（赤の線）と GND（黒の線）の間をテスターで測り、0V 近くになっていることを"
+                "確かめてください（受ける端末は Grove ログアプリを起動した状態で）。"
+                "5V が出ていると、片方からもう片方へ電気が流れ込むおそれがあります。"
+            )
+        else:
+            explain = (
+                "%s を、受ける端末の Port A とつなぐ（4 本そのままで可）。"
+                "受ける端末では「Grove ログ」アプリを起動する。" % port
+            )
+            warn = (
+                "注意: オンにしたら、つなぐ前に両方の端末で Port A の 5V（赤）と"
+                " GND（黒）の間を測り、0V 近くか確かめること（受ける端末は"
+                " Grove ログアプリを起動して）。"
+            )
 
         if PAPER:
             # 縦長: 図を上、説明・ボタン・注意を下に並べる
@@ -222,16 +244,19 @@ class Page:
         x, y, w, h = self.button
         font = gfx.font(gfx.LARGE)
         lcd.setFont(font)
+        more = "（触るとオフ）" if on else "（触るとオン）"
         if on:
             lcd.fillRoundRect(x, y, w, h, 8, FG)
             lcd.setTextColor(BG, FG)
-            text = "送信: オン（触るとオフ）"
+            text = "送信: オン"
         else:
             lcd.fillRoundRect(x, y, w, h, 8, BG)
             lcd.drawRoundRect(x, y, w, h, 8, FG)
             lcd.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 8, FG)
             lcd.setTextColor(FG, BG)
-            text = "送信: オフ（触るとオン）"
+            text = "送信: オフ"
+        if lcd.textWidth(text + more) <= w - 8:
+            text += more
         lcd.drawCenterString(gfx.fit(text, w - 8), x + w // 2, y + (h - gfx.font_h(font)) // 2)
 
     def update_button(self, on):

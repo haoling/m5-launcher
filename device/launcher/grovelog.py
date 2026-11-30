@@ -16,8 +16,8 @@
 #     何も出ない。Port A にも 5V にも触らない）。アプリからオンにはできない。
 #
 # 線（Grove ケーブルは 4 本ともまっすぐつなぐ）:
-#   黄（SCL）: こちらの送信 → 受ける側の受信
-#   白（SDA）: 使わない（受ける側は何も出さない）
+#   黄（SDA）: こちらの送信 → 受ける側の受信
+#   白（SCL）: 使わない（受ける側は何も出さない）
 #   赤（5V）:  両方とも 5V を出さない（start() で止める）。片方の 5V がもう片方へ流れ込まないように
 #   黒（GND）: そのまま
 # Port A は I2C の口なので、ログを流している間は Port A に I2C の部品をつなげない。
@@ -31,8 +31,8 @@ import os
 
 BAUD = 115200
 UART_ID = 1
-# Port A の (黄 = SCL, 白 = SDA) の GPIO。受ける側（apps/grovelog）も同じ表を使う
-PINS = {"core2": (33, 32), "paper": (32, 25)}
+# Port A の (黄 = SDA, 白 = SCL) の GPIO（M5Stack の資料どおり）。受ける側（apps/grovelog）も同じ表を使う
+PINS = {"core2": (32, 33), "paper": (25, 32)}
 
 _NVS_NS = "m5launcher"
 _NVS_KEY = "grove_log"

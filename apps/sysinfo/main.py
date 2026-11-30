@@ -305,7 +305,8 @@ while True:
     if n == GROVE:
         import grove
 
-        k = grove.run(launcher.device(), title + " Grove ログ", HINT)
+        hint = HINT + (" / ボタンを触って切替" if not PAPER else "")
+        k = grove.run(launcher.device(), title + " Grove ログ", hint)
         if k == 0:
             break
         n = (n + k) % total
