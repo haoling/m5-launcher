@@ -301,7 +301,18 @@ def home():
     """ランチャーに戻る。状態を残さないよう再起動する。"""
     import machine
 
+    grove_flush()
     machine.reset()
+
+
+def grove_flush():
+    """Grove ログの送り箱に残っている分を送り切る（電源を切る・再起動する直前に呼ぶ）。"""
+    try:
+        from . import grovelog
+
+        grovelog.flush()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def launch(app, resume=False):

@@ -29,12 +29,17 @@
 # おき、ランチャーの M5.begin() にも output_power=False を渡す。これで起動した直後から 5V が
 # 出ない。オフにしたら元の設定に戻す（元の値は "m5launcher" / "grove_pm" に取っておく）。
 #
-# 電源を切る直前のログも落ちないよう、1 回書くたびに送り終わるまで待つ
-# （115200bps で 100 文字およそ 9ms）。
+# 送り方: print() の中では UART の送り箱（4KB）に入れるだけで、送り終わるのを待たない。
+# 前は 1 回書くたびに送り終わるまで待っていたが、M5Paper で、送信をオンにしていると画面の
+# 書き込み中（startWrite〜endWrite）の print で固まった（オフなら固まらない。実機で確かめた）。
+# そのため、print の中でする仕事はできるだけ少なくしている。
+# 電源を切る・再起動する直前には flush() を呼んで、送り箱に残った分を送り切る
+# （ランチャーと、電源を切るアプリが呼ぶ）。
 
 import io
 import machine
 import os
+from time import ticks_diff, ticks_ms
 
 BAUD = 115200
 UART_ID = 1
@@ -47,7 +52,7 @@ _NVS_PREV = "grove_pm"  # 送信をオンにする前の UIFlow2 の power_mode�
 
 _uart = None
 _dupterm = False
-_last = 0  # 最後に送り終えた時刻（ticks_ms）
+_last = 0  # 最後に送り箱へ入れた時刻（ticks_ms）
 
 # しばらく送っていなかった後は、先に読み捨てのバイト（0xFF）を 2 つ送る。実機では、間が空いた
 # 後に送り始めた直後の数文字が化けやすかった（受ける側が雑音で文字の区切りを見失うとみられる）。
@@ -161,7 +166,13 @@ class _Out(io.IOBase):
         self._u = uart
 
     def write(self, buf):
-        _send(self._u, buf)
+        global _last
+        # print の中で呼ばれる。送り箱に入れるだけで、待たない（import もしない）
+        now = ticks_ms()
+        if ticks_diff(now, _last) > IDLE_MS:
+            self._u.write(PREAMBLE)
+        self._u.write(buf)
+        _last = now
         return len(buf)
 
     def readinto(self, buf):
@@ -174,18 +185,26 @@ class _Out(io.IOBase):
 
 
 def _send(u, data):
-    """送って、送り終わるまで待つ。間が空いていたら先に読み捨てのバイトを送る。"""
+    """送り箱に入れる（待たない）。間が空いていたら先に読み捨てのバイトを入れる。"""
     global _last
-    import time
-
-    if time.ticks_diff(time.ticks_ms(), _last) > IDLE_MS:
+    now = ticks_ms()
+    if ticks_diff(now, _last) > IDLE_MS:
         u.write(PREAMBLE)
     u.write(data)
+    _last = now
+
+
+def flush():
+    """送り箱に残っている分を送り切るまで待つ。電源を切る・再起動する直前に呼ぶ。
+
+    始めていなければ何もしない。画面の書き込み中には呼ばないこと。
+    """
+    if _uart is None:
+        return
     try:
-        u.flush()  # 送り終わるまで待つ
+        _uart.flush()
     except Exception:  # noqa: BLE001  flush の無い版
         pass
-    _last = time.ticks_ms()
 
 
 def start(dupterm=True, baud=BAUD):
@@ -206,7 +225,10 @@ def start(dupterm=True, baud=BAUD):
         yellow, white = pins
         # rx は必ず指定する（省略すると既定のピンになり、機種によってはフラッシュの線とぶつかる）。
         # 送信は反転して、何も送っていない間の黄の線を 0V にする
-        _uart = machine.UART(UART_ID, baudrate=baud, tx=yellow, rx=white, invert=machine.UART.INV_TX)
+        # txbuf: print の中で待たないよう、送り箱を大きめに取る
+        _uart = machine.UART(
+            UART_ID, baudrate=baud, tx=yellow, rx=white, invert=machine.UART.INV_TX, txbuf=4096
+        )
         # 受信（白）は使わない。UART が掛けた 3.3V への引き上げをやめ、0V 側に寄せる
         machine.Pin(white, pull=machine.Pin.PULL_DOWN)
     if dupterm and not _dupterm:

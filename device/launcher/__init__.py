@@ -7,7 +7,7 @@
 import M5
 
 from . import core
-from .core import home, device, app_dir, set_resume, resumed  # noqa: F401  アプリから使う API
+from .core import home, device, app_dir, set_resume, resumed, grove_flush  # noqa: F401  アプリから使う API
 
 
 def _escape_held():

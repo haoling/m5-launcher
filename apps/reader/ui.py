@@ -367,6 +367,12 @@ def power_off():
     draw_power(True)
     time.sleep_ms(300)
     try:
+        import launcher
+
+        launcher.grove_flush()  # Grove ログの送り残しを送り切る（古いランチャーには無い）
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         M5.Power.powerOff()
     except Exception as e:  # noqa: BLE001
         print("reader: powerOff", e)

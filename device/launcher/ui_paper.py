@@ -141,12 +141,16 @@ def _shutdown():
 
     # 電源保持ピン（GPIO2）を下げると、電池駆動なら電源が切れる
     print("shutdown: power off")
+    from .core import grove_flush
+
+    grove_flush()
     machine.Pin(POWER_HOLD_PIN, machine.Pin.OUT, value=0)
     time.sleep_ms(1000)
 
     # ここに来たら USB 給電中で電源が切れていない。画面は残したまま眠り、
     # ダイヤルを押したら起きる（起きると再起動してランチャーに戻る）
     print("shutdown: still powered (USB), deep sleep")
+    grove_flush()
     import esp32
 
     esp32.wake_on_ext0(pin=machine.Pin(WAKE_PIN, machine.Pin.IN), level=esp32.WAKEUP_ALL_LOW)
