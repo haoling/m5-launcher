@@ -15,9 +15,9 @@ from launcher import gfx
 PORTS = {
     # Core2: 左の側面の下寄りに赤い Port A（左の側面には上から電源ボタン・USB・Port A）
     "core2": [("left", 0.80, "Port A", True)],
-    # Paper: 下の辺に Port A、左の辺に Port C（上）と Port B（下）
+    # Paper: 下の辺の右寄りに Port A（左寄りは USB）、左の辺に Port C（上）と Port B（下）
     "paper": [
-        ("bottom", 0.5, "Port A", True),
+        ("bottom", 0.80, "Port A", True),
         ("left", 0.62, "C", False),
         ("left", 0.80, "B", False),
     ],
@@ -25,7 +25,7 @@ PORTS = {
 # 図の中の目印（向きが分かるように）。(辺, 位置, 名前)
 MARKS = {
     "core2": [("left", 0.22, "電源"), ("left", 0.5, "USB")],
-    "paper": [("right", 0.2, "ダイヤル")],
+    "paper": [("right", 0.2, "ダイヤル"), ("bottom", 0.20, "USB")],
 }
 # 本体の外形の縦横比（幅 / 高さ）
 ASPECT = {"core2": 54 / 54, "paper": 67 / 118}
@@ -178,7 +178,7 @@ class Page:
         font = gfx.font()
         fh = gfx.font_h(font) + 2
         m = 16 if PAPER else 4
-        port = "左の側面の Port A（赤い口）" if dev == "core2" else "下の辺の Port A"
+        port = "左の側面の Port A（赤い口）" if dev == "core2" else "下の辺の右寄り（USB の反対側）の Port A"
         if PAPER:
             explain = (
                 "Grove ケーブルで %s と、受ける端末の Port A をつなぎます。"
