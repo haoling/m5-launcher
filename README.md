@@ -36,6 +36,7 @@ device/            端末の /flash に入るもの
     ui_paper.py    Paper の画面
     console.py     文字を順に出すだけの簡単な表示（エラーや同期で使う）
     gfx.py         描画の小物
+    grovelog.py    Grove（Port A）へログを流す（送る側。アプリからも使える）
 apps/<id>/         アプリ（"builtin": true のものはファームに同梱、それ以外は Pages で配信）
 web/               Pages のトップ（Webフラッシャーとアプリ一覧、リーダー用の本の変換ページ、画像の変換ページ、端末へ送るページ）
 workers/inbox/     受け取り箱の Worker（Cloudflare Workers + KV。ブラウザから端末へファイルを送る）
@@ -213,6 +214,60 @@ npx wrangler deploy
 
 無料プランの Workers と KV は、枠（KV の書き込みは 1 日 1,000 回など）を超えるとエラーになるだけで、請求は来ません。
 
+## Grove ログ（`apps/grovelog` と `launcher/grovelog.py`）
+
+2 台の端末を Grove ケーブル（Port A どうし）でつなぎ、片方（デバッグする端末）のログを、もう片方（受ける端末）の画面に流します。電池で動かしている M5Paper の時計の様子を、USB をつながずに見るときなどに使います。
+
+```
+デバッグする端末                                  受ける端末（Grove ログアプリ）
+  print()・エラー ──UART 115200bps──Grove──▶ 画面に流す ＋ /grovelog.txt に保存
+```
+
+### つなぎ方
+
+Grove ケーブルは 4 本ともそのままつなぎます。
+
+| 線 | 使い方 |
+|---|---|
+| 黄（SCL） | 送る側の送信 → 受ける側の受信 |
+| 白（SDA） | 使わない（受ける側は何も出さない。電源の切れた相手へ電気を送らないため） |
+| 赤（5V） | 両方とも 5V を出さない（`M5.Power.setExtOutput(False)`）。片方の 5V がもう片方へ流れ込まないように |
+| 黒（GND） | そのまま |
+
+- ログを流している間（送る側・受ける側とも）、Port A の 5V は止まり、I2C の部品はつなげません。
+- 初めて使うときは、ケーブルをつなぐ前に、それぞれの端末で Port A の 5V と GND の間をテスターで測り、0V 近くになっているか確かめてください（機種や給電のしかたで、止めても 5V が出たままになっていないか）。
+
+### 送る側
+
+- `/sd/config/launcher.json` に `"grove_log": true` と書くと、ランチャーが起動時に始めます。`print()` の出力と、アプリが落ちたときのエラーが、そのまま Grove に流れます（アプリに手を入れなくてよい）。
+
+  ```json
+  {
+    "utc_offset": 9,
+    "grove_log": true
+  }
+  ```
+
+- アプリから自分で始めることもできます（`launcher.json` に書いていなくてもよい）。
+
+  ```python
+  from launcher import grovelog
+
+  grovelog.start()          # 始める（何度呼んでもよい）。以後の print() も流れる
+  grovelog.log("x =", x)    # print と同じ書き方。start() していなければ print() と同じ
+  ```
+
+- 電源を切る直前のログも落ちないよう、1 回書くたびに送り終わるまで待ちます（100 文字でおよそ 9ms）。
+- Grove からの入力は REPL に渡しません。
+
+### 受ける側（Grove ログアプリ）
+
+- 受けた行を画面に流し、`/grovelog.txt` に受けた時刻（`utc_offset` の時差つき）をつけて書き足します。256KB を超えたら `/grovelog.old.txt` に移して新しく始めます。
+- Core2: A 上へ / C 下へ（いちばん下まで行くと、また新しい行を追いかける）/ B 画面を消す / B 長押しでランチャーへ。
+- Paper: ダイヤル上 上へ / 下 下へ / 押し込み 画面を消す。電子ペーパーなので、画面は 1.5 秒ごとにまとめて描き直します。
+- どちらも画面右上の「終了」を触るとランチャーへ戻ります。
+- 相手の電源が切れたときなどの壊れた字は `?` にします。
+
 ## microSD の中身
 
 ```
@@ -229,6 +284,7 @@ npx wrangler deploy
 /config/inbox_seen.json  受け取り箱で受け取ったファイルの記録（二重に取り込まないため）
 /books/                  リーダーが最初に開くフォルダ（省略可）
 /launcher_error.txt      最後に起きたアプリのエラー
+/grovelog.txt            Grove ログアプリが受けたログ（受けた時刻つき）
 ```
 
 同じ id のアプリが `/flash/apps` と `/sd/apps` の両方にある場合は、microSD 側が優先されます。

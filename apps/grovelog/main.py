@@ -1,0 +1,261 @@
+# Grove ログ: Grove（Port A）でつないだもう 1 台の端末のログを受けて画面に流す（受ける側）
+#
+# 送る側は launcher/grovelog.py（launcher.json の "grove_log": true か、アプリから
+# grovelog.start()）。Grove ケーブルは 4 本ともそのままつないでよい:
+#   - こちらは黄の線で受けるだけで、白の線には何も出さない（電源の切れた相手へ電気を送らないため）
+#   - Grove の 5V は出さない（相手も出さないので、赤の線には何も流れない）
+#
+# 受けたログは /sd/grovelog.txt にも、こちらの時刻をつけて書き足す（256KB を超えたら
+# grovelog.old.txt に移して新しく始める）。
+#
+# 操作:
+#   Core2: A 上へ / C 下へ（いちばん下まで行くと、また新しい行を追いかける）/ B 画面を消す
+#   Paper: ダイヤル上 上へ / 下 下へ / 押し込み 画面を消す
+#   画面右上の「終了」を触るとランチャーへ戻る（Core2 は B の長押しでも）
+
+import machine
+import os
+import time
+
+import M5
+import launcher
+from launcher import gfx, grovelog
+
+LOG_PATH = "/sd/grovelog.txt"
+OLD_PATH = "/sd/grovelog.old.txt"
+LOG_MAX = 256 * 1024
+KEEP_ROWS = 400  # 画面の行（折り返した後）を何行まで覚えておくか
+PARTIAL_MS = 500  # 改行が来ないまま、この間何も来なければその行を出す
+
+dev = launcher.device()
+lcd = M5.Lcd
+PAPER = gfx.is_epd()
+W = lcd.width()
+H = lcd.height()
+FG = 0x000000 if PAPER else 0xFFFFFF
+BG = 0xFFFFFF if PAPER else 0x000000
+DIM = 0x808080
+FONT = gfx.font()
+lcd.setFont(FONT)
+LINE_H = gfx.font_h(FONT) + 2
+MARGIN = 8 if PAPER else 2
+HEAD_FONT = gfx.font(gfx.LARGE)
+HEAD_H = gfx.font_h(HEAD_FONT) + 6
+QUIT_W = 80 if PAPER else 56
+ROWS = max(1, (H - HEAD_H - 2) // LINE_H)
+# 画面を描き直す最短の間隔（電子ペーパーは書き換えが遅いので、まとめて描く）
+REDRAW_MS = 1500 if PAPER else 80
+
+
+def utc_offset():
+    try:
+        import json
+
+        with open("/sd/config/launcher.json") as f:
+            return int(json.load(f).get("utc_offset", 9) * 3600)
+    except Exception:  # noqa: BLE001
+        return 9 * 3600
+
+
+# ---------------------------------------------------------------- 受信
+
+pins = grovelog.PINS.get(dev)
+if pins is None:
+    raise RuntimeError("この端末には対応していません: " + dev)
+grovelog.stop()  # ランチャーが送る側として始めていたらやめる（同じ口を使うため）
+grovelog.ext_power_off()
+yellow, white = pins
+uart = machine.UART(grovelog.UART_ID, baudrate=grovelog.BAUD, rx=yellow, tx=white, rxbuf=4096)
+# 白の線には何も出さない。UART の送信をピンから外し、ただの入力にする
+machine.Pin(white, machine.Pin.IN)
+
+
+def clean(raw):
+    """受けたバイト列を表示できる文字列にする。壊れた字（相手の電源が切れたときの雑音など）は ? にする。"""
+    try:
+        s = raw.decode()
+    except Exception:  # noqa: BLE001
+        s = "".join(chr(b) if 32 <= b < 127 else "?" for b in raw)
+    out = []
+    esc = False
+    for ch in s:
+        o = ord(ch)
+        if esc:  # 端末の色などの指定（ESC [ ... 英字）は捨てる
+            if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+                esc = False
+            continue
+        if o == 27:
+            esc = True
+        elif ch == "\t":
+            out.append("  ")
+        elif o >= 32 and o != 127:
+            out.append(ch)
+    return "".join(out)
+
+
+# ---------------------------------------------------------------- 保存
+
+tz = utc_offset()
+pending_file = []
+
+
+def save():
+    if not pending_file:
+        return
+    try:
+        try:
+            if os.stat(LOG_PATH)[6] > LOG_MAX:
+                try:
+                    os.remove(OLD_PATH)
+                except OSError:
+                    pass
+                os.rename(LOG_PATH, OLD_PATH)
+        except OSError:
+            pass
+        with open(LOG_PATH, "a") as f:
+            f.write("".join(pending_file))
+    except OSError as e:
+        print("grovelog: save:", e)
+    pending_file.clear()
+
+
+def stamp():
+    t = time.gmtime(time.time() + tz)
+    return "%02d:%02d:%02d " % (t[3], t[4], t[5])
+
+
+# ---------------------------------------------------------------- 画面
+
+rows = []  # 折り返した後の行
+top = 0  # 画面のいちばん上に出している行（追いかけているときは末尾に合わせる）
+follow = True
+count = 0  # 受けた行の数
+dirty = True
+last_draw = 0
+last_rx = time.ticks_ms()
+
+
+def add_line(text):
+    global count, top, dirty, rows
+    count += 1
+    pending_file.append(stamp() + text + "\n")
+    lcd.setFont(FONT)
+    rows.extend(gfx.wrap(text, W - MARGIN * 2) if text else [""])
+    drop = len(rows) - KEEP_ROWS
+    if drop > 0:
+        rows = rows[drop:]
+        top = max(0, top - drop)
+    dirty = True
+
+
+def bottom_top():
+    return max(0, len(rows) - ROWS)
+
+
+def draw():
+    global last_draw, dirty, top
+    if follow:
+        top = bottom_top()
+    gfx.epd_mode("fast")
+    # 見出し: 状態と行数、右に「終了」
+    lcd.fillRect(0, 0, W, HEAD_H, FG)
+    lcd.setFont(HEAD_FONT)
+    lcd.setTextColor(BG, FG)
+    state = "受信中" if follow else "止めて見ている"
+    lcd.drawString(gfx.fit("Grove ログ  %s  %d 行" % (state, count), W - QUIT_W - 8), 4, 3)
+    lcd.drawRect(W - QUIT_W, 2, QUIT_W - 2, HEAD_H - 4, BG)
+    lcd.drawCenterString("終了", W - QUIT_W // 2 - 1, 3)
+    # 本文
+    lcd.fillRect(0, HEAD_H, W, H - HEAD_H, BG)
+    lcd.setFont(FONT)
+    lcd.setTextColor(FG, BG)
+    if not rows:
+        lcd.setTextColor(DIM, BG)
+        lcd.drawString("Port A の黄の線で 115200bps を待っています", MARGIN, HEAD_H + 2)
+    for i, s in enumerate(rows[top : top + ROWS]):
+        lcd.drawString(s, MARGIN, HEAD_H + 2 + i * LINE_H)
+    last_draw = time.ticks_ms()
+    dirty = False
+
+
+def scroll(n):
+    global top, follow, dirty
+    if follow:
+        top = bottom_top()
+    top = max(0, min(bottom_top(), top + n))
+    follow = top >= bottom_top()
+    dirty = True
+
+
+def clear():
+    global top, follow, dirty
+    rows.clear()
+    top = 0
+    follow = True
+    dirty = True
+
+
+def quit_touched():
+    if M5.Touch.getCount() <= 0:
+        return False
+    x = M5.Touch.getX()
+    y = M5.Touch.getY()
+    while M5.Touch.getCount() > 0:
+        M5.update()
+        time.sleep_ms(10)
+    return x >= W - QUIT_W - 8 and y < HEAD_H + 8
+
+
+# ---------------------------------------------------------------- 本体
+
+buf = b""
+draw()
+last_save = time.ticks_ms()
+page = max(1, ROWS - 1)
+step = page if PAPER else max(1, ROWS // 2)
+
+while True:
+    M5.update()
+    n = uart.any()
+    if n:
+        buf += uart.read(n) or b""
+        last_rx = time.ticks_ms()
+        while True:
+            i = buf.find(b"\n")
+            if i < 0:
+                break
+            line = buf[:i]
+            buf = buf[i + 1 :]
+            add_line(clean(line))
+        if len(buf) > 1024:  # 改行の来ない長い行は区切って出す
+            add_line(clean(buf))
+            buf = b""
+    elif buf and time.ticks_diff(time.ticks_ms(), last_rx) > PARTIAL_MS:
+        add_line(clean(buf))
+        buf = b""
+
+    if M5.BtnA.wasPressed():
+        scroll(-step)
+    elif M5.BtnC.wasPressed():
+        scroll(step)
+    elif PAPER:
+        if M5.BtnB.wasPressed():
+            clear()
+    elif M5.BtnB.wasHold():
+        break
+    elif M5.BtnB.wasClicked():
+        clear()
+    if quit_touched():
+        break
+
+    now = time.ticks_ms()
+    if dirty and time.ticks_diff(now, last_draw) >= REDRAW_MS:
+        draw()
+    # microSD への書き込みは 1 秒ごとにまとめる（画面と同じ SPI バスなので、描いている最中には書かない）
+    if pending_file and time.ticks_diff(now, last_save) >= 1000:
+        save()
+        last_save = now
+    time.sleep_ms(5)
+
+save()
+uart.deinit()

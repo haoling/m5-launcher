@@ -10,6 +10,19 @@ from . import core
 from .core import home, device, app_dir, set_resume, resumed  # noqa: F401  アプリから使う API
 
 
+def _grove_log_wanted():
+    # grovelog を読み込む前に、設定に書いてあるかだけを安く調べる
+    try:
+        with open("/sd/config/launcher.json") as f:
+            if "grove_log" not in f.read():
+                return False
+    except OSError:
+        return False
+    from .grovelog import enabled_in_config
+
+    return enabled_in_config()
+
+
 def main():
     # 続きから起動するアプリ（時計など）があれば、画面を消さずにそのまま起動する。
     # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する。
@@ -21,6 +34,13 @@ def main():
         M5.begin()
     dev = core.device()
     sd_ok = core.mount_sd(dev)
+    if sd_ok and _grove_log_wanted():
+        # launcher.json に "grove_log": true があれば、print とエラーを Grove（Port A）へも流す。
+        # アプリへ移っても続く（アプリは同じ実行の中で動くため）
+        from . import grovelog
+
+        grovelog.start()
+        print("launcher: grove log on")
     if resume:
         app = core.find_app(resume, dev)
         print("launcher: resume", resume, "found" if app else "not found")
