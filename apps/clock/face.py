@@ -117,13 +117,27 @@ def bar_on_top(lay):
 #
 # 画面に書き込んでいる間（startWrite〜endWrite）は microSD にログを書けない（同じ SPI バス）。
 # そこで、今どの手順かを ESP32 の RTC メモリに書いておく。ウォッチドッグでリセットされても
-# 消えないので、次の起動で読めば固まった場所が分かる（main.py）。
+# 消えないので、次の起動で読めば固まった場所が分かる（main.py）。print はしない。書き込み中に
+# 起きたこと（キャンバスを作れなかったなど）は note() で覚えておき、書き込みを終えてから print する。
+
+
+_notes = []  # 画面の書き込み中に起きたこと（書き込みを終えてから print する）
+
+
+def note(msg):
+    """画面の書き込み中に起きたことを覚えておく。print はしない（書き込み中に print すると固まる）。"""
+    _notes.append(msg)
+
+
+def flush_notes():
+    """覚えておいたことを print する。画面の書き込みを終えてから呼ぶ。"""
+    while _notes:
+        print("clock:", _notes.pop(0))
 
 
 def crumb(step):
-    # print は UART への送りっぱなしなので、microSD と違って画面の書き込み中でも出せる
-    # （前に固まったのは、描画中の例外で endWrite しないまま microSD に書いたせいと見ている）
-    print("clock: @", step)
+    # print はしない。画面の書き込み中（startWrite〜endWrite）に print すると、その print が
+    # 途中で固まる（USB でも Grove でも。実機で「clock: @」まで出て止まった）
     try:
         import machine
 
@@ -450,7 +464,7 @@ def _background(lay, look, x, y, w, h, g=None):
             # 画像の (x, y) から w x h だけを、(x, y) に描く
             g.drawImage(look.image, x - ox, y - oy, w, h, x, y)
         except Exception as e:  # noqa: BLE001  壊れた画像なら白いまま
-            print("clock: image:", e)
+            note("image: %r" % e)
             look.image = None
             look.plate = False
             look.halo = None
@@ -733,7 +747,7 @@ def _draw_words(f, look):
         if g.width() != w or g.height() != h:
             raise MemoryError("canvas")
     except Exception as e:  # noqa: BLE001  キャンバスを作れなければ、内蔵の字で画面に直接描く
-        print("clock: words canvas:", e)
+        note("words canvas: %r" % e)
         g = None
     try:
         fid = look.words_font if g is not None else "builtin"
@@ -866,9 +880,10 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
         if overlay is not None:
             overlay(W, H)
     finally:
-        # 途中で例外になっても、必ず画面の書き込みを終える。終えないまま戻ると、例外を記録しようと
-        # microSD に書いたところで（画面と同じ SPI バスなので）固まり、例外の中身も残らない
+        # 途中で例外になっても、必ず画面の書き込みを終える。終えないまま戻ると、例外を print したり
+        # microSD に書いたりしたところで固まり、例外の中身も残らない
         lcd.endWrite()
+        flush_notes()
     return f
 
 
@@ -889,6 +904,7 @@ def render_part(cfg, f, image, name, box, mode):
         crumb("part %s: endWrite" % name)
     finally:
         M5.Lcd.endWrite()  # 途中で例外になっても必ず終える（render を参照）
+        flush_notes()
     crumb("part %s: done" % name)
 
 
