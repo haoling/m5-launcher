@@ -124,6 +124,9 @@ class Reader:
         self._next = None
         self._pre = None
         self._pre_prev = None
+        self._header_done = False  # キャンバスに上の端を描いてあるか
+        self._bat = None
+        self._bat_t = None
         self.tdraw = (0, 0, 0)
         # 時差の設定（microSD の launcher.json）はここで読んでおく。ページを描いている間
         # （startWrite 中）に microSD を読むと、画面と同じ SPI バスを取り合って止まるため
@@ -347,8 +350,13 @@ class Reader:
             ui.begin(mode)
         # キャンバスに描く間は画面に触らない（startWrite しない）。M5Paper の startWrite は、
         # 前のページの書き換えが終わるのを待つことがあるので、送るときだけにする
-        g.fillScreen(s.bg)
-        self._header(g)
+        if direct or not self._header_done:
+            g.fillScreen(s.bg)
+            self._header(g)
+            self._header_done = not direct
+        else:
+            # 上の端（題名・電源ボタン）はどのページも同じなので、キャンバスに残っているものを使う
+            g.fillRect(0, s.header_h, s.w, s.h - s.header_h, s.bg)
         self._footer(g)
         t1 = time.ticks_ms()
         # 本文は最後に描く（本文のフォントを設定したままにして、次のページを割るときに読み込み直さない）
@@ -382,11 +390,7 @@ class Reader:
         colw = self.line_h
         g.setTextColor(s.fg, s.fg)  # 背景は透明（句読点を右上に寄せても前の字を消さない）
         for k, (a, e) in enumerate(pg.lines):
-            colx = s.w - s.margin - (k + 1) * colw
-            y = self.top
-            for ch in _clean(_decode(b[a:e])):
-                vt.draw(ch, colx, colw, y, s.fg)
-                y += vt.advance(ch)
+            vt.draw_column(_clean(_decode(b[a:e])), s.w - s.margin - (k + 1) * colw, colw, self.top, s.fg)
 
     def _header(self, g):
         """上の端: 題名と電源ボタン（ランチャーと同じ位置）。"""
@@ -418,7 +422,7 @@ class Reader:
             g.setTextColor(s.fg, s.bg)
             g.drawString(self.clock, x, y)
             x += g.textWidth(self.clock) + gap * 3
-        bat = gfx.battery()
+        bat = self.battery()
         if bat is not None:
             x = _battery_icon(g, x, y, fh, bat, s.sub, s.bg) + gap
             g.setTextColor(s.fg, s.bg)
@@ -427,6 +431,14 @@ class Reader:
         g.setTextColor(s.sub, s.bg)
         g.drawRightString(prog, s.w - s.margin, y)
         _book_icon(g, s.w - s.margin - g.textWidth(prog) - gap, y, fh, s.sub)
+
+    def battery(self):
+        """電池残量（%）。読むのに時間がかかるので、1 分に 1 度だけ読む。"""
+        now = time.ticks_ms()
+        if self._bat_t is None or time.ticks_diff(now, self._bat_t) > 60000:
+            self._bat = gfx.battery()
+            self._bat_t = now
+        return self._bat
 
     def _tick(self):
         """待っている間に時計を進める（液晶の Core2 だけ）。分が変わったら下の端だけ描き直す。"""

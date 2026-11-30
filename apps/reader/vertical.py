@@ -32,6 +32,49 @@ class Vertical:
             if i >= 0:
                 self.rot[ch] = chr(PUA + i)
         self.adv = {}
+        self.info = {}  # 字 → (描く字, 列の左からのずれ, 上下のずれ, 送り幅, 線で描くか)。列の幅ごと
+
+    def _info(self, ch, colw):
+        """字の置き方を求めて覚える（毎回 textWidth などを呼ばないように）。"""
+        fh = self.fh
+        adv = self.advance(ch)
+        r = self.rot.get(ch)
+        if r is not None:
+            info = (r, (colw - fh) // 2, 0, adv, False)
+        elif ch in _DRAWN:
+            info = (ch, colw // 2, 0, adv, True)
+        else:
+            w = ui.page_gfx().textWidth(ch)
+            dx = (colw - w) // 2
+            dy = 0
+            if ch in _PUNCT:
+                dx += fh // 2
+                dy = -(fh // 2)
+            elif ch in _SMALL:
+                dx += fh // 8
+                dy = -(fh // 8)
+            info = (ch, dx, dy, adv, False)
+        self.info[ch] = info
+        return info
+
+    def draw_column(self, text, colx, colw, y, fg):
+        """1 列（行）の字を上から置く。背景は透明で描く。ページの字の数だけ回るので、
+        字ごとの置き方は覚えておき、ここでは描くだけにする。"""
+        draw = ui.page_gfx().drawString
+        info = self.info
+        bold = self.bold
+        for ch in text:
+            it = info.get(ch)
+            if it is None:
+                it = self._info(ch, colw)
+            g, dx, dy, adv, shape = it
+            if shape:
+                self._shape(ch, colx + dx, y, fg)
+            else:
+                draw(g, colx + dx, y + dy)
+                if bold:
+                    draw(g, colx + dx + 1, y + dy)
+            y += adv
 
     def advance(self, ch):
         """字の縦の送り幅（ドット）。今のフォントが設定されていること。"""
@@ -50,32 +93,6 @@ class Vertical:
             a = fh
         self.adv[ch] = a
         return a
-
-    def draw(self, ch, colx, colw, y, fg):
-        """字を 1 つ、列（colx から幅 colw）の y の所に置く。背景は透明で描く。"""
-        lcd = ui.page_gfx()
-        fh = self.fh
-        r = self.rot.get(ch)
-        if r is not None:
-            x = colx + (colw - fh) // 2
-            lcd.drawString(r, x, y)
-            if self.bold:
-                lcd.drawString(r, x + 1, y)
-            return
-        if ch in _DRAWN:
-            self._shape(ch, colx + colw // 2, y, fg)
-            return
-        w = lcd.textWidth(ch)
-        x = colx + (colw - w) // 2
-        if ch in _PUNCT:
-            x += fh // 2
-            y -= fh // 2
-        elif ch in _SMALL:
-            x += fh // 8
-            y -= fh // 8
-        lcd.drawString(ch, x, y)
-        if self.bold:
-            lcd.drawString(ch, x + 1, y)
 
     def _line(self, x0, y0, x1, y1, fg):
         lcd = ui.page_gfx()
