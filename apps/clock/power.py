@@ -95,47 +95,13 @@ def arm_alarm(utc):
     log("alarm at %02d:%02d UTC (chip %s)" % (t[3], t[4], chip_time()))
 
 
-LOG_PATH = "/sd/clock_log.txt"
-LOG_MAX = 16 * 1024
-
-
-def grove_on():
-    """Grove ログ（launcher/grovelog.py）で print を外へ送っているなら True。"""
-    try:
-        from launcher import grovelog
-
-        return grovelog.started()
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def log(msg):
-    """ログを 1 行出す。
+    """ログを 1 行 print する（Grove ログがオンなら Port A へも流れる）。
 
-    Grove ログがオンなら print だけ（Grove へ流れる）。オフなら /sd/clock_log.txt にも書き足す
-    （電池で動いているときの様子を後から見るため。大きくなったら古い半分を捨てる）。
+    microSD には書かない。microSD は画面と同じ SPI バスなので、画面の書き込み中に書くと固まる。
+    UART への print は送りっぱなしで、相手の状態に関係なく止まらない。
     """
     print("clock:", msg)
-    if grove_on():
-        return
-    try:
-        t = time.gmtime()
-        line = "%04d-%02d-%02d %02d:%02d:%02d UTC %s\n" % (t[0], t[1], t[2], t[3], t[4], t[5], msg)
-        import os
-
-        try:
-            size = os.stat(LOG_PATH)[6]
-        except OSError:
-            size = 0
-        if size > LOG_MAX:
-            with open(LOG_PATH) as f:
-                old = f.read()
-            with open(LOG_PATH, "w") as f:
-                f.write(old[len(old) // 2:])
-        with open(LOG_PATH, "a") as f:
-            f.write(line)
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def remember(utc):

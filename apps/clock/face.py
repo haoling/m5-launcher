@@ -120,14 +120,10 @@ def bar_on_top(lay):
 # 消えないので、次の起動で読めば固まった場所が分かる（main.py）。
 
 
-_grove = None
-
-
 def crumb(step):
-    # Grove ログがオンなら print もする（UART なので、microSD と違って画面の書き込み中でも出せる
-    # はず。前に固まったのは、描画中の例外で endWrite しないまま microSD に書いたせいと見ている）
-    if _grove:  # load_fonts() で決める（ここは画面の書き込み中なので、import などはしない）
-        print("clock: @", step)
+    # print は UART への送りっぱなしなので、microSD と違って画面の書き込み中でも出せる
+    # （前に固まったのは、描画中の例外で endWrite しないまま microSD に書いたせいと見ている）
+    print("clock: @", step)
     try:
         import machine
 
@@ -692,10 +688,6 @@ def load_fonts(cfg):
     """言葉の表示で使う VLW を読んでおく（使わないものは手放す）。"""
     import gc
 
-    global _grove
-    import power
-
-    _grove = power.grove_on()  # 足あと（crumb）を print するか
     # 字体の一覧も microSD から読むので、ここで読んでおく。画面の書き込み中（_draw_words）に
     # 初めて読むと、microSD と画面が同じ SPI バスなので固まる（アラームで起きた直後に固まっていた）
     font_list()

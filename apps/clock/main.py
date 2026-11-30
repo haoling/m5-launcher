@@ -59,13 +59,8 @@ def log_error(e):
 
     buf = io.StringIO()
     sys.print_exception(e, buf)
-    print(buf.getvalue())
+    print(buf.getvalue())  # 詳しい中身（microSD には書かない。power.log を参照）
     power.log("error: " + " / ".join(x.strip() for x in buf.getvalue().strip().split("\n")[-2:]))
-    try:
-        with open("/sd/launcher_error.txt", "w") as f:
-            f.write(APP_ID + "\n" + buf.getvalue())
-    except OSError:
-        pass
 
 
 def wait_until(utc):
