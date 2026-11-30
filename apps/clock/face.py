@@ -733,60 +733,63 @@ def _draw_words(f, look):
     except Exception as e:  # noqa: BLE001  キャンバスを作れなければ、内蔵の字で画面に直接描く
         print("clock: words canvas:", e)
         g = None
-    fid = look.words_font if g is not None else "builtin"
-    tg = g or M5.Lcd
-    ox, oy = (x, y) if g is not None else (0, 0)
-    if g is not None:
-        _background(f.lay, look, x, y, w, h, g)
+    try:
+        fid = look.words_font if g is not None else "builtin"
+        tg = g or M5.Lcd
+        ox, oy = (x, y) if g is not None else (0, 0)
+        if g is not None:
+            _background(f.lay, look, x, y, w, h, g)
 
-    fg, bg = (WHITE, BLACK) if look.words_white else (BLACK, WHITE)
-    if look.words_white and (look.plate or not look.image):
-        tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, BLACK)  # 白抜き: 黒い板に白い字
-    elif look.plate and "band" not in f.lay:
-        tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, WHITE)
-    halo = look.halo  # 背景画像に直接描くときは、字のまわりを地の色で縁取る
-    crumb("words: font")
+        fg, bg = (WHITE, BLACK) if look.words_white else (BLACK, WHITE)
+        if look.words_white and (look.plate or not look.image):
+            tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, BLACK)  # 白抜き: 黒い板に白い字
+        elif look.plate and "band" not in f.lay:
+            tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, WHITE)
+        halo = look.halo  # 背景画像に直接描くときは、字のまわりを地の色で縁取る
+        crumb("words: font")
 
-    # 欄に収まるいちばん大きい字にする
-    limit = 24 * scale
-    sizes = sorted((s for s in _font_sizes(fid) if s <= limit), reverse=True) or [min(_font_sizes(fid))]
-    chosen = None
-    for size in sizes:
-        if not _words_font(tg, fid, size):
-            continue
-        lh = tg.fontHeight()
-        gap = size // 3
-        tw = max(tg.textWidth(ln) for ln in lines)
-        chosen = (size, lh, gap)
-        if tw <= w - 24 and lh * len(lines) + gap * (len(lines) - 1) <= h - 16:
-            break
-    if chosen is None:  # VLW が読めなかった
-        fid = "builtin"
-        _words_font(tg, fid, 24)
-        chosen = (24, tg.fontHeight(), 8)
-    size, lh, gap = chosen
-    crumb("words: text %d" % size)
-    ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
-    for ln in lines:
-        tw = tg.textWidth(ln)
-        tx = x + 12 if align == "l" else (x + w - 12 - tw if align == "r" else x + (w - tw) // 2)
-        if halo:
-            sp = max(2, size // 24)
-            tg.setTextColor(bg, bg)
-            for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
-                tg.drawString(ln, tx - ox + dx, ty - oy + dy)
-        tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
-        tg.drawString(ln, tx - ox, ty - oy)
-        ty += lh + gap
-    tg.setTextSize(1)
-    if g is not None:
-        g.unloadFont()
-        crumb("words: push")
-        g.push(x, y)
-        crumb("words: delete")
-        g.delete()
-    else:
-        M5.Lcd.setFont(_font("EFontJA24"))
+        # 欄に収まるいちばん大きい字にする
+        limit = 24 * scale
+        sizes = sorted((s for s in _font_sizes(fid) if s <= limit), reverse=True) or [min(_font_sizes(fid))]
+        chosen = None
+        for size in sizes:
+            if not _words_font(tg, fid, size):
+                continue
+            lh = tg.fontHeight()
+            gap = size // 3
+            tw = max(tg.textWidth(ln) for ln in lines)
+            chosen = (size, lh, gap)
+            if tw <= w - 24 and lh * len(lines) + gap * (len(lines) - 1) <= h - 16:
+                break
+        if chosen is None:  # VLW が読めなかった
+            fid = "builtin"
+            _words_font(tg, fid, 24)
+            chosen = (24, tg.fontHeight(), 8)
+        size, lh, gap = chosen
+        crumb("words: text %d" % size)
+        ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
+        for ln in lines:
+            tw = tg.textWidth(ln)
+            tx = x + 12 if align == "l" else (x + w - 12 - tw if align == "r" else x + (w - tw) // 2)
+            if halo:
+                sp = max(2, size // 24)
+                tg.setTextColor(bg, bg)
+                for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
+                    tg.drawString(ln, tx - ox + dx, ty - oy + dy)
+            tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
+            tg.drawString(ln, tx - ox, ty - oy)
+            ty += lh + gap
+        tg.setTextSize(1)
+        if g is not None:
+            g.unloadFont()
+            crumb("words: push")
+            g.push(x, y)
+        else:
+            M5.Lcd.setFont(_font("EFontJA24"))
+    finally:
+        if g is not None:
+            crumb("words: delete")
+            g.delete()  # 途中で例外になっても、キャンバスの領域を返す
 
 
 def _draw_date(f, look):
@@ -850,16 +853,20 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
     look = _Look(cfg, image)
     _begin(f, mode)
     lcd = M5.Lcd
-    W = lcd.width()
-    H = lcd.height()
-    _background(f.lay, look, 0, 0, W, H)
-    for name, box in parts(f.lay):
-        _draw_part(name, f, look)
-    _draw_date(f, look)
-    _draw_notes(f, look)
-    if overlay is not None:
-        overlay(W, H)
-    lcd.endWrite()
+    try:
+        W = lcd.width()
+        H = lcd.height()
+        _background(f.lay, look, 0, 0, W, H)
+        for name, box in parts(f.lay):
+            _draw_part(name, f, look)
+        _draw_date(f, look)
+        _draw_notes(f, look)
+        if overlay is not None:
+            overlay(W, H)
+    finally:
+        # 途中で例外になっても、必ず画面の書き込みを終える。終えないまま戻ると、例外を記録しようと
+        # microSD に書いたところで（画面と同じ SPI バスなので）固まり、例外の中身も残らない
+        lcd.endWrite()
     return f
 
 
@@ -872,12 +879,14 @@ def render_part(cfg, f, image, name, box, mode):
     look = _Look(cfg, image)
     crumb("part %s: begin" % name)
     _begin(f, mode)
-    x, y, w, h = box
-    _background(f.lay, look, x, y, w, h)
-    crumb("part %s: draw" % name)
-    _draw_part(name, f, look)
-    crumb("part %s: endWrite" % name)
-    M5.Lcd.endWrite()
+    try:
+        x, y, w, h = box
+        _background(f.lay, look, x, y, w, h)
+        crumb("part %s: draw" % name)
+        _draw_part(name, f, look)
+        crumb("part %s: endWrite" % name)
+    finally:
+        M5.Lcd.endWrite()  # 途中で例外になっても必ず終える（render を参照）
     crumb("part %s: done" % name)
 
 
