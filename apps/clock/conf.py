@@ -7,6 +7,8 @@
 #     "plate": true,             時計と日付の下に白い板を敷く（背景画像の上でも読みやすく）
 #     "interval": 5,             電池のときの更新の間隔（分）
 #     "battery": true,           電池の残量を出す（true）・減るほど大きく出す（"grow"）・出さない（false）
+#     "words_font": "builtin",   言葉の字体（"builtin" 内蔵、それ以外は fonts/fonts.json の id）
+#     "words_color": "black",    言葉の文字の色（"black" 黒 / "white" 白抜き）
 #     "refresh": "soft"          書き換え。"soft" 点滅を減らす（毎時 0 分だけ全体を点滅）/ "full" 毎回点滅
 #   }
 #

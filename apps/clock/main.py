@@ -90,6 +90,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     clean なら、最初に描く前に画面全体を点滅させて残像を消す（設定画面から戻ったとき）。
     """
     image = load_image(cfg)
+    face.load_fonts(cfg)
     soft = cfg.get("refresh") != "full"
     # 画面に出ている絵。点滅を減らすときは、変わるところ（文字盤のまわり・電池の行）だけを
     # 書き換える。電子ペーパーの制御チップ（IT8951）は電源を切ると今の画面を忘れるので、
@@ -173,6 +174,7 @@ def pick_layout(cfg):
     def show(i, overlay):
         c = dict(cfg)
         c["layout"] = ids[i]
+        face.load_fonts(c)
         face.render(c, start, end, image, False, "quality", overlay)
 
     i = ui.pick(len(lays), index, show, lambda i: lays[i]["name"],
@@ -202,6 +204,29 @@ def next_style(cfg):
     if layout_id is None or face.kind(face.layout(layout_id)) != style:
         layout_id = face.layouts_of(style)[0]["id"]
     set_layout(cfg, layout_id)
+
+
+def pick_font(cfg):
+    """言葉の字体を、時計を描いて見せながら選ぶ。"""
+    fonts = face.font_list()
+    ids = [fid for fid, name, sizes in fonts]
+    cur = cfg.get("words_font") or "builtin"
+    index = ids.index(cur) if cur in ids else 0
+    start, end = window(cfg, False)
+    image = load_image(cfg)
+    on_top = face.bar_on_top(face.layout(cfg["layout"]))
+
+    def show(i, overlay):
+        c = dict(cfg)
+        c["words_font"] = ids[i]
+        face.load_fonts(c)
+        face.render(c, start, end, image, False, "quality", overlay)
+
+    i = ui.pick(len(ids), index, show, lambda i: fonts[i][1], lambda i: on_top, MENU_TIMEOUT_MS)
+    if i is not None:
+        cfg["words_font"] = ids[i]
+        C.save(cfg)
+    face.load_fonts(cfg)
 
 
 BATTERY_MODES = ((True, "出す"), ("grow", "減ると大きく"), (False, "出さない"))
@@ -241,6 +266,8 @@ def pick_background(cfg):
     cur = cfg.get("background") or ""
     index = paths.index(cur) if cur in paths else 0
 
+    face.load_fonts(cfg)
+
     def show(i, overlay):
         c = dict(cfg)
         c["background"] = paths[i]
@@ -271,43 +298,60 @@ def settings(cfg):
     while True:
         face.set_rotation(False)
         lay = face.layout(cfg["layout"])
-        items = [
-            "時計を始める",
-            "表示: " + face.style_name(face.kind(lay)),
-            "配置: " + lay["name"],
-            "背景: " + C.image_name(cfg.get("background")),
-            "背景の上の白い板: " + ("敷く" if cfg.get("plate", True) else "敷かない"),
-            "更新の間隔: %d 分%s" % (cfg["interval"], "（デバッグ用）" if cfg["interval"] == 1 else ""),
-            "電池の残量: " + battery_label(cfg),
-            "書き換え: " + ("毎回きれいに（点滅する）" if cfg.get("refresh") == "full" else "点滅を減らす"),
-            "時刻を合わせる（Wi-Fi）",
-            "ランチャーへ",
+        words = face.kind(lay) == "words"
+        # (ラベル, すること)。言葉の表示のときだけ、字体と文字の色を選べる
+        entries = [
+            ("時計を始める", "start"),
+            ("表示: " + face.style_name(face.kind(lay)), "style"),
+            ("配置: " + lay["name"], "layout"),
         ]
-        i = ui.menu("時計", status_lines(), items, MENU_TIMEOUT_MS, clean)
+        if words:
+            entries += [
+                ("字体: " + face.font_name(cfg.get("words_font") or "builtin"), "font"),
+                ("文字の色: " + ("白抜き" if cfg.get("words_color") == "white" else "黒"), "color"),
+            ]
+        entries += [
+            ("背景: " + C.image_name(cfg.get("background")), "background"),
+            ("背景の上の白い板: " + ("敷く" if cfg.get("plate", True) else "敷かない"), "plate"),
+            ("更新の間隔: %d 分%s" % (cfg["interval"], "（デバッグ用）" if cfg["interval"] == 1 else ""), "interval"),
+            ("電池の残量: " + battery_label(cfg), "battery"),
+            ("書き換え: " + ("毎回きれいに（点滅する）" if cfg.get("refresh") == "full" else "点滅を減らす"), "refresh"),
+            ("時刻を合わせる（Wi-Fi）", "sync"),
+            ("ランチャーへ", "home"),
+        ]
+        i = ui.menu("時計", status_lines(), [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
         clean = False
-        if i is None or i == -1 or i == 0:
+        if i is None or i == -1:
             return "start"
-        if i == 1:
+        act = entries[i][1]
+        if act == "start":
+            return "start"
+        if act == "style":
             next_style(cfg)
-        elif i == 2:
+        elif act == "layout":
             pick_layout(cfg)
-        elif i == 3:
+        elif act == "font":
+            pick_font(cfg)
+        elif act == "color":
+            cfg["words_color"] = "black" if cfg.get("words_color") == "white" else "white"
+            C.save(cfg)
+        elif act == "background":
             pick_background(cfg)
-        elif i == 4:
+        elif act == "plate":
             cfg["plate"] = not cfg.get("plate", True)
             C.save(cfg)
-        elif i == 5:
+        elif act == "interval":
             k = C.INTERVALS.index(cfg["interval"])
             cfg["interval"] = C.INTERVALS[(k + 1) % len(C.INTERVALS)]
             C.save(cfg)
-        elif i == 6:
+        elif act == "battery":
             next_battery(cfg)
-        elif i == 7:
+        elif act == "refresh":
             cfg["refresh"] = "soft" if cfg.get("refresh") == "full" else "full"
             C.save(cfg)
-        elif i == 8:
+        elif act == "sync":
             sync_time()
-        elif i == 9:
+        elif act == "home":
             return "home"
 
 

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""時計アプリの「言葉」の表示に使うフォント（VLW）を作る。リポジトリのルートで実行する。
+
+  python3 tools/make_clock_fonts.py
+
+- 言い回し（apps/clock/words.py）に出てくる字だけを入れる（32 字ほど）。言い回しを変えたら作り直す。
+- 大きさは SIZES のドット数。時計は欄に収まるいちばん大きいものを使う。
+- フォントは Google Fonts のリポジトリから取ってくる（どれも SIL Open Font License 1.1）。
+  取ってきたものは build/fonts-cache/ に置き、次からはそれを使う。
+- 出力: apps/clock/fonts/<id>-<大きさ>.vlw、<id>-OFL.txt（ライセンス）、fonts.json（一覧）
+
+VLW は M5GFX の loadFont() で読める形式（web/convert.js の makeVlw と同じ書き方）。
+"""
+
+import json
+import struct
+import sys
+import urllib.request
+from pathlib import Path
+
+from PIL import ImageFont
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "apps/clock/fonts"
+CACHE = ROOT / "build/fonts-cache"
+BASE = "https://raw.githubusercontent.com/google/fonts/main/ofl/"
+SIZES = (32, 48, 72, 96)
+
+# (id, 表示名, フォントのパス, ライセンスのパス, 太さ（可変フォントのとき）)
+FONTS = (
+    ("gothic", "ゴシック", "notosansjp/NotoSansJP[wght].ttf", "notosansjp/OFL.txt", 600),
+    ("mincho", "明朝", "notoserifjp/NotoSerifJP[wght].ttf", "notoserifjp/OFL.txt", 600),
+    ("maru", "丸ゴシック", "zenmarugothic/ZenMaruGothic-Medium.ttf", "zenmarugothic/OFL.txt", None),
+    ("klee", "手書き風", "kleeone/KleeOne-SemiBold.ttf", "kleeone/OFL.txt", None),
+    ("dot", "ドット風", "dotgothic16/DotGothic16-Regular.ttf", "dotgothic16/OFL.txt", None),
+)
+
+
+def fetch(rel):
+    path = CACHE / rel.replace("/", "__")
+    if not path.exists():
+        CACHE.mkdir(parents=True, exist_ok=True)
+        url = BASE + rel.replace("[", "%5B").replace("]", "%5D")
+        print("download:", url)
+        with urllib.request.urlopen(url) as r:
+            path.write_bytes(r.read())
+    return path
+
+
+def charset():
+    sys.path.insert(0, str(ROOT / "apps/clock"))
+    import words
+
+    return sorted(set("".join(words.all_phrases())))
+
+
+def make_vlw(font, size, chars):
+    """PIL のフォントから VLW を作る（8 ビットの濃淡つき、字コードの順）。"""
+    ascent = max(1, -font.getbbox("d", anchor="ls")[1])
+    descent = max(0, font.getbbox("p", anchor="ls")[3])
+    glyphs = []
+    for ch in chars:
+        code = ord(ch)
+        adv = max(0, min(255, round(font.getlength(ch))))
+        mask, (ox, oy) = font.getmask2(ch, mode="L", anchor="ls")
+        w, h = mask.size
+        if w == 0 or h == 0:
+            glyphs.append((code, 0, 0, adv, 0, 0, b""))
+            continue
+        bits = bytes(mask)
+        dx = max(-128, min(127, ox))
+        dy = -oy  # 基準線から字の上端まで
+        glyphs.append((code, h, w, adv, dy, dx, bits))
+    glyphs.sort()
+    out = bytearray(struct.pack(">6i", len(glyphs), 11, size, 0, ascent, descent))
+    for code, h, w, adv, dy, dx, bits in glyphs:
+        out += struct.pack(">7i", code, h, w, adv, dy, dx, 0)
+    for g in glyphs:
+        out += g[6]
+    return bytes(out)
+
+
+def main():
+    chars = charset()
+    print("chars (%d): %s" % (len(chars), "".join(chars)))
+    OUT.mkdir(parents=True, exist_ok=True)
+    listing = []
+    for fid, name, rel, lic, weight in FONTS:
+        path = fetch(rel)
+        (OUT / ("%s-OFL.txt" % fid)).write_bytes(fetch(lic).read_bytes())
+        total = 0
+        for size in SIZES:
+            font = ImageFont.truetype(str(path), size)
+            if weight is not None:
+                font.set_variation_by_axes([weight])
+            data = make_vlw(font, size, chars)
+            (OUT / ("%s-%d.vlw" % (fid, size))).write_bytes(data)
+            total += len(data)
+        listing.append({"id": fid, "name": name, "sizes": list(SIZES)})
+        print("%s (%s): %d KB" % (fid, name, total // 1024))
+    (OUT / "fonts.json").write_text(json.dumps({"fonts": listing}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
