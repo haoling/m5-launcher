@@ -36,8 +36,9 @@ def skip_blank(buf, i):
 class Layout:
     """width は 1 行の長さ、rows は 1 ページの行数。
 
-    縦書きのときは width が列の高さ、rows が列の数で、measure に字（str）の縦の送り幅を
-    返す関数（vertical.Vertical.advance）を渡す。
+    縦書きのときは width が列の高さ、rows が列の数（縦書き用のフォントは送り幅が縦の
+    送りになっているので、横書きと同じように割れる）。measure を渡すと、字（str）の
+    送り幅をそれで測る（省略すると今のフォントの textWidth）。
     """
 
     def __init__(self, width, rows, font, measure=None):

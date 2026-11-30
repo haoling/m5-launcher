@@ -17,7 +17,6 @@ import images
 import layout
 import state
 import ui
-import vertical
 
 FULL_REFRESH = 10  # 電子ペーパーは、このページ数ごとにきれいに描き直す（残像を消す）
 
@@ -118,18 +117,27 @@ class Reader:
         if key is None and state.get("font"):
             key = "builtin:%d" % state.get("font")  # 前の版の設定
         self.font = None
-        self.vertical = bool(state.get("vertical"))
+        # 縦書きかは本で決まる（変換するときに選ぶ）。縦書き用のフォントを同梱した .m5b だけ
+        self.vertical = getattr(book, "writing", "") == "vertical" and any(
+            isinstance(f, fonts.Vlw) for f in self.opts
+        )
         self.bold = bool(state.get("bold"))
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
         self._next = None
         self._pre = None
         self._pre_prev = None
+        self._header_done = False  # キャンバスに上の端を描いてあるか
+        self._bat = None
+        self._bat_t = None
         self.tdraw = (0, 0, 0)
         # 時差の設定（microSD の launcher.json）はここで読んでおく。ページを描いている間
         # （startWrite 中）に microSD を読むと、画面と同じ SPI バスを取り合って止まるため
         ui.utc_offset()
         self.clock = None
         if not self._try_font(fonts.pick(self.opts, key, 24 if ui.PAPER else 16)):
+            # 同梱フォントを読み込めなければ、内蔵フォントの横書きにする
+            self.vertical = False
+            self.opts = [fonts.Builtin(size) for size in fonts.BUILTIN_SIZES]
             self._try_font(fonts.pick(self.opts, "builtin:16", 16))
         sec, off = state.position(path)
         if not (0 <= sec < book.count):
@@ -151,13 +159,13 @@ class Reader:
         # 上にヘッダー（題名・電池・電源ボタン）を置く
         self.top = s.header_h + (s.margin // 2 if ui.PAPER else 4)
         height = s.h - self.top - self.foot_h
+        self.fh = fh
         if self.vertical:
-            # 縦書き: 列の高さが 1 行の長さ、列の数が行数
-            self.vert = vertical.Vertical(self.font, fh, self.bold)
+            # 縦書き: 列の高さが 1 行の長さ、列の数が行数。縦書き用のフォントは送り幅が
+            # 縦の送りになっているので、横書きと同じように割れる
             cols = max(1, (s.w - s.margin * 2) // self.line_h)
-            self.layout = layout.Layout(height, cols, self.font, self.vert.advance)
+            self.layout = layout.Layout(height, cols, self.font)
         else:
-            self.vert = None
             self.layout = layout.Layout(s.w - s.margin * 2, max(1, height // self.line_h), self.font)
         self.chains = {}
 
@@ -347,8 +355,13 @@ class Reader:
             ui.begin(mode)
         # キャンバスに描く間は画面に触らない（startWrite しない）。M5Paper の startWrite は、
         # 前のページの書き換えが終わるのを待つことがあるので、送るときだけにする
-        g.fillScreen(s.bg)
-        self._header(g)
+        if direct or not self._header_done:
+            g.fillScreen(s.bg)
+            self._header(g)
+            self._header_done = not direct
+        else:
+            # 上の端（題名・電源ボタン）はどのページも同じなので、キャンバスに残っているものを使う
+            g.fillRect(0, s.header_h, s.w, s.h - s.header_h, s.bg)
         self._footer(g)
         t1 = time.ticks_ms()
         # 本文は最後に描く（本文のフォントを設定したままにして、次のページを割るときに読み込み直さない）
@@ -378,15 +391,23 @@ class Reader:
         """縦書き: 列を右から左へ、字を上から下へ置く。"""
         s = self.s
         g = ui.page_gfx()
-        vt = self.vert
         colw = self.line_h
-        g.setTextColor(s.fg, s.fg)  # 背景は透明（句読点を右上に寄せても前の字を消さない）
+        # キャンバスを右に 90 度回すと、横に描いた 1 行が画面では上から下への 1 列になり、
+        # 次の行（y が増える方）は画面では左になる。縦書き用のフォントは漢字などを左に
+        # 90 度回してあるので、画面では立って見える
+        g.setRotation(1)
+        y0 = s.margin + (colw - self.fh) // 2
         for k, (a, e) in enumerate(pg.lines):
-            colx = s.w - s.margin - (k + 1) * colw
-            y = self.top
-            for ch in _clean(_decode(b[a:e])):
-                vt.draw(ch, colx, colw, y, s.fg)
-                y += vt.advance(ch)
+            if e > a:
+                text = _clean(_decode(b[a:e]))
+                y = y0 + k * colw
+                # 背景は透明で描く（、。を枠の右上に寄せた字形は前の字に重なるので、
+                # 背景を塗ると前の字を消してしまう）
+                g.setTextColor(s.fg, s.fg)
+                g.drawString(text, self.top, y)
+                if self.bold:
+                    g.drawString(text, self.top, y + 1)
+        g.setRotation(0)
 
     def _header(self, g):
         """上の端: 題名と電源ボタン（ランチャーと同じ位置）。"""
@@ -418,7 +439,7 @@ class Reader:
             g.setTextColor(s.fg, s.bg)
             g.drawString(self.clock, x, y)
             x += g.textWidth(self.clock) + gap * 3
-        bat = gfx.battery()
+        bat = self.battery()
         if bat is not None:
             x = _battery_icon(g, x, y, fh, bat, s.sub, s.bg) + gap
             g.setTextColor(s.fg, s.bg)
@@ -427,6 +448,14 @@ class Reader:
         g.setTextColor(s.sub, s.bg)
         g.drawRightString(prog, s.w - s.margin, y)
         _book_icon(g, s.w - s.margin - g.textWidth(prog) - gap, y, fh, s.sub)
+
+    def battery(self):
+        """電池残量（%）。読むのに時間がかかるので、1 分に 1 度だけ読む。"""
+        now = time.ticks_ms()
+        if self._bat_t is None or time.ticks_diff(now, self._bat_t) > 60000:
+            self._bat = gfx.battery()
+            self._bat_t = now
+        return self._bat
 
     def _tick(self):
         """待っている間に時計を進める（液晶の Core2 だけ）。分が変わったら下の端だけ描き直す。"""
@@ -471,7 +500,7 @@ class Reader:
             "読書に戻る",
             ("文字を小さく", "文字を大きく"),
             "フォント: " + self.font.label,
-            ("横書きにする" if self.vertical else "縦書きにする", "太字をやめる" if self.bold else "太字にする"),
+            ("向き: %d°" % (ui.turn() * 90), "太字をやめる" if self.bold else "太字にする"),
             "先頭へ",
             ("10% 戻る", "10% 進む"),
             "ファイル一覧へ",
@@ -490,8 +519,10 @@ class Reader:
         elif i == 3:
             self.set_font(self.choose_font())
         elif i == 4:
-            self.vertical = not self.vertical
-            state.put("vertical", self.vertical)
+            # 画面を 90 度回す（キャンバスも作り直すので、上の端から描き直す）
+            ui.set_turn(ui.turn() + 1)
+            self.s = ui.screen()
+            self._header_done = False
             self._setup()
         elif i == 5:
             self.bold = not self.bold

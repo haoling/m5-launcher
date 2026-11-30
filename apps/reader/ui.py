@@ -14,8 +14,6 @@ LONG_MS = 600  # これより長く触ると長押し（メニュー）
 class Screen:
     def __init__(self):
         lcd = M5.Lcd
-        if PAPER and lcd.width() > lcd.height():
-            lcd.setRotation((lcd.getRotation() + 1) % 4)
         self.w = lcd.width()
         self.h = lcd.height()
         if PAPER:
@@ -44,13 +42,52 @@ class Screen:
 
 S = None
 _page = None  # 本文のページを描くキャンバス（作れなければ M5.Lcd）
+_base = None  # 回していないときの画面の向き（M5.Lcd の rotation）
 
 
 def screen():
-    global S
+    global S, _base
     if S is None:
+        lcd = M5.Lcd
+        if _base is None:
+            if PAPER and lcd.width() > lcd.height():  # Paper はランチャーと同じ縦長を基本にする
+                lcd.setRotation((lcd.getRotation() + 1) % 4)
+            _base = lcd.getRotation()
+            import state
+
+            q = state.get("turn", 0)
+            if q in (1, 2, 3):
+                lcd.setRotation((_base + q) % 4)
         S = Screen()
     return S
+
+
+def turn():
+    """画面の向き（0〜3。90 度ずつ右に回した回数）。"""
+    import state
+
+    q = state.get("turn", 0)
+    return q if q in (0, 1, 2, 3) else 0
+
+
+def set_turn(q):
+    """画面の向きを変える（90 度ずつ）。画面の大きさが変わるので、キャンバスも作り直す。"""
+    global S, _page
+    import fonts
+    import state
+
+    screen()
+    q %= 4
+    state.put("turn", q)
+    M5.Lcd.setRotation((_base + q) % 4)
+    S = Screen()
+    if _page is not None and _page is not M5.Lcd:
+        try:
+            _page.delete()
+        except Exception:  # noqa: BLE001
+            pass
+    _page = None
+    fonts.invalidate()
 
 
 def page_gfx():

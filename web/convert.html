@@ -79,6 +79,7 @@
   <p class="lead">テキスト・EPUB・PDF を、リーダーアプリで軽く読める形式（<code>.m5b</code>）にします。変換はこのブラウザの中だけで行い、ファイルはどこにも送りません。</p>
   <ul class="muted">
     <li>本文は文字のまま入れます。端末で文字の大きさやフォントを変えると、その場で組み直します。</li>
+    <li>縦書きか横書きかは、ここで決めます（縦書きは、縦書き用に字を回したフォントを作るので、端末で速く描けます）。</li>
     <li>フォントは、本で使っている字だけを入れて同梱します（下で選んだ種類と大きさ）。端末に入っているフォント（12 / 16 / 24 ドット）も選べます。</li>
     <li>挿絵や、文字のほとんど無い PDF のページ（スキャン・マンガ）は、画面に合わせた JPEG にします。</li>
   </ul>
@@ -93,6 +94,11 @@
       <label class="btn sub" style="display:inline-block">フォントファイルを足す…<input type="file" id="fontfile" accept=".ttf,.otf,.woff,.woff2" hidden></label>
     </div>
     <div><b>大きさ:</b> <span id="sizes"></span></div>
+    <div><b>書き方:</b>
+      <label><input type="radio" name="writing" value="horizontal" checked> 横書き</label>
+      <label><input type="radio" name="writing" value="vertical"> 縦書き</label>
+      <span class="muted">（端末では切り替えられません。画面の向きは端末のメニューで回せます）</span>
+    </div>
     <div><label><input type="checkbox" id="pdfimages"> PDF はすべてのページを画像にする（図や表が多いとき）</label></div>
     <div class="muted">フォントの見本: <canvas id="preview" width="640" height="56"></canvas></div>
     <div><b>できたら:</b> <select id="sendTo"><option value="">ダウンロードする</option></select>
@@ -195,6 +201,7 @@
     const opt = {
       maxW, maxH,
       pdfImages: $("pdfimages").checked,
+      writing: document.querySelector("input[name=writing]:checked").value,
       fonts: [...document.querySelectorAll("#families input:checked")].map((e) => ({ name: e.value, family: families[e.value] })),
       sizes: [...document.querySelectorAll("#sizes input:checked")].map((e) => Number(e.value)),
     };

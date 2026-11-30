@@ -8,9 +8,10 @@
 #     {"title": 題名, "rtl": 右開きか, "source": 元の種類（"txt" / "epub" / "pdf"）,
 #      "sections": [[位置, 長さ], …],          章ごとの本文（UTF-8。\x01 画像番号 \x02 は画像、\x0c は改ページ）
 #      "images": [[位置, 長さ, 幅, 高さ], …],   画像（JPEG）
-#      "fonts": [{"name": 名前, "size": 大きさ, "off": 位置, "len": 長さ,
-#                 "rot": 縦書き用に回した字形を U+E000〜 に入れた字（vertical.ROT の並び）}, …]}
-#                                              本で使う字だけを入れた VLW フォント
+#      "writing": "horizontal" / "vertical"（縦書きか。変換するときに決める）,
+#      "fonts": [{"name": 名前, "size": 大きさ, "off": 位置, "len": 長さ}, …]}
+#                                              本で使う字だけを入れた VLW フォント。縦書きの本は、
+#                                              縦書き用（漢字などを左に 90 度回した字形）
 #   中身（位置は見出しの後ろからのバイト数）
 
 import json
@@ -36,6 +37,7 @@ class M5Book:
         self.sections = meta.get("sections") or []
         self.images = meta.get("images") or []
         self.fonts = meta.get("fonts") or []
+        self.writing = meta.get("writing") or "horizontal"
         self.count = len(self.sections)
         if not self.count:
             raise ValueError("本文がありません")
