@@ -123,7 +123,8 @@ class Reader:
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
         self._next = None
         self._pre = None
-        self.tdraw = (0, 0)
+        self._pre_prev = None
+        self.tdraw = (0, 0, 0)
         # 時差の設定（microSD の launcher.json）はここで読んでおく。ページを描いている間
         # （startWrite 中）に microSD を読むと、画面と同じ SPI バスを取り合って止まるため
         ui.utc_offset()
@@ -135,6 +136,10 @@ class Reader:
             sec, off = 0, 0
         self.sec = sec
         self.off = off if 0 <= off <= len(self.buf(sec)) else 0
+        # 前回、1 つ前のページの始まりも残してあれば使う（割り方が同じときだけ）
+        prev, sig = state.prev_page(path)
+        if isinstance(prev, int) and sig == self.sig() and 0 <= prev < self.off:
+            self.chain(self.sec)[self.off] = prev
         self.turns = 0
 
     def _setup(self):
@@ -232,13 +237,21 @@ class Reader:
             pg = self.layout.page(self.buf(self.sec), self.off)
         return pg
 
+    def sig(self):
+        """ページの割り方（これが同じなら、ページの区切りも同じ）。"""
+        return "%s|%d" % (self.font.key, 1 if self.vertical else 0)
+
     def prefetch(self, pg):
-        """次のページを先に割っておく（電子ペーパーが書き換わっている間にやれば、
-        次に触ったときに割る時間がかからない）。"""
+        """次のページと前のページを先に割っておく（電子ペーパーが書き換わっている間に
+        やれば、次に触ったときに割る時間がかからない）。"""
         if pg is None or pg.kind != "text":
             return
-        nxt = self.layout.page(self.buf(self.sec), pg.next)
+        b = self.buf(self.sec)
+        nxt = self.layout.page(b, pg.next)
         self._pre = (self.layout, self.sec, pg.next, nxt)
+        p = self.chain(self.sec).get(self.off)  # 前のページの始まりが分かっているときだけ
+        if p is not None:
+            self._pre_prev = (self.layout, self.sec, p, self.layout.page(b, p))
 
     def next(self, pg):
         b = self.buf(self.sec)
@@ -264,6 +277,10 @@ class Reader:
         p = self.layout.prev_start(b, self.off, self.chain(self.sec))
         if p is not None:
             self.off = p
+            pp = self._pre_prev
+            if pp is not None and pp[0] is self.layout and pp[1] == self.sec and pp[2] == p:
+                self._next = pp  # 先に割ってあった前のページを使う
+            self._pre_prev = None
             return True
         pos = self._first(self.sec - 1, -1)
         if pos is None:
@@ -323,11 +340,17 @@ class Reader:
         # ページはキャンバスに描いてから、まとめて画面に送る（ui.page_gfx() を参照）
         g = ui.page_gfx()
         self.clock = ui.clock()  # 描き始める前に（microSD を読むことがあるので）
-        self.tdraw0 = time.ticks_ms()
-        ui.begin("text" if ui.PAPER else "quality")
+        mode = "text" if ui.PAPER else "quality"
+        direct = g is M5.Lcd  # キャンバスを作れなかったときは、画面に直接描く
+        t0 = time.ticks_ms()
+        if direct:
+            ui.begin(mode)
+        # キャンバスに描く間は画面に触らない（startWrite しない）。M5Paper の startWrite は、
+        # 前のページの書き換えが終わるのを待つことがあるので、送るときだけにする
         g.fillScreen(s.bg)
         self._header(g)
         self._footer(g)
+        t1 = time.ticks_ms()
         # 本文は最後に描く（本文のフォントを設定したままにして、次のページを割るときに読み込み直さない）
         self.font.use()
         if self.vertical:
@@ -344,10 +367,12 @@ class Reader:
                         g.setTextColor(s.fg, s.fg)
                         g.drawString(text, s.margin + 1, y)
                 y += self.line_h
-        t = time.ticks_ms()
-        ui.push_page()
+        t2 = time.ticks_ms()
+        if not direct:
+            ui.begin(mode)
+            ui.push_page()
         ui.end()
-        self.tdraw = (time.ticks_diff(t, self.tdraw0), time.ticks_diff(time.ticks_ms(), t))
+        self.tdraw = (time.ticks_diff(t1, t0), time.ticks_diff(t2, t1), time.ticks_diff(time.ticks_ms(), t2))
 
     def _draw_vertical(self, b, pg):
         """縦書き: 列を右から左へ、字を上から下へ置く。"""
@@ -496,7 +521,7 @@ class Reader:
         return opts[i] if i is not None else None
 
     def save(self):
-        state.set_position(self.path, self.sec, self.off)
+        state.set_position(self.path, self.sec, self.off, self.chain(self.sec).get(self.off), self.sig())
         state.put("open", True)  # 次にリーダーを起動したら、この本の続きから開く
         state.save()
 
@@ -517,7 +542,8 @@ class Reader:
                 # 遅いときに、どこに時間がかかっているか分かるように出す（ターミナルで見られる）
                 # 触ってから画面を送り終わるまでが turn。prefetch と save はその後
                 print(
-                    "reader: turn %dms (move %d, layout %d, draw %d = render %d + push %d) after: prefetch %d, save %d"
+                    "reader: turn %dms (move %d, layout %d, draw %d = frame %d + text %d + push %d) after: prefetch %d, save %d"
+                    " [%s%s%s]"
                     % (
                         time.ticks_diff(t3, self.t0),
                         time.ticks_diff(t1, self.t0),
@@ -525,8 +551,12 @@ class Reader:
                         time.ticks_diff(t3, t2),
                         self.tdraw[0],
                         self.tdraw[1],
+                        self.tdraw[2],
                         time.ticks_diff(t4, t3),
                         time.ticks_diff(time.ticks_ms(), t4),
+                        self.font.label,
+                        " 縦書き" if self.vertical else "",
+                        " 太字" if self.bold else "",
                     )
                 )
             self.t0 = None

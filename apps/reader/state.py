@@ -55,7 +55,17 @@ def position(path):
     return 0, 0
 
 
-def set_position(path, sec, off):
+def set_position(path, sec, off, prev=None, sig=None):
+    """読んでいる位置を残す。prev は 1 つ前のページの始まり、sig はそのときの割り方
+    （フォントと縦書きか）で、続きから開いたとき、最初に前へ戻るのを速くするのに使う。"""
     pos = [e for e in load().get("pos", []) if e and e[0] != path]
-    pos.insert(0, [path, sec, off])
+    pos.insert(0, [path, sec, off, prev, sig])
     load()["pos"] = pos[:KEEP]
+
+
+def prev_page(path):
+    """set_position で残した (1 つ前のページの始まり, 割り方)。無ければ (None, None)。"""
+    for e in load().get("pos", []):
+        if e and e[0] == path:
+            return (e[3], e[4]) if len(e) >= 5 else (None, None)
+    return None, None
