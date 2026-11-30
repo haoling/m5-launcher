@@ -1,7 +1,9 @@
 # アプリ同期（ファーム内蔵アプリ）
 #
-# GitHub Pages に置いた apps/index.json を読み、この端末で動くアプリを
-# microSD の /apps に入れる・更新する・消す。
+# GitHub Pages に置いた device/files.json を読み、ランチャー本体（/flash の launcher/ と
+# 内蔵アプリ）を最新にする（/flash/installer.py を使う）。続けて apps/index.json を読み、
+# この端末で動くアプリを microSD の /apps に入れる・更新する・消す。
+# ランチャーを更新したときは、終わった後の再起動から新しいランチャーになる。
 #
 # 設定ファイル（microSD）:
 #   /sd/config/wifi.json      {"ssid": "...", "password": "..."}
@@ -239,10 +241,30 @@ def sync_app(base, app):
     return changed
 
 
-def main():
-    if not is_dir("/sd"):
-        con.print("microSD が読めません")
+def update_launcher(base):
+    """ランチャー本体を最新にする。失敗してもアプリの同期は続ける。"""
+    try:
+        import installer
+    except ImportError:
+        # installer.py の無い古いファームでは、ここからは更新できない
+        con.print("ランチャーの更新: このファームでは不可")
+        con.print("（Pages の「ランチャーを更新」で一度入れ直してください）")
         return
+    con.print("ランチャーを確認中…")
+    try:
+        n, version = installer.install(base, lambda s: print("sync:", s))
+    except Exception as e:  # noqa: BLE001
+        con.print("ランチャーの更新に失敗: " + str(e))
+        return
+    if n:
+        con.print("ランチャーを更新しました (%s)" % version)
+        con.print("（終わった後の再起動から新しくなります）")
+    else:
+        con.print("ランチャーは最新です (%s)" % version)
+
+
+def main():
+    sd = is_dir("/sd")
     conf = load_json("/sd/config/launcher.json", {}) or {}
     base = conf.get("repo") or DEFAULT_REPO
     if not base.endswith("/"):
@@ -251,6 +273,12 @@ def main():
     if not connect_wifi():
         con.print("Wi-Fi の設定を確認してください")
         con.print("(/sd/config/wifi.json)")
+        return
+
+    update_launcher(base)
+
+    if not sd:
+        con.print("microSD が読めないので、アプリは同期しません")
         return
 
     con.print("一覧を取得中…")

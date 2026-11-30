@@ -69,7 +69,8 @@
   <p class="lead">M5Core2 / M5Paper 用の MicroPython ランチャーです。アプリは microSD に置き、このページから配信します。</p>
 
   <h2>1. ファームウェアを書き込む</h2>
-  <p>UIFlow2（MicroPython）にランチャーを組み込んだファームを、ブラウザから書き込めます。端末を USB でつないでから、ボタンを押してください。</p>
+  <p>UIFlow2（MicroPython）に起動用の小さなファイルを入れたファームを、ブラウザから書き込めます。端末を USB でつないでから、ボタンを押してください。</p>
+  <p>ランチャー本体はファームに入っていません。<strong>初めて起動したときに Wi-Fi でこのページから取ってくるので、先に下の「2. microSD を用意する」で Wi-Fi の設定を書いた microSD を挿しておいてください。</strong>ランチャーを入れ終わると、続けてアプリ同期が動いてアプリも入ります。</p>
   <div id="unsupported" class="warn" hidden>
     このブラウザは Web Serial に対応していません。パソコンの Chrome か Edge で開いてください。
   </div>
@@ -103,7 +104,7 @@
   </ul>
 
   <h3>ランチャーだけ更新する</h3>
-  <p>ファームを書き込み済みの端末なら、ランチャー（<code>/flash</code> の <code>boot.py</code>・<code>main.py</code>・<code>launcher/</code> と内蔵アプリ）だけを最新にできます。消去はしないので、設定や microSD の中身はそのままです。</p>
+  <p>ふだんは端末の「アプリ同期」でランチャーも最新になります。ここからは USB で、ランチャー（<code>/flash</code> の <code>boot.py</code>・<code>main.py</code>・<code>installer.py</code>・<code>launcher/</code> と内蔵アプリ）を最新にできます（アプリ同期でランチャーを更新できない古いファームのときや、Wi-Fi が使えないとき）。消去はしないので、設定や microSD の中身はそのままです。</p>
   <p><button class="btn" id="update-btn">ランチャーを更新</button></p>
   <pre class="log" id="update-log" hidden></pre>
   <ul class="muted">
@@ -135,13 +136,13 @@
   <h2>2. microSD を用意する</h2>
   <ol>
     <li>FAT32 でフォーマットした microSD を用意します。</li>
-    <li>Wi-Fi の設定を <code>/config/wifi.json</code> に書きます（同期アプリが使います）。
+    <li>Wi-Fi の設定を <code>/config/wifi.json</code> に書きます（初回起動と同期アプリが使います。初回起動には必須です）。
 <pre>{
   "ssid": "お使いの Wi-Fi の名前",
   "password": "パスワード"
 }</pre>
     </li>
-    <li>端末に挿して起動し、ランチャーから「アプリ同期」を起動すると、下のアプリが <code>/apps</code> に入ります。</li>
+    <li>端末に挿して起動すると、初回はランチャーを取ってきた後、アプリ同期が動いて下のアプリが <code>/apps</code> に入ります。2 回目からは、ランチャーから「アプリ同期」を起動すると、ランチャーとアプリが最新になります。</li>
   </ol>
   <p class="muted">アプリは手で <code>/apps/&lt;アプリID&gt;/</code> に置いても動きます（<code>app.json</code> と <code>main.py</code> が必要）。</p>
 

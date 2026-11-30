@@ -5,8 +5,26 @@ M5Core2 / M5Paper 用の MicroPython ランチャーです。
 - アプリは microSD に置き、ランチャーから起動します。
 - アプリは GitHub Pages から配信し、端末側の「アプリ同期」で取り込みます。
 - まだ MicroPython を書き込んでいない端末にも、同じ Pages の Webフラッシャーからファームを書き込めます。
+- ランチャー本体も Pages から配信します。ファームには入れず、端末が初回起動時に Wi-Fi で取ってきます。その後は「アプリ同期」でアプリと一緒に更新します。
 
-ファームは [UIFlow2（uiflow-micropython）](https://github.com/m5stack/uiflow-micropython) をそのままビルドし、ランチャーをユーザー領域（`/flash`）に入れたものです。
+ファームは [UIFlow2（uiflow-micropython）](https://github.com/m5stack/uiflow-micropython) をそのままビルドし、ユーザー領域（`/flash`）に起動用の小さなファイル（`boot.py`・`main.py`・`installer.py`）だけを入れたものです。ランチャーを書き換えてもファームを作り直さずに済むようにしています（ファームのビルドは時間がかかるため）。
+
+## 初回起動
+
+ファームを書き込んだ直後は、ランチャー本体が入っていません。初めて起動すると `installer.py` が動き、次の順に進みます。
+
+1. Wi-Fi につなぐ（**必須**）。設定は microSD の `/config/wifi.json`、無ければ UIFlow2 が本体に残した Wi-Fi 設定を使います。どちらも無いときは書き方を画面に出し、画面を触る・ボタンを押すともう一度試します。
+2. 配信元（`/config/launcher.json` の `repo`、省略時は `https://haoling.github.io/m5-launcher/`）の `device/files.json` にあるファイル（ランチャー本体と、アプリ同期などの内蔵アプリ）を `/flash` に入れる。
+3. 再起動して、続けてアプリ同期を起動する（microSD のアプリが入ります）。
+
+- 初回起動の画面は文字を出すだけの簡単なもので、Grove ログなどの特別な機能は使えません（ランチャーが入ってからの機能です）。
+- ランチャーが更新の途中で壊れて読み込めなくなったときも、起動時に同じ手順で入れ直します。
+
+## ランチャーの更新
+
+アプリ同期を起動すると、まず配信元の `device/files.json` と `/flash` のファイルを比べ、変わったものだけを取ってきてランチャー本体と内蔵アプリを置き換えます（全部をハッシュで確かめてから置き換えるので、途中で失敗しても元のランチャーは残ります）。新しいランチャーは、同期が終わった後の再起動から使われます。入っている版は `/flash/.launcher.json` に残ります。
+
+- `installer.py` の無い、この仕組みより前のファームでは、アプリ同期からはランチャーを更新できません。一度 Pages の「ランチャーを更新」を使うか、ファームを書き直してください。
 
 ## 画面と操作
 
@@ -26,9 +44,10 @@ M5Core2 / M5Paper 用の MicroPython ランチャーです。
 ## リポジトリの構成
 
 ```
-device/            端末の /flash に入るもの
+device/            端末の /flash に入るもの（ファームに入るのは boot.py・main.py・installer.py だけ）
   boot.py          UIFlow2 の起動メニューを出さない（起動を速くするため）
-  main.py          ランチャーを呼ぶだけ
+  main.py          ランチャーを呼ぶだけ（ランチャーが無ければ installer.py を呼ぶ）
+  installer.py     初回起動でランチャーを取ってくる・アプリ同期からランチャーを更新する
   launcher/        ランチャー本体
     __init__.py    入口（最低限のモジュールだけ読み込む）
     core.py        端末の判別・microSD・アプリ一覧・起動
@@ -38,7 +57,7 @@ device/            端末の /flash に入るもの
     gfx.py         描画の小物
     grovelog.py    Grove（Port A）へログを流す（送る側。アプリからも使える）
     groveguide.py  Grove ログのつなぎ方と注意の画面（本体情報と Grove ログアプリが使う）
-apps/<id>/         アプリ（"builtin": true のものはファームに同梱、それ以外は Pages で配信）
+apps/<id>/         アプリ（"builtin": true のものはランチャーと一緒に /flash へ、それ以外は microSD へ。どちらも Pages で配信）
 web/               Pages のトップ（Webフラッシャーとアプリ一覧、リーダー用の本の変換ページ、画像の変換ページ、端末へ送るページ）
 workers/inbox/     受け取り箱の Worker（Cloudflare Workers + KV。ブラウザから端末へファイルを送る）
 firmware/          ファームのビルド（uiflow-version.txt で UIFlow2 の版を固定）
@@ -81,7 +100,7 @@ apps/memo/
 | `order` | 並び順（小さいほど先。既定 100）。`/config/apps.json` に無いアプリを足すときの順番に使う |
 | `entry` | 起動ファイル（既定 `main.py`。`.mpy` も可） |
 | `icon` | アイコンのファイル名（既定 `icon.png`） |
-| `builtin` | `true` ならファームに同梱し、Pages では配信しない |
+| `builtin` | `true` ならランチャーと一緒に `/flash/apps` に入れる（初回起動とランチャーの更新で入る）。アプリ一覧（`apps/index.json`）には載らない |
 
 アプリの作法:
 
@@ -162,7 +181,7 @@ Shift_JIS の変換表 `apps/reader/sjis.bin` は `tools/make_sjis_table.py` で
 - 時計から抜けられなくなったときは、ダイヤルの上か下を押したまま電源を入れる（リセットする）と、続きから起動せずにランチャーが出ます。アラームで起きた後に描く途中で固まると、ウォッチドッグが 2 分でリセットし、その回は描かずに電源を切ります。それが 3 回続いたら、時計をやめてランチャーに戻ります。
 - 起きた理由・仕掛けたアラーム・電源を切ったこと・エラー・描画の途中の手順を print します（microSD には書きません）。Grove ログをオンにして受信アプリで見るか、USB でつないで見てください。ウォッチドッグでリセットされたときは、止まっていた手順も出します。
 - 言葉の字体は、言い回しに出る字（32 字ほど）だけを入れた VLW フォントを `apps/clock/fonts/` に同梱しています。`tools/make_clock_fonts.py` が Google Fonts のリポジトリからフォントを取ってきて作ります（Noto Sans JP・Noto Serif JP・Zen Maru Gothic・Klee One・DotGothic16。どれも SIL Open Font License 1.1 で、ライセンスは同じフォルダの `*-OFL.txt`）。言い回し（`apps/clock/words.py`）を変えて新しい字が出るようにしたら、このスクリプトで作り直してください。
-- ランチャーの「続きから起動する」仕組みを使うので、ランチャーも新しくしてください（ファームを書き直すか、Pages の「ランチャーを更新」）。
+- ランチャーの「続きから起動する」仕組みを使うので、ランチャーも新しくしてください（アプリ同期か、Pages の「ランチャーを更新」）。
 - M5Paper のファームは、起動の最初（UIFlow2 の `board_init()`）で次の 2 つをしないようにしてあります（`firmware/paper-boot.sh`）。どちらもランチャーがふつうに起動するときに行い、続きから起動するアプリ（時計）のときは行いません。
   - 画面を消す: UIFlow2 は画面全体を白→黒→白と書き換えるので、古いファームのままだと時計が起きるたびに画面全体が点滅します。
   - RTC の割り込みの設定と「アラームが鳴った」印を消す: 時計アプリはこの印で、アラームで電源が入ったのか、ダイヤルや USB で入ったのかを見分けます。古いファームのままだと時刻から推し量るので、次の更新の少し前にダイヤルで電源を入れると、メニューを出さずに時計に戻ってしまうことがあります。
@@ -335,7 +354,7 @@ pip install mpremote
 tools/push.sh launcher
 ```
 
-`main` に入った後なら、Pages の「ランチャーを更新」ボタンでも同じことができます（Chrome / Edge の Web Serial を使い、`device/files.json` のファイルを raw REPL で書き込みます。中身は `web/flash-update.js`）。
+`main` に入った後なら、端末のアプリ同期か、Pages の「ランチャーを更新」ボタンでも同じことができます（Chrome / Edge の Web Serial を使い、`device/files.json` のファイルを raw REPL で書き込みます。中身は `web/flash-update.js`）。
 
 アプリを microSD に入れて、そのまま動かすとき:
 
@@ -343,7 +362,7 @@ tools/push.sh launcher
 tools/push.sh run hello
 ```
 
-`main` に push すると、GitHub Actions がファームのビルドと Pages の更新を行います。ファームは `device/`・内蔵アプリ・`firmware/` が変わったときだけ作り直します。
+`main` に push すると、GitHub Actions がファームのビルドと Pages の更新を行います。ファームは `device/boot.py`・`device/main.py`・`device/installer.py`・`firmware/` が変わったときだけ作り直します。ランチャー本体（`device/launcher/`）や内蔵アプリを変えてもファームは作り直さず、端末にはアプリ同期で届きます。
 
 ## GitHub Pages の設定
 

@@ -3,10 +3,11 @@
 #
 #   firmware/overlay.sh <fs/user のパス>
 #
-# /flash/boot.py           起動メニューを出さない boot.py
-# /flash/main.py           ランチャーを呼ぶだけの main.py
-# /flash/launcher/         ランチャー本体
-# /flash/apps/<id>/        内蔵アプリ（app.json に "builtin": true のもの）
+# ファームに入れるのは起動に要る 3 つだけ:
+#   /flash/boot.py       起動メニューを出さない boot.py
+#   /flash/main.py       ランチャーを呼ぶ。無ければ installer.py を呼ぶ
+#   /flash/installer.py  初回起動で、ランチャー本体と内蔵アプリを Wi-Fi で配信元から取ってくる
+# ランチャー本体（launcher/）と内蔵アプリはファームに入れない（変えてもファームを作り直さないため）。
 set -euo pipefail
 
 DEST="$1"
@@ -14,14 +15,5 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 mkdir -p "$DEST/apps"
 rm -f "$DEST/apps/helloworld.py"   # UIFlow2 のサンプルは使わない
-cp "$ROOT/device/boot.py" "$ROOT/device/main.py" "$DEST/"
-rm -rf "$DEST/launcher"
-cp -r "$ROOT/device/launcher" "$DEST/launcher"
-find "$DEST/launcher" -name '__pycache__' -prune -exec rm -rf {} +
-
-"$ROOT/firmware/builtin-apps.sh" | while read -r app; do
-  id="$(basename "$app")"
-  rm -rf "$DEST/apps/$id"
-  cp -r "$ROOT/$app" "$DEST/apps/$id"
-  echo "builtin app: $id"
-done
+rm -rf "$DEST/launcher" "$DEST/apps/sync"   # 以前のビルドで入れたもの
+cp "$ROOT/device/boot.py" "$ROOT/device/main.py" "$ROOT/device/installer.py" "$DEST/"
