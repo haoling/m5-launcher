@@ -1,0 +1,7 @@
+{
+  "apps": [
+    {"id": "sync", "name": "アプリ同期", "hidden": false},
+    {"id": "reader", "name": "リーダー", "hidden": false},
+    {"id": "hello", "name": "ハロー", "hidden": true}
+  ]
+}

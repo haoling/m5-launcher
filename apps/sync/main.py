@@ -9,6 +9,9 @@
 #   /sd/config/launcher.json  {"repo": "https://<user>.github.io/<repo>/"}  ※省略可
 #
 # wifi.json が無ければ、UIFlow2 が NVS に保存した Wi-Fi 設定を使う。
+#
+# ついでに、配信元の応答の Date ヘッダーで本体の時計を合わせる（RTC にも書き込まれる）。
+# 合わせた時刻は NVS（m5launcher の "clock"）に残し、本体情報で表示する。
 
 import hashlib
 import json
@@ -127,9 +130,11 @@ def http_get(url):
     return r
 
 
-def fetch_json(url):
+def fetch_json(url, on_headers=None):
     r = http_get(url)
     try:
+        if on_headers is not None:
+            on_headers(getattr(r, "headers", None) or {})
         return r.json()
     finally:
         r.close()
@@ -157,6 +162,52 @@ def download(url, path, sha256):
     if exists(path):
         os.remove(path)
     os.rename(tmp, path)
+
+
+# ---------------------------------------------------------------- 時計
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def parse_http_date(text):
+    """"Sun, 29 Nov 2026 14:25:33 GMT" を UTC の秒（time.mktime と同じ基準）にする。"""
+    parts = text.split()
+    day = int(parts[1])
+    month = _MONTHS.index(parts[2]) + 1
+    year = int(parts[3])
+    h, m, s = (int(x) for x in parts[4].split(":"))
+    return time.mktime((year, month, day, h, m, s, 0, 0))
+
+
+def set_clock(headers):
+    """応答の Date ヘッダーで時計を合わせる。失敗しても同期は続ける。"""
+    try:
+        date = None
+        for k in headers:
+            if k.lower() == "date":
+                date = headers[k]
+        if not date:
+            return
+        utc = parse_http_date(date)
+        diff = utc - time.time()
+        was_set = time.gmtime()[0] >= 2024
+        if not was_set or abs(diff) >= 2:
+            import machine
+
+            t = time.gmtime(utc)
+            # (年, 月, 日, 曜日, 時, 分, 秒, マイクロ秒)。UTC で渡すと RTC にも書き込まれる
+            machine.RTC().datetime((t[0], t[1], t[2], t[6], t[3], t[4], t[5], 0))
+        import esp32
+
+        nvs = esp32.NVS("m5launcher")
+        nvs.set_blob("clock", str(utc).encode())
+        nvs.commit()
+        if not was_set:
+            con.print("時刻を合わせました")
+        elif abs(diff) >= 2:
+            con.print("時刻を合わせました（%d 秒%s）" % (abs(diff), "遅れていた" if diff > 0 else "進んでいた"))
+    except Exception as e:  # noqa: BLE001
+        print("sync: clock:", e)
 
 
 # ---------------------------------------------------------------- 同期
@@ -225,7 +276,7 @@ def main():
     if sync_clock():
         con.print("時計を合わせました")
     con.print("一覧を取得中…")
-    index = fetch_json(base + "apps/index.json")
+    index = fetch_json(base + "apps/index.json", set_clock)
     dev = launcher.device()
     apps = [a for a in index["apps"] if not a.get("devices") or dev in a["devices"]]
     makedirs(SD_APPS)

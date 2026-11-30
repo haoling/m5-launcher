@@ -110,6 +110,101 @@ def list_apps(dev):
             apps[meta["id"]] = meta
     result = list(apps.values())
     result.sort(key=lambda a: (a.get("order", 100), a["name"]))
+    return _apply_layout(result)
+
+
+# ---------------------------------------------------------------- 並び順と非表示
+#
+# /sd/config/apps.json でアプリの並び順と非表示を決める:
+#   {"apps": [{"id": "sync", "name": "アプリ同期", "hidden": false}, ...]}
+# - 配列の順に表示する。"hidden": true のアプリは出さない。
+# - 配列に無いアプリは、app.json の order の順で後ろに足して表示し、ファイルを書き直す。
+# - 配列にあって今は入っていないアプリは、設定を残したまま飛ばす。
+# - "name" は人が読むためのもので、読むときは使わない（書き直すときに今の名前にする）。
+# - 要素は "sync" のような文字列だけでもよい（書き直すと上の形になる）。
+
+LAYOUT_FILE = SD_MOUNT + "/config/apps.json"
+
+
+def _load_layout():
+    """[{"id": ..., ...}, ...] を返す。ファイルが無いか壊れていれば None。"""
+    try:
+        with open(LAYOUT_FILE) as f:
+            conf = json.load(f)
+    except (OSError, ValueError):
+        return None
+    items = conf.get("apps") if isinstance(conf, dict) else conf
+    if not isinstance(items, list):
+        return None
+    result = []
+    seen = set()
+    for it in items:
+        if isinstance(it, str):
+            it = {"id": it}
+        if not isinstance(it, dict) or not isinstance(it.get("id"), str):
+            continue
+        if it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        result.append(it)
+    return result
+
+
+def _entry_json(it):
+    # MicroPython の dict は順番を保たないので、id・name・hidden の順に自分で並べる
+    parts = ['"id": ' + json.dumps(it["id"])]
+    if "name" in it:
+        parts.append('"name": ' + json.dumps(it["name"]))
+    parts.append('"hidden": ' + ("true" if it.get("hidden") else "false"))
+    for k in sorted(it):
+        if k not in ("id", "name", "hidden"):
+            parts.append(json.dumps(k) + ": " + json.dumps(it[k]))
+    return "{" + ", ".join(parts) + "}"
+
+
+def _save_layout(items):
+    if not _is_dir(SD_MOUNT):
+        return
+    try:
+        os.mkdir(SD_MOUNT + "/config")
+    except OSError:
+        pass
+    text = '{\n  "apps": [\n    ' + ",\n    ".join(_entry_json(it) for it in items) + "\n  ]\n}\n"
+    try:
+        with open(LAYOUT_FILE, "w") as f:
+            f.write(text)
+        print("launcher: wrote", LAYOUT_FILE)
+    except OSError as e:
+        print("launcher: cannot write", LAYOUT_FILE, e)
+
+
+def _apply_layout(apps):
+    """apps（order 順）を apps.json の順に並べ替え、非表示のものを除く。"""
+    if not _is_dir(SD_MOUNT):
+        return apps  # microSD が無ければ設定も無いので、そのまま
+    items = _load_layout()
+    changed = items is None
+    if items is None:
+        items = []
+    by_id = {a["id"]: a for a in apps}
+    listed = set()
+    for it in items:
+        listed.add(it["id"])
+        a = by_id.get(it["id"])
+        if a is not None and it.get("name") != a["name"]:
+            it["name"] = a["name"]
+            # 名前だけの違いでは書き直さない（毎回書かないように）
+    for a in apps:
+        if a["id"] not in listed:
+            items.append({"id": a["id"], "name": a["name"], "hidden": False})
+            changed = True
+    if changed:
+        _save_layout(items)
+    result = []
+    for it in items:
+        a = by_id.get(it["id"])
+        if a is not None and not it.get("hidden"):
+            result.append(a)
     return result
 
 
@@ -141,6 +236,59 @@ def set_last(app_id):
     nvs.commit()
 
 
+# ---------------------------------------------------------------- 次の起動で続けるアプリ
+#
+# 時計のように「電源を切って、RTC のアラームで電源が入ったら続きをする」アプリのため。
+# set_resume(id) しておくと、次に電源が入ったときランチャーの画面を出さずにそのアプリを
+# 起動する（画面も消さない）。起動するときに消すので、毎回 set_resume し直すこと
+# （アプリが落ち続けても、次の起動では普通のランチャーに戻れるように）。
+
+
+def set_resume(app_id):
+    import esp32
+
+    nvs = esp32.NVS(_NVS_NS)
+    if app_id:
+        nvs.set_blob("resume", app_id.encode())
+    else:
+        try:
+            nvs.erase_key("resume")
+        except OSError:
+            return
+    nvs.commit()
+
+
+def take_resume():
+    """続けるアプリの id を返し、記録は消す。無ければ None。"""
+    import esp32
+
+    buf = bytearray(64)
+    try:
+        n = esp32.NVS(_NVS_NS).get_blob("resume", buf)
+    except OSError:
+        return None
+    set_resume(None)
+    return buf[:n].decode() or None
+
+
+def find_app(app_id, dev):
+    """id のアプリを探す（microSD を優先）。見つからないか、この端末で動かなければ None。"""
+    for base in (SD_APPS, FLASH_APPS):
+        meta = _load_app(base, app_id)
+        if meta is not None:
+            devs = meta.get("devices")
+            return None if devs and dev not in devs else meta
+    return None
+
+
+_resumed = False
+
+
+def resumed():
+    """set_resume で続きとして起動されたなら True（ランチャーから選んだときは False）。"""
+    return _resumed
+
+
 # ---------------------------------------------------------------- 起動と終了
 
 
@@ -156,11 +304,16 @@ def home():
     machine.reset()
 
 
-def launch(app):
-    """アプリを実行する。終わったらランチャーへ戻る。"""
-    global _current_app
+def launch(app, resume=False):
+    """アプリを実行する。終わったらランチャーへ戻る。
+
+    resume なら set_resume の続きとして起動する（画面は消さない）。
+    """
+    global _current_app, _resumed
     _current_app = app
-    set_last(app["id"])
+    _resumed = resume
+    if not resume:
+        set_last(app["id"])
 
     # アプリや _show_error が使うサブモジュールは chdir の前に読み込んでおく
     # （launcher が相対パスで読み込まれていると、chdir 後は見つからないため）
@@ -170,7 +323,8 @@ def launch(app):
     entry = app["entry"]
     sys.path.insert(0, d)
     os.chdir(d)
-    M5.Lcd.clear()
+    if not resume:
+        M5.Lcd.clear()
     gc.collect()
 
     try:
