@@ -99,12 +99,25 @@ LOG_PATH = "/sd/clock_log.txt"
 LOG_MAX = 16 * 1024
 
 
-def log(msg):
-    """/sd/clock_log.txt に 1 行書き足す（電池で動いているときの様子を後から見るため）。
+def grove_on():
+    """Grove ログ（launcher/grovelog.py）で print を外へ送っているなら True。"""
+    try:
+        from launcher import grovelog
 
-    大きくなったら古い半分を捨てる。書けなくても何もしない。
+        return grovelog.started()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def log(msg):
+    """ログを 1 行出す。
+
+    Grove ログがオンなら print だけ（Grove へ流れる）。オフなら /sd/clock_log.txt にも書き足す
+    （電池で動いているときの様子を後から見るため。大きくなったら古い半分を捨てる）。
     """
     print("clock:", msg)
+    if grove_on():
+        return
     try:
         t = time.gmtime()
         line = "%04d-%02d-%02d %02d:%02d:%02d UTC %s\n" % (t[0], t[1], t[2], t[3], t[4], t[5], msg)
