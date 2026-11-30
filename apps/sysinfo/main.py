@@ -1,8 +1,10 @@
 # 本体情報: 本体・電池・メモリ・保存領域・ソフトの情報を表示する
 #
-# 1 画面に収まらないとき（Core2）はページに分ける。
-#   Core2: A 前のページ / C 次のページ / B ランチャーへ。画面を触ると次へ（最後なら戻る）
-#   Paper: ダイヤル上 前 / 下 次 / 押し込み ランチャーへ。画面を触ると次へ（最後なら戻る）
+# 1 画面に収まらないとき（Core2）はページに分ける。最後のページは「Grove ログ」（launcher/groveguide.py）で、
+# Grove（Port A）へのログ送信をオン / オフする。
+#   Core2: A 前のページ / C 次のページ / B ランチャーへ。画面を触ると次へ
+#   Paper: ダイヤル上 前 / 下 次 / 押し込み ランチャーへ。画面を触ると次へ
+#   Grove ログのページでは、画面を触っても次へ進まない（切り替えボタンだけ反応する）
 
 import esp32
 import gc
@@ -224,6 +226,20 @@ def _last_error():
 safe("最後のエラー", _last_error)
 
 
+def _grove_log():
+    from launcher import grovelog
+
+    return "送る（Port A）" if grovelog.enabled() else "送らない"
+
+
+try:
+    import launcher.groveguide  # noqa: F401
+    HAS_GROVE = True
+except ImportError:  # 古いランチャー
+    HAS_GROVE = False
+show("Grove ログ", _grove_log() if HAS_GROVE else "ランチャーを更新すると使えます")
+
+
 # ---------------------------------------------------------------- 表示
 
 
@@ -279,25 +295,36 @@ def paginate(con):
 
 con = Console(title=TITLE)
 pages = paginate(con)
+total = len(pages) + (1 if HAS_GROVE else 0)
+GROVE = len(pages)  # Grove ログのページの番号（最後）
+PAPER = launcher.device() == "paper"
+HINT = "ダイヤル上下でページ / 押し込みで戻る" if PAPER else "A 前 / C 次 / B 戻る"
 n = 0
 while True:
-    if len(pages) > 1:
-        con = Console(title=TITLE + " %d/%d" % (n + 1, len(pages)))
+    title = TITLE + (" %d/%d" % (n + 1, total) if total > 1 else "")
+    if n == GROVE:
+        from launcher import groveguide
+
+        hint = HINT + (" / ボタンを触って切替" if not PAPER else "")
+        k = groveguide.switch_page(launcher.device(), title + " Grove ログ", hint)
+        if k == 0:
+            break
+        n = (n + k) % total
+        continue
+    con = Console(title=title)
     for line in pages[n]:
         con.print(line)
     con.print("")
-    if len(pages) == 1:
+    if total == 1:
         con.print("押す/触るとランチャーへ戻ります")
-    elif launcher.device() == "paper":
-        con.print("ダイヤル上下でページ / 押し込みで戻る")
     else:
-        con.print("A 前 / C 次 / B 戻る（触ると次へ）")
+        con.print(HINT + ("" if PAPER else "（触ると次へ）"))
     k = wait_key()
-    if len(pages) == 1 or k == 0:
+    if total == 1 or k == 0:
         break
     if k == "touch":
-        if n == len(pages) - 1:
+        if n == total - 1:
             break
         n += 1
     else:
-        n = (n + k) % len(pages)
+        n = (n + k) % total

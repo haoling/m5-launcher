@@ -1,0 +1,7 @@
+{
+  "name": "Grove ログ",
+  "description": "Grove でつないだ別の端末のログを表示する",
+  "version": 2,
+  "devices": ["core2", "paper"],
+  "order": 80
+}

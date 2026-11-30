@@ -15,12 +15,25 @@ def main():
     # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する。
     # RTC の割り込みの「鳴った」印も消さない（時計がアラームで起きたかを見分けるのに使う）
     resume = core.take_resume()
+    from . import grovelog
+
+    cfg = {}
     if resume:
-        M5.begin({"clear_display": False, "disable_rtc_irq": False})
+        cfg["clear_display"] = False
+        cfg["disable_rtc_irq"] = False
+    if grovelog.enabled():
+        # Grove ログの送信がオンなら、Grove の 5V を出さない（M5.begin は既定で出すため）
+        cfg["output_power"] = False
+    if cfg:
+        M5.begin(cfg)
     else:
         M5.begin()
     dev = core.device()
     sd_ok = core.mount_sd(dev)
+    # 本体の設定（本体情報アプリで切り替える）がオンなら、print とエラーを Grove（Port A）へも
+    # 流す。アプリへ移っても続く（アプリは同じ実行の中で動くため）
+    if grovelog.start():
+        print("launcher: grove log on")
     if resume:
         app = core.find_app(resume, dev)
         print("launcher: resume", resume, "found" if app else "not found")

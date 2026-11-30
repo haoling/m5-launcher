@@ -1,6 +1,6 @@
 {
   "name": "本体情報",
   "description": "本体・電池・メモリ・保存領域の状態",
-  "version": 2,
+  "version": 4,
   "devices": ["core2", "paper"]
 }
