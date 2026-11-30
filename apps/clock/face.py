@@ -640,19 +640,24 @@ from words import phrase  # noqa: E402  言い回しは words.py（フォント�
 
 # 言葉の字体。"builtin" は内蔵の 24 ドットのフォント（倍率で大きくする）、それ以外は
 # fonts/ の VLW（tools/make_clock_fonts.py で作る、言い回しに出る字だけを入れたもの）。
-# VLW は microSD から読むので、描き始める前に load_fonts() で読んでおくこと。
+# VLW と字体の一覧は microSD から読むので、描き始める前に load_fonts() で読んでおくこと
+# （画面の書き込み中に microSD を読むと、同じ SPI バスなので固まる）。
 
 _font_list = None
 _font_data = {}  # (id, 大きさ) -> VLW の中身
 
 
+def font_list_builtin():
+    return [("builtin", "内蔵（ドット）", [24, 48, 72, 96])]
+
+
 def font_list():
-    """[(id, 名前, [大きさ])]。先頭は内蔵。"""
+    """[(id, 名前, [大きさ])]。先頭は内蔵。microSD を読むので、画面の書き込み中には呼ばないこと。"""
     global _font_list
     if _font_list is None:
         import json
 
-        _font_list = [("builtin", "内蔵（ドット）", [24, 48, 72, 96])]
+        _font_list = font_list_builtin()
         try:
             with open("fonts/fonts.json") as fp:
                 for it in json.load(fp)["fonts"]:
@@ -670,16 +675,20 @@ def font_name(fid):
 
 
 def _font_sizes(fid):
-    for i, name, sizes in font_list():
+    # 画面の書き込み中にも呼ばれるので、まだ読んでいなければ microSD は読まずに内蔵だけで答える
+    for i, name, sizes in (_font_list or font_list_builtin()):
         if i == fid:
             return sizes
-    return font_list()[0][2]
+    return font_list_builtin()[0][2]
 
 
 def load_fonts(cfg):
     """言葉の表示で使う VLW を読んでおく（使わないものは手放す）。"""
     import gc
 
+    # 字体の一覧も microSD から読むので、ここで読んでおく。画面の書き込み中（_draw_words）に
+    # 初めて読むと、microSD と画面が同じ SPI バスなので固まる（アラームで起きた直後に固まっていた）
+    font_list()
     lay = layout(cfg.get("layout"))
     fid = cfg.get("words_font") or "builtin"
     want = set()
