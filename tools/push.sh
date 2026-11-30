@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 開発用: USB でつないだ端末に、ランチャーやアプリを直接書き込む（mpremote を使う）。
 #
-#   tools/push.sh launcher          ランチャー（/flash の boot.py・main.py・launcher/）
+#   tools/push.sh launcher          ランチャー（/flash の boot.py・main.py・installer.py・launcher/）
 #   tools/push.sh app <id>          アプリを microSD の /sd/apps/<id> へ
 #   tools/push.sh run <id>          アプリを書き込んでから、ランチャーを通さずに実行
 #
@@ -14,7 +14,7 @@ MP=(mpremote)
 case "${1:-}" in
   launcher)
     "${MP[@]}" fs mkdir :/flash/launcher 2>/dev/null || true
-    "${MP[@]}" fs cp "$ROOT/device/boot.py" "$ROOT/device/main.py" :/flash/ \
+    "${MP[@]}" fs cp "$ROOT/device/boot.py" "$ROOT/device/main.py" "$ROOT/device/installer.py" :/flash/ \
       + fs cp "$ROOT"/device/launcher/*.py :/flash/launcher/
     ;;
   app|run)

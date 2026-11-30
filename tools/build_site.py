@@ -7,7 +7,8 @@
   apps/<id>/...             アプリのファイル
   firmware/<device>/        ファーム（firmware.bin、0x0 から書く）
   firmware/info.json        ファームの有無と版（ページ表示用）
-  device/files.json         ランチャー（/flash に入るファイル）の一覧（ページの「ランチャーだけ更新」用）
+  device/files.json         ランチャー（/flash に入るファイル）の一覧（端末の初回起動・アプリ同期・
+                            ページの「ランチャーを更新」が使う）
   device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス）
 
 使い方:
@@ -104,9 +105,13 @@ def build_apps(out):
 
 
 def build_device(out, version):
-    """ファームの /flash に入るファイル（firmware/overlay.sh と同じもの）を並べる。"""
+    """端末の /flash に入るファイル（ランチャー本体と内蔵アプリ）を並べる。
+
+    ファームには boot.py・main.py・installer.py しか入っておらず（firmware/overlay.sh）、残りは
+    端末が初回起動時とアプリ同期でここから取ってくる。
+    """
     files = []  # (/flash からの相対パス, 元ファイル)
-    for name in ("boot.py", "main.py"):
+    for name in ("boot.py", "main.py", "installer.py"):
         files.append((name, ROOT / "device" / name))
     clean = ["launcher"]
     for p in sorted((ROOT / "device" / "launcher").rglob("*")):
