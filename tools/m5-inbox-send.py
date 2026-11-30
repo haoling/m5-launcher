@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""受け取り箱（workers/inbox）へ、PC からファイルを送る。send.html のコマンド版。
+
+Python 3.8 以上の標準ライブラリだけで動く（pip で入れるものは無い）。
+m5-launcher（https://github.com/haoling/m5-launcher）の一部。送信ページからもダウンロードできる。
+
+使い方:
+  # 端末を覚える（端末 ID か、QR コードの URL。覚えた端末は ~/.config/m5-inbox.json に残る）
+  python3 tools/m5-inbox-send.py add ABCD-EFGH-JKMN
+  python3 tools/m5-inbox-send.py add 'https://haoling.github.io/m5-launcher/send.html#d=ABCDEFGHJKMN'
+
+  # ファイルを送る（覚えた端末が 1 台なら端末の指定はいらない）
+  python3 tools/m5-inbox-send.py send book.m5b other.txt
+  python3 tools/m5-inbox-send.py send -d clock bg1.jpg bg2.jpg     # 取り込み先の下の clock フォルダへ
+  python3 tools/m5-inbox-send.py send -D ABCD-EFGH-JKMN book.m5b   # 端末を指定（覚えた名前か ID）
+  echo こんにちは | python3 tools/m5-inbox-send.py send -n memo.txt -   # 標準入力から
+
+  # 箱の中身を見る・取り消す
+  python3 tools/m5-inbox-send.py list
+  python3 tools/m5-inbox-send.py cancel <fid>        # all ですべて取り消す
+
+  # 覚えた端末の一覧・忘れる
+  python3 tools/m5-inbox-send.py devices
+  python3 tools/m5-inbox-send.py forget ABCD-EFGH-JKMN
+
+端末は環境変数 M5_INBOX_DEVICE（端末 ID か URL）でも指定できる。
+"""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_SERVER = "https://m5-inbox.poko.be/"
+MAX_SIZE = 25 * 1024 * 1024
+ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+STORE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "m5-inbox.json")
+UA = "m5-launcher-send/1"
+
+
+class Fail(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- 端末 ID
+
+
+def normalize_id(text):
+    t = str(text or "").upper()
+    for c in " \t-_.":
+        t = t.replace(c, "")
+    return t.replace("O", "0").replace("I", "1").replace("L", "1").replace("U", "V")
+
+
+def check_id(i):
+    """正しければ None、違えば理由。web/inbox.js の checkId と同じ。"""
+    if len(i) != 12:
+        return "12 文字です（今は %d 文字）" % len(i)
+    if any(c not in ALPHABET for c in i):
+        return "使えない字が入っています"
+    total = 0
+    factor = 1
+    for c in reversed(i):
+        add = factor * ALPHABET.index(c)
+        factor = 1 if factor == 2 else 2
+        total += add // 32 + add % 32
+    return None if total % 32 == 0 else "打ち間違いがあるようです（端末の画面と見比べてください）"
+
+
+def format_id(i):
+    return "-".join(i[k : k + 4] for k in range(0, len(i), 4))
+
+
+def parse_pairing(text):
+    """端末 ID・send.html#d=...&s=... の URL のどちらかから {id, server} を作る。"""
+    text = str(text or "").strip()
+    i, server = text, DEFAULT_SERVER
+    if "d=" in text:
+        q = urllib.parse.parse_qs(text.split("#")[-1].split("?")[-1])
+        i = (q.get("d") or [""])[0]
+        server = (q.get("s") or [DEFAULT_SERVER])[0]
+    i = normalize_id(i)
+    err = check_id(i)
+    if err:
+        raise Fail("端末 ID が違います: " + err)
+    return {"id": i, "server": server}
+
+
+# ---------------------------------------------------------------- 覚えた端末
+
+
+def load_devices():
+    try:
+        with open(STORE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def save_devices(devs):
+    os.makedirs(os.path.dirname(STORE), exist_ok=True)
+    with open(STORE, "w", encoding="utf-8") as f:
+        json.dump(devs, f, ensure_ascii=False, indent=2)
+
+
+def pick_device(spec):
+    """--device・環境変数・覚えた端末から送り先を決める。"""
+    spec = spec or os.environ.get("M5_INBOX_DEVICE")
+    devs = load_devices()
+    if spec:
+        for d in devs:
+            if d.get("name") == spec:
+                return d
+        try:
+            dev = parse_pairing(spec)
+        except Fail:
+            raise Fail("端末が見つかりません: " + spec) from None
+        for d in devs:
+            if d["id"] == dev["id"]:
+                return d
+        return dev
+    if len(devs) == 1:
+        return devs[0]
+    if not devs:
+        raise Fail("送り先の端末がありません。先に `add <端末ID>` で覚えるか、-D で指定してください")
+    names = ", ".join("%s (%s)" % (d.get("name", "?"), format_id(d["id"])) for d in devs)
+    raise Fail("端末が複数あります。-D で指定してください: " + names)
+
+
+# ---------------------------------------------------------------- HTTP
+
+
+def base(dev):
+    return dev.get("server", DEFAULT_SERVER).rstrip("/") + "/api/devices/" + dev["id"]
+
+
+def call(method, url, data=None, headers=None):
+    req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": UA, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            body = r.read()
+    except urllib.error.HTTPError as e:
+        body = e.read()
+        try:
+            msg = json.loads(body).get("error")
+        except ValueError:
+            msg = None
+        raise Fail(msg or "HTTP %d" % e.code) from None
+    except urllib.error.URLError as e:
+        raise Fail("つながりませんでした: %s" % e.reason) from None
+    return json.loads(body) if body else None
+
+
+def device_info(dev):
+    return call("GET", base(dev))
+
+
+def list_files(dev):
+    return (call("GET", base(dev) + "/files") or {}).get("files") or []
+
+
+def send_bytes(dev, data, name, folder=""):
+    if len(data) > MAX_SIZE:
+        raise Fail("25 MiB を超えるファイルは送れません: " + name)
+    q = {"name": name}
+    if folder:
+        q["dir"] = folder
+    url = base(dev) + "/files?" + urllib.parse.urlencode(q)
+    return call("PUT", url, data, {"Content-Type": "application/octet-stream"})
+
+
+# ---------------------------------------------------------------- コマンド
+
+
+def human(n):
+    for unit in ("B", "KiB", "MiB"):
+        if n < 1024 or unit == "MiB":
+            return ("%d %s" if unit == "B" else "%.1f %s") % (n, unit)
+        n /= 1024
+
+
+def cmd_add(a):
+    dev = parse_pairing(a.device)
+    if a.server:
+        dev["server"] = a.server
+    info = device_info(dev)
+    dev["name"] = a.name or info.get("name") or "M5"
+    devs = [d for d in load_devices() if d["id"] != dev["id"]]
+    devs.insert(0, dev)
+    save_devices(devs)
+    print("覚えました: %s (%s)  取り込み先 %s" % (dev["name"], format_id(dev["id"]), info.get("dest", "/books")))
+
+
+def cmd_devices(a):
+    devs = load_devices()
+    if not devs:
+        print("覚えた端末はありません（%s）" % STORE)
+    for d in devs:
+        extra = "" if d.get("server", DEFAULT_SERVER) == DEFAULT_SERVER else "  " + d["server"]
+        print("%s  %s%s" % (format_id(d["id"]), d.get("name", ""), extra))
+
+
+def cmd_forget(a):
+    dev = pick_device(a.device)
+    save_devices([d for d in load_devices() if d["id"] != dev["id"]])
+    print("忘れました: %s" % format_id(dev["id"]))
+
+
+def cmd_send(a):
+    dev = pick_device(a.device)
+    info = device_info(dev)
+    dest = info.get("dest", "/books").rstrip("/") + ("/" + a.dir.strip("/") if a.dir else "")
+    print("送り先: %s (%s) → %s" % (info.get("name", ""), format_id(dev["id"]), dest))
+    if a.name and len(a.files) != 1:
+        raise Fail("-n はファイルが 1 つのときだけ使えます")
+    ok = True
+    for path in a.files:
+        if path == "-":
+            data = sys.stdin.buffer.read()
+            name = a.name or "stdin.txt"
+        else:
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                print("  × %s: 読めません (%s)" % (path, e.strerror), file=sys.stderr)
+                ok = False
+                continue
+            name = a.name or os.path.basename(path)
+        try:
+            r = send_bytes(dev, data, name, a.dir)
+            print("  ✓ %s  %s  (fid %s)" % (r.get("name", name), human(len(data)), r.get("fid")))
+        except Fail as e:
+            print("  × %s: %s" % (name, e), file=sys.stderr)
+            ok = False
+    if ok:
+        print("端末で受け取り箱アプリを起動すると取り込みます（反映まで最大 1 分ほどかかることがあります）")
+    return 0 if ok else 1
+
+
+def cmd_list(a):
+    dev = pick_device(a.device)
+    files = list_files(dev)
+    if not files:
+        print("箱は空です")
+    for f in sorted(files, key=lambda f: f.get("t") or 0):
+        path = (f.get("dir") + "/" if f.get("dir") else "") + (f.get("name") or "?")
+        print("%s  %10s  %s" % (f["fid"], human(f.get("size") or 0), path))
+
+
+def cmd_cancel(a):
+    dev = pick_device(a.device)
+    fids = [f["fid"] for f in list_files(dev)] if a.fids == ["all"] else a.fids
+    for fid in fids:
+        call("DELETE", base(dev) + "/files/" + fid)
+        print("取り消しました: " + fid)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="受け取り箱（m5-inbox）へファイルを送る")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def dev_opt(sp):
+        sp.add_argument("-D", "--device", help="端末（覚えた名前・端末 ID・QR コードの URL）")
+
+    s = sub.add_parser("add", help="端末を覚える")
+    s.add_argument("device", help="端末 ID か QR コードの URL")
+    s.add_argument("--name", help="覚える名前（省略時は端末の名前）")
+    s.add_argument("--server", help="受け取り箱の URL（省略時は %s）" % DEFAULT_SERVER)
+    s.set_defaults(func=cmd_add)
+
+    s = sub.add_parser("devices", help="覚えた端末の一覧")
+    s.set_defaults(func=cmd_devices)
+
+    s = sub.add_parser("forget", help="端末を忘れる")
+    s.add_argument("device", nargs="?")
+    s.set_defaults(func=cmd_forget)
+
+    s = sub.add_parser("send", help="ファイルを送る")
+    dev_opt(s)
+    s.add_argument("-d", "--dir", default="", help="取り込み先の下のフォルダ（例: clock）")
+    s.add_argument("-n", "--name", help="端末に置くファイル名（ファイル 1 つのとき）")
+    s.add_argument("files", nargs="+", help="送るファイル（- で標準入力）")
+    s.set_defaults(func=cmd_send)
+
+    s = sub.add_parser("list", help="箱の中身を見る")
+    dev_opt(s)
+    s.set_defaults(func=cmd_list)
+
+    s = sub.add_parser("cancel", help="箱から取り消す")
+    dev_opt(s)
+    s.add_argument("fids", nargs="+", help="fid（all ですべて）")
+    s.set_defaults(func=cmd_cancel)
+
+    a = p.parse_args(argv)
+    try:
+        return a.func(a) or 0
+    except Fail as e:
+        print("エラー: %s" % e, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
