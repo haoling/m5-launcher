@@ -29,6 +29,35 @@ def _decode(b):
         return "".join(chr(c) if c < 0x80 else "?" for c in b)
 
 
+def _clock_icon(g, x, y, h, color):
+    """時計の絵（丸と針）を (x, y) から高さ h で描き、右端の x を返す。"""
+    r = h * 4 // 10
+    cx = x + r
+    cy = y + h // 2
+    g.drawCircle(cx, cy, r, color)
+    if h >= 20:
+        g.drawCircle(cx, cy, r - 1, color)
+    g.drawLine(cx, cy, cx, cy - r * 6 // 10, color)  # 長針（12 時）
+    g.drawLine(cx, cy, cx + r * 5 // 10, cy, color)  # 短針（3 時）
+    return x + r * 2 + 1
+
+
+def _battery_icon(g, x, y, h, level, color, bg):
+    """電池の絵（残りの量だけ塗る）を (x, y) から高さ h で描き、右端の x を返す。"""
+    bh = max(6, h * 6 // 10)
+    bw = bh * 2
+    by = y + (h - bh) // 2
+    g.drawRect(x, by, bw, bh, color)
+    nub = max(2, bh // 3)
+    g.fillRect(x + bw, by + (bh - nub) // 2, max(2, bh // 5), nub, color)
+    inner = bw - 4
+    fill = inner * max(0, min(100, level)) // 100
+    g.fillRect(x + 2, by + 2, inner, bh - 4, bg)
+    if fill > 0:
+        g.fillRect(x + 2, by + 2, fill, bh - 4, color)
+    return x + bw + max(2, bh // 5)
+
+
 def _fit(g, text, width):
     """幅に収まらなければ末尾を「…」にする（g の今のフォントで測る）。"""
     if g.textWidth(text) <= width:
@@ -266,12 +295,7 @@ class Reader:
         ui.begin("text" if ui.PAPER else "quality")
         g.fillScreen(s.bg)
         self._header(g)
-        # 下の端: 進み具合
-        g.setFont(self.small)
-        fonts.invalidate(g)
-        g.setTextColor(s.sub, s.bg)
-        fy = s.h - self.foot_h + (self.foot_h - gfx.font_h(self.small)) // 2
-        g.drawRightString(self.progress(), s.w - s.margin, fy)
+        self._footer(g)
         # 本文は最後に描く（本文のフォントを設定したままにして、次のページを割るときに読み込み直さない）
         self.font.use()
         if self.vertical:
@@ -306,7 +330,7 @@ class Reader:
                 y += vt.advance(ch)
 
     def _header(self, g):
-        """上の端: 題名・電池・電源ボタン（ランチャーと同じ位置）。"""
+        """上の端: 題名と電源ボタン（ランチャーと同じ位置）。"""
         s = self.s
         g.fillRect(0, 0, s.w, s.header_h, s.bg)
         g.setFont(self.small)
@@ -314,31 +338,43 @@ class Reader:
         g.setTextColor(s.sub, s.bg)
         y = (s.header_h - (3 if ui.PAPER else 0) - gfx.font_h(self.small)) // 2
         right = ui.power_rect()[0] - (16 if ui.PAPER else 6)
-        bat = gfx.battery()
-        if bat is not None:
-            t = "%d%%" % bat
-            g.drawRightString(t, right, y)
-            right -= g.textWidth(t) + (16 if ui.PAPER else 6)
-        # 時計（M5Paper はページを描き直すときだけ進む）。self.clock は描き始める前に求めておく
-        if self.clock:
-            g.setTextColor(s.fg, s.bg)
-            g.drawRightString(self.clock, right, y)
-            right -= g.textWidth(self.clock) + (16 if ui.PAPER else 6)
-            g.setTextColor(s.sub, s.bg)
         title = self.book.title or self.path.rsplit("/", 1)[-1]
         g.drawString(_fit(g, title, right - s.margin), s.margin, y)
         ui.draw_power(lcd=g)
         g.fillRect(0, s.header_h - (3 if ui.PAPER else 1), s.w, 3 if ui.PAPER else 1, s.light)
 
+    def _footer(self, g):
+        """下の端: 左に時計と電池（それぞれ左に絵）、右に進み具合。"""
+        s = self.s
+        top = s.h - self.foot_h
+        g.fillRect(0, top, s.w, self.foot_h, s.bg)
+        g.setFont(self.small)
+        fonts.invalidate(g)
+        fh = gfx.font_h(self.small)
+        y = top + (self.foot_h - fh) // 2
+        gap = 6 if ui.PAPER else 4
+        x = s.margin
+        if self.clock:  # self.clock は描き始める前に求めておく（microSD を読むことがあるので）
+            x = _clock_icon(g, x, y, fh, s.sub) + gap
+            g.setTextColor(s.fg, s.bg)
+            g.drawString(self.clock, x, y)
+            x += g.textWidth(self.clock) + gap * 3
+        bat = gfx.battery()
+        if bat is not None:
+            x = _battery_icon(g, x, y, fh, bat, s.sub, s.bg) + gap
+            g.setTextColor(s.fg, s.bg)
+            g.drawString("%d%%" % bat, x, y)
+        g.setTextColor(s.sub, s.bg)
+        g.drawRightString(self.progress(), s.w - s.margin, y)
+
     def _tick(self):
-        """待っている間に時計を進める。液晶（Core2）だけで、分が変わったらヘッダーだけ描き直す。
-        電子ペーパーは書き換えると点滅したり残像が出たりするので、ページを描き直すときに任せる。"""
+        """待っている間に時計を進める（液晶の Core2 だけ）。分が変わったら下の端だけ描き直す。"""
         now = ui.clock()
-        if ui.PAPER or now == self.clock:
+        if now == self.clock:
             return
         self.clock = now
         g = ui.page_gfx()
-        self._header(g)  # キャンバスにはページが残っているので、ヘッダーだけ描き直して送る
+        self._footer(g)  # キャンバスにはページが残っているので、下の端だけ描き直して送る
         ui.begin("text")
         ui.push_page()
         ui.end()
@@ -452,7 +488,8 @@ class Reader:
             self.t0 = None
             ui.wait_release()
             while True:
-                ev = ui.event(self._tick if pg is not None and pg.kind == "text" else None)
+                tick = self._tick if not ui.PAPER and pg is not None and pg.kind == "text" else None
+                ev = ui.event(tick)
                 if ev[0] == "tap" and pg is not None and pg.kind == "text" and ui.power_hit(ev[1], ev[2]):
                     self.save()
                     ui.power_off()
