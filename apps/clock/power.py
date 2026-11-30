@@ -180,19 +180,27 @@ def disarm_alarm():
         pass
 
 
+def hold_power():
+    """電源保持ピン（GPIO2）を上げて、電源を保つ。
+
+    RTC のアラームで電源が入ったときは、RTC の INT が電源を保っている。RTC の印を消すと
+    INT が戻るので、その前に自分で電源を保っておく。
+    """
+    machine.Pin(POWER_HOLD_PIN, machine.Pin.OUT, value=1)
+
+
 def _read_alarm_flag():
-    """RTC の「アラームが鳴った」印を読んで消す。鳴っていたら True、鳴っていなければ False。
+    """RTC の「アラームが鳴った」印を読む。鳴っていたら True、鳴っていなければ False。
 
     印を読めるのは、ファームの起動処理とランチャーが RTC の割り込みの設定を消さないときだけ
     （firmware/paper-boot.sh、launcher の M5.begin）。そうでなければ、仕掛けたときに有効にした
     割り込み（AIE）も消えているので、None を返す（古いファームでは分からない）。
     """
     try:
-        i2c = _bus()
-        v = i2c.readfrom_mem(RTC_ADDR, 0x01, 1)[0]
-        # 鳴った印が立ったままだと INT が下がったままで、電源を切れない。読んだらすぐ消す
-        # （仕掛け直すときは arm_alarm がもう一度有効にする）
-        i2c.writeto_mem(RTC_ADDR, 0x01, b"\x00")
+        v = _bus().readfrom_mem(RTC_ADDR, 0x01, 1)[0]
+        # 印はここでは消さない。立っている間は RTC の INT が下がったままで、それが電源を
+        # 保っている。消すのは描き終えて次のアラームを仕掛けるとき（arm_alarm）か、
+        # ランチャーへ戻るとき（disarm_alarm）
     except Exception as e:  # noqa: BLE001
         log("rtc flag: %r" % e)
         return None

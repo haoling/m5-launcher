@@ -92,6 +92,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     """
     image = load_image(cfg)
     face.load_fonts(cfg)
+    power.log("loaded (image %d bytes)" % (len(image) if image else 0))
     soft = cfg.get("refresh") != "full"
     # 画面に出ている絵。点滅を減らすときは、変わるところ（文字盤のまわり・電池の行）だけを
     # 書き換える。電子ペーパーの制御チップ（IT8951）は電源を切ると今の画面を忘れるので、
@@ -107,6 +108,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
         start, end = window(cfg, usb)
         try:
             f = face.Frame(cfg, start, end, usb)
+            power.log("draw %s" % ("update" if (soft and prev is not None and f.day == prev.day) else "full"))
             if not soft or prev is None or f.day != prev.day:
                 # 初めて・設定を変えた後・日付が変わったときは、画面全体をきれいに描く
                 if clean:
@@ -121,6 +123,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             prev = f
             known = True
             power.save_frame(f.start, f.end, f.usb, f.notes)
+            power.log("drawn")
         except Exception as e:  # noqa: BLE001  描けなくても、眠らずに電池を使い切らないように
             log_error(e)
             prev = None
@@ -368,6 +371,7 @@ def main():
         con.wait_input()
         return
 
+    power.hold_power()
     cfg = C.load()
     usb = False
     power.log("start (%s)" % ("resumed" if core.resumed() else "from launcher"))
