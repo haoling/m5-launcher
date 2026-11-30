@@ -126,6 +126,9 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             known = True
             power.save_frame(f.start, f.end, f.usb, f.notes)
             power.log("drawn")
+            if wake:
+                power.watchdog_resets(False)
+                wake = False
         except Exception as e:  # noqa: BLE001  描けなくても、眠らずに電池を使い切らないように
             log_error(e)
             prev = None
@@ -383,7 +386,15 @@ def main():
     if core.resumed() and power.reset_by_watchdog():
         # 前の回は描いている途中で固まった。今回は描かずに、次の更新時刻に起きるようにする
         # （固まったまま電池を使い切らないように）
-        power.log("reset by watchdog at [%s], skip drawing" % face.last_crumb())
+        n = power.watchdog_resets(True)
+        power.log("reset by watchdog at [%s] (%d), skip drawing" % (face.last_crumb(), n))
+        if n >= 3:
+            # 何度も固まるなら、時計をあきらめてランチャーへ戻る（抜けられなくならないように）
+            power.log("too many watchdog resets, back to launcher")
+            power.watchdog_resets(False)
+            core.set_resume(None)
+            power.disarm_alarm()
+            return
         start, end = window(cfg, False)
         core.set_resume(APP_ID)
         try:

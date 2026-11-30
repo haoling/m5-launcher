@@ -202,6 +202,19 @@ def feed():
         _wdt.feed()
 
 
+def watchdog_resets(add):
+    """ウォッチドッグのリセットが続いた回数。add なら 1 足し、そうでなければ 0 に戻す。"""
+    nvs = esp32.NVS(_NVS_NS)
+    try:
+        n = nvs.get_i32("wdt") if add else 0
+    except OSError:
+        n = 0
+    n = n + 1 if add else 0
+    nvs.set_i32("wdt", n)
+    nvs.commit()
+    return n
+
+
 def reset_by_watchdog():
     try:
         return machine.reset_cause() == machine.WDT_RESET

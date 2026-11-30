@@ -10,11 +10,26 @@ from . import core
 from .core import home, device, app_dir, set_resume, resumed  # noqa: F401  アプリから使う API
 
 
+def _escape_held():
+    """M5Paper のダイヤルの上（G37）か下（G39）が押されていれば True。M5.begin() の前に読む。"""
+    try:
+        import machine
+
+        return any(machine.Pin(p, machine.Pin.IN).value() == 0 for p in (37, 39))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def main():
     # 続きから起動するアプリ（時計など）があれば、画面を消さずにそのまま起動する。
     # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する。
     # RTC の割り込みの「鳴った」印も消さない（時計がアラームで起きたかを見分けるのに使う）
     resume = core.take_resume()
+    if resume and _escape_held():
+        # 非常口: ダイヤルの上か下を押したまま起動したら、続きから起動せずにランチャーを出す
+        # （続きから起動するアプリが固まって抜けられなくなったとき用）
+        print("launcher: resume", resume, "skipped (dial held)")
+        resume = None
     from . import grovelog
 
     cfg = {}
