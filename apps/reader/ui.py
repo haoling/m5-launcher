@@ -153,7 +153,10 @@ _utc_offset = None
 
 def utc_offset():
     """UTC からの時差（秒）。時計アプリなどと同じく /sd/config/launcher.json の
-    "utc_offset"（時間）。省略時は日本の 9。最初に 1 度だけ読む。"""
+    "utc_offset"（時間）。省略時は日本の 9。最初に 1 度だけ読む。
+
+    microSD を読むので、最初は描き始める前（startWrite の外）で呼ぶこと。
+    """
     global _utc_offset
     if _utc_offset is None:
         import json
