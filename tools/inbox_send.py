@@ -5,22 +5,22 @@ Python 3.8 以上の標準ライブラリだけで動く（pip で入れるも�
 
 使い方:
   # 端末を覚える（端末 ID か、QR コードの URL。覚えた端末は ~/.config/m5-inbox.json に残る）
-  python3 tools/send.py add ABCD-EFGH-JKMN
-  python3 tools/send.py add 'https://haoling.github.io/m5-launcher/send.html#d=ABCDEFGHJKMN'
+  python3 tools/inbox_send.py add ABCD-EFGH-JKMN
+  python3 tools/inbox_send.py add 'https://haoling.github.io/m5-launcher/send.html#d=ABCDEFGHJKMN'
 
   # ファイルを送る（覚えた端末が 1 台なら端末の指定はいらない）
-  python3 tools/send.py send book.m5b other.txt
-  python3 tools/send.py send -d clock bg1.jpg bg2.jpg     # 取り込み先の下の clock フォルダへ
-  python3 tools/send.py send -D ABCD-EFGH-JKMN book.m5b   # 端末を指定（覚えた名前か ID）
-  echo こんにちは | python3 tools/send.py send -n memo.txt -   # 標準入力から
+  python3 tools/inbox_send.py send book.m5b other.txt
+  python3 tools/inbox_send.py send -d clock bg1.jpg bg2.jpg     # 取り込み先の下の clock フォルダへ
+  python3 tools/inbox_send.py send -D ABCD-EFGH-JKMN book.m5b   # 端末を指定（覚えた名前か ID）
+  echo こんにちは | python3 tools/inbox_send.py send -n memo.txt -   # 標準入力から
 
   # 箱の中身を見る・取り消す
-  python3 tools/send.py list
-  python3 tools/send.py cancel <fid>        # all ですべて取り消す
+  python3 tools/inbox_send.py list
+  python3 tools/inbox_send.py cancel <fid>        # all ですべて取り消す
 
   # 覚えた端末の一覧・忘れる
-  python3 tools/send.py devices
-  python3 tools/send.py forget ABCD-EFGH-JKMN
+  python3 tools/inbox_send.py devices
+  python3 tools/inbox_send.py forget ABCD-EFGH-JKMN
 
 端末は環境変数 M5_INBOX_DEVICE（端末 ID か URL）でも指定できる。
 """
