@@ -314,10 +314,28 @@ class Reader:
             t = "%d%%" % bat
             g.drawRightString(t, right, y)
             right -= g.textWidth(t) + (16 if ui.PAPER else 6)
+        # 時計（M5Paper はページを描き直すときだけ進む）
+        self.clock = ui.clock()
+        if self.clock:
+            g.setTextColor(s.fg, s.bg)
+            g.drawRightString(self.clock, right, y)
+            right -= g.textWidth(self.clock) + (16 if ui.PAPER else 6)
+            g.setTextColor(s.sub, s.bg)
         title = self.book.title or self.path.rsplit("/", 1)[-1]
         g.drawString(_fit(g, title, right - s.margin), s.margin, y)
         ui.draw_power(lcd=g)
         g.fillRect(0, s.header_h - (3 if ui.PAPER else 1), s.w, 3 if ui.PAPER else 1, s.light)
+
+    def _tick(self):
+        """待っている間に時計を進める。液晶（Core2）だけで、分が変わったらヘッダーだけ描き直す。
+        電子ペーパーは書き換えると点滅したり残像が出たりするので、ページを描き直すときに任せる。"""
+        if ui.PAPER or ui.clock() == getattr(self, "clock", None):
+            return
+        g = ui.page_gfx()
+        self._header(g)  # キャンバスにはページが残っているので、ヘッダーだけ描き直して送る
+        ui.begin("text")
+        ui.push_page()
+        ui.end()
 
     def _draw_image(self, pg):
         s = self.s
@@ -428,7 +446,7 @@ class Reader:
             self.t0 = None
             ui.wait_release()
             while True:
-                ev = ui.event()
+                ev = ui.event(self._tick if pg is not None and pg.kind == "text" else None)
                 if ev[0] == "tap" and pg is not None and pg.kind == "text" and ui.power_hit(ev[1], ev[2]):
                     self.save()
                     ui.power_off()

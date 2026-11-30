@@ -106,15 +106,20 @@ def wait_release():
     M5.update()
 
 
-def event():
+def event(idle=None):
     """次の操作を待って返す。
 
     ("tap", x, y)   触って離した（触り始めの位置）
     ("long", x, y)  長押し（離すのは待たない）
     ("A",) ("B",) ("C",)  本体のボタン（Paper ではダイヤルの上・押し込み・下）
+    idle を渡すと、待っている間 1 秒ごとに呼ぶ（時計を進めるなど）。
     """
     s = screen()
+    last = time.ticks_ms()
     while True:
+        if idle is not None and time.ticks_diff(time.ticks_ms(), last) >= 1000:
+            last = time.ticks_ms()
+            idle()
         M5.update()
         if M5.BtnA.wasPressed():
             return ("A",)
@@ -138,6 +143,41 @@ def event():
             M5.update()
             return ("tap", x, y)
         time.sleep_ms(15)
+
+
+# ---------------------------------------------------------------- 時計
+
+
+_utc_offset = None
+
+
+def utc_offset():
+    """UTC からの時差（秒）。時計アプリなどと同じく /sd/config/launcher.json の
+    "utc_offset"（時間）。省略時は日本の 9。最初に 1 度だけ読む。"""
+    global _utc_offset
+    if _utc_offset is None:
+        import json
+
+        try:
+            with open("/sd/config/launcher.json") as f:
+                _utc_offset = int(float(json.load(f).get("utc_offset", 9)) * 3600)
+        except (OSError, ValueError, TypeError, AttributeError):
+            _utc_offset = 9 * 3600
+    return _utc_offset
+
+
+def clock():
+    """今の時刻 "12:34"。本体の時計が合わせられていなければ None。
+
+    時刻は本体の時計（RTC。アプリ同期などが合わせる）から取り、時差は utc_offset() で足す。
+    """
+    try:
+        t = time.gmtime(time.time() + utc_offset())
+    except Exception:  # noqa: BLE001
+        return None
+    if time.gmtime()[0] < 2024:  # 一度も合わせられていない（RTC の初期値のまま）
+        return None
+    return "%d:%02d" % (t[3], t[4])
 
 
 # ---------------------------------------------------------------- 描画
