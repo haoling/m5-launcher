@@ -135,22 +135,30 @@ def flush_notes():
         print("clock:", _notes.pop(0))
 
 
-def crumb(step):
-    # print はしない。画面の書き込み中（startWrite〜endWrite）に print すると、その print が
-    # 途中で固まる（USB でも Grove でも。実機で「clock: @」まで出て止まった）
-    try:
-        import machine
+# RTC メモリは、描き始める前（このモジュールを読み込んだとき）に用意しておく。画面の書き込み中に
+# import などをしない（import はファイルを探しに行くことがあり、microSD は画面と同じ SPI バス）
+try:
+    import machine
 
-        machine.RTC().memory(step.encode())
-    except Exception:  # noqa: BLE001
-        pass
+    _rtc = machine.RTC()
+except Exception:  # noqa: BLE001
+    _rtc = None
+
+
+def crumb(step):
+    """今の手順を RTC メモリに書く（画面の書き込み中に呼ぶので、print・import・microSD はしない）。"""
+    if _rtc is not None:
+        try:
+            _rtc.memory(step.encode())
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def last_crumb():
+    if _rtc is None:
+        return ""
     try:
-        import machine
-
-        return bytes(machine.RTC().memory()).decode()
+        return bytes(_rtc.memory()).decode()
     except Exception:  # noqa: BLE001
         return ""
 
