@@ -239,26 +239,6 @@ def sync_app(base, app):
     return changed
 
 
-def sync_clock():
-    """本体の時計を NTP で合わせる（リーダーの時計などで使う）。
-
-    ntptime.settime() はシステムの時刻と本体の時計（RTC）の両方を合わせるので、
-    電源を切った後も時刻が残る。時刻は UTC で持ち、時差は表示する側で足す。
-    """
-    try:
-        import ntptime
-    except ImportError:
-        return False
-    for host in ("ntp.nict.jp", "pool.ntp.org"):
-        try:
-            ntptime.host = host
-            ntptime.settime()
-            return True
-        except Exception as e:  # noqa: BLE001  つながらなくても本来の処理は続ける
-            print("ntp:", host, e)
-    return False
-
-
 def main():
     if not is_dir("/sd"):
         con.print("microSD が読めません")
@@ -273,8 +253,6 @@ def main():
         con.print("(/sd/config/wifi.json)")
         return
 
-    if sync_clock():
-        con.print("時計を合わせました")
     con.print("一覧を取得中…")
     index = fetch_json(base + "apps/index.json", set_clock)
     dev = launcher.device()

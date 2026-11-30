@@ -148,21 +148,34 @@ def event(idle=None):
 # ---------------------------------------------------------------- 時計
 
 
+_utc_offset = None
+
+
+def utc_offset():
+    """UTC からの時差（秒）。時計アプリなどと同じく /sd/config/launcher.json の
+    "utc_offset"（時間）。省略時は日本の 9。最初に 1 度だけ読む。"""
+    global _utc_offset
+    if _utc_offset is None:
+        import json
+
+        try:
+            with open("/sd/config/launcher.json") as f:
+                _utc_offset = int(float(json.load(f).get("utc_offset", 9)) * 3600)
+        except (OSError, ValueError, TypeError, AttributeError):
+            _utc_offset = 9 * 3600
+    return _utc_offset
+
+
 def clock():
     """今の時刻 "12:34"。本体の時計が合わせられていなければ None。
 
-    時刻は本体の時計（RTC。起動時にシステムの時刻に読み込まれる）から取る。時計は、
-    ファイルサーバーやアプリ同期が Wi-Fi につないだときに NTP で合わせる。
-    時差は /sd/config/reader.json の "tz"（時間。既定は 9 = 日本時間）。
+    時刻は本体の時計（RTC。アプリ同期などが合わせる）から取り、時差は utc_offset() で足す。
     """
-    import state
-
     try:
-        tz = float(state.get("tz", 9))
-        t = time.gmtime(time.time() + int(tz * 3600))
+        t = time.gmtime(time.time() + utc_offset())
     except Exception:  # noqa: BLE001
         return None
-    if t[0] < 2024:  # 一度も合わせられていない（2000 年や 1970 年になっている）
+    if time.gmtime()[0] < 2024:  # 一度も合わせられていない（RTC の初期値のまま）
         return None
     return "%d:%02d" % (t[3], t[4])
 
