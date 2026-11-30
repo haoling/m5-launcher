@@ -383,7 +383,7 @@ def main():
     if core.resumed() and power.reset_by_watchdog():
         # 前の回は描いている途中で固まった。今回は描かずに、次の更新時刻に起きるようにする
         # （固まったまま電池を使い切らないように）
-        power.log("reset by watchdog, skip drawing")
+        power.log("reset by watchdog at [%s], skip drawing" % face.last_crumb())
         start, end = window(cfg, False)
         core.set_resume(APP_ID)
         try:
