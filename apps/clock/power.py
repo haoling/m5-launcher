@@ -40,20 +40,89 @@ def _bcd(n):
     return ((n // 10) << 4) | (n % 10)
 
 
+def _unbcd(v):
+    return (v >> 4) * 10 + (v & 0x0F)
+
+
+def chip_time():
+    """RTC チップの時計（UTC の秒）。読めないか、止まって壊れた値なら None。"""
+    b = _bus().readfrom_mem(RTC_ADDR, 0x02, 7)
+    try:
+        sec = _unbcd(b[0] & 0x7F)
+        mi = _unbcd(b[1] & 0x7F)
+        hh = _unbcd(b[2] & 0x3F)
+        dd = _unbcd(b[3] & 0x3F)
+        mo = _unbcd(b[5] & 0x1F)
+        yy = _unbcd(b[6]) + (1900 if b[5] & 0x80 else 2000)
+        return time.mktime((yy, mo, dd, hh, mi, sec, 0, 0))
+    except (ValueError, OverflowError):
+        return None
+
+
+def set_chip_time(utc):
+    """RTC チップの時計を utc（UTC の秒）に合わせる（M5Unified の setDateTime と同じ書き方）。"""
+    t = time.gmtime(utc)
+    wd = (t[6] + 1) % 7  # BM8563 の曜日は日曜が 0（time.gmtime は月曜が 0）
+    data = bytes((_bcd(t[5]), _bcd(t[4]), _bcd(t[3]), _bcd(t[2]), wd, _bcd(t[1]), _bcd(t[0] % 100)))
+    _bus().writeto_mem(RTC_ADDR, 0x02, data)
+
+
 def arm_alarm(utc):
     """utc（time.time() と同じ基準の秒）の「時:分」にアラームを仕掛ける。秒は 0 のとき鳴る。
 
-    日・曜日は見ないので、24 時間以内の時刻にだけ使うこと。
+    日・曜日は見ないので、24 時間以内の時刻にだけ使うこと。アラームは RTC チップ自身の時計で
+    鳴るので、チップの時計が本体の時計とずれていたら合わせ直す。書いた値は読み返して確かめ、
+    違っていたら例外にする（呼んだ側は ESP32 のタイマーで眠る）。
     """
     t = time.gmtime(utc)
     i2c = _bus()
+    now = time.time()
+    chip = chip_time()
+    if chip is None or abs(chip - now) > 2:
+        log("rtc chip time %s differs from system %d, set" % (chip, now))
+        set_chip_time(now)
     i2c.writeto_mem(RTC_ADDR, 0x0E, b"\x03")  # タイマーを止める
     i2c.writeto_mem(RTC_ADDR, 0x01, b"\x00")  # 割り込みを止め、鳴った印（AF・TF）を消す
     # 分・時を比べ、日・曜日は比べない（最上位ビットが 1 だと比べない）
-    i2c.writeto_mem(RTC_ADDR, 0x09, bytes((_bcd(t[4]), _bcd(t[3]), 0x80, 0x80)))
+    want = bytes((_bcd(t[4]), _bcd(t[3]), 0x80, 0x80))
+    i2c.writeto_mem(RTC_ADDR, 0x09, want)
     i2c.writeto_mem(RTC_ADDR, 0x01, b"\x02")  # アラームの割り込みを有効にする
+    got = i2c.readfrom_mem(RTC_ADDR, 0x09, 4)
+    ctl = i2c.readfrom_mem(RTC_ADDR, 0x01, 1)[0]
+    if bytes(got) != want or (ctl & 0x0B) != 0x02:
+        raise OSError("rtc alarm readback %s ctl %02x" % (bytes(got), ctl))
     remember(utc)
-    print("clock: alarm at %02d:%02d UTC" % (t[3], t[4]))
+    log("alarm at %02d:%02d UTC (chip %s)" % (t[3], t[4], chip_time()))
+
+
+LOG_PATH = "/sd/clock_log.txt"
+LOG_MAX = 16 * 1024
+
+
+def log(msg):
+    """/sd/clock_log.txt に 1 行書き足す（電池で動いているときの様子を後から見るため）。
+
+    大きくなったら古い半分を捨てる。書けなくても何もしない。
+    """
+    print("clock:", msg)
+    try:
+        t = time.gmtime()
+        line = "%04d-%02d-%02d %02d:%02d:%02d UTC %s\n" % (t[0], t[1], t[2], t[3], t[4], t[5], msg)
+        import os
+
+        try:
+            size = os.stat(LOG_PATH)[6]
+        except OSError:
+            size = 0
+        if size > LOG_MAX:
+            with open(LOG_PATH) as f:
+                old = f.read()
+            with open(LOG_PATH, "w") as f:
+                f.write(old[len(old) // 2:])
+        with open(LOG_PATH, "a") as f:
+            f.write(line)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def remember(utc):
@@ -93,6 +162,7 @@ def deep_sleep_until(utc):
     """
     remember(utc)
     ms = max(1000, (utc - time.time()) * 1000)
+    log("deep sleep %d ms (fallback)" % ms)
     esp32.wake_on_ext0(pin=machine.Pin(38, machine.Pin.IN), level=esp32.WAKEUP_ALL_LOW)
     machine.deepsleep(int(ms))
 
@@ -124,7 +194,7 @@ def _read_alarm_flag():
         # （仕掛け直すときは arm_alarm がもう一度有効にする）
         i2c.writeto_mem(RTC_ADDR, 0x01, b"\x00")
     except Exception as e:  # noqa: BLE001
-        print("clock: rtc flag:", e)
+        log("rtc flag: %r" % e)
         return None
     if not v & 0x02:
         return None  # 割り込みの設定ごと消されている（古いファーム）
@@ -139,8 +209,9 @@ def woke_by_alarm():
     """
     fired = _read_alarm_flag()
     if fired is not None:
-        print("clock: woke by", "alarm" if fired else "button / USB")
+        log("woke by " + ("alarm" if fired else "button / USB"))
         return fired
+    log("woke (rtc flag unknown, old firmware?)")
     try:
         alarm = esp32.NVS(_NVS_NS).get_i32("alarm")
     except OSError:
@@ -150,6 +221,7 @@ def woke_by_alarm():
 
 def power_off():
     """電源を切る。切れたら戻らない。USB 給電中で切れなければ False を返す。"""
+    log("power off")
     pin = machine.Pin(POWER_HOLD_PIN, machine.Pin.OUT)
     pin.value(0)
     time.sleep_ms(1000)
