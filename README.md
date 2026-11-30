@@ -64,6 +64,7 @@ firmware/          ファームのビルド（uiflow-version.txt で UIFlow2 の
 tools/
   build_site.py    Pages に載せるサイトを組み立てる
   push.sh          開発用: USB でつないだ端末へ直接書き込む
+  send.py          受け取り箱へ PC からファイルを送る（送信ページのコマンド版）
   make_sjis_table.py  リーダーの Shift_JIS 変換表（apps/reader/sjis.bin）を作る
 sdcard/config/     microSD に置く設定ファイルの例
 ```
@@ -202,6 +203,22 @@ Shift_JIS の変換表 `apps/reader/sjis.bin` は `tools/make_sjis_table.py` で
 1. 端末で「受け取り箱」アプリを起動すると、画面に QR コードと端末 ID（`ABCD-EFGH-JKMN` のような 12 文字）が出ます。スマホで QR コードを読み取ると送信ページ（`send.html`）が開き、その端末を覚えます。PC では送信ページに端末 ID を打ち込んで追加します（小文字・区切りの有無・O と 0、I・L と 1 の違いは気にしなくてよい）。
 2. 送信ページでファイルを選ぶか、テキストを貼って送ります。本の変換ページでも「できたら」で端末を選ぶと、変換した `.m5b` をそのまま送れます。
 3. 端末で受け取り箱アプリを起動すると、その時点で届いているファイルを `/books`（送るときにフォルダを指定すればその下）に入れ、箱から消して終わります（待ち受けはしません）。送ってすぐだと、KV の反映待ちで最大 1 分ほど見えないことがあるので、そのときはもう一度起動してください。
+
+PC からはコマンドでも送れます（`tools/send.py`。Python 3.8 以上の標準ライブラリだけで動きます）。覚えた端末は `~/.config/m5-inbox.json` に残ります。
+
+```bash
+python3 tools/send.py add ABCD-EFGH-JKMN
+```
+
+```bash
+python3 tools/send.py send book.m5b
+```
+
+```bash
+python3 tools/send.py send -d clock bg1.jpg bg2.jpg
+```
+
+`list` で箱の中身、`cancel <fid>`（`all` ですべて）で取り消し、`devices` / `forget` で覚えた端末の一覧と削除です。端末が複数あるときは `-D <名前か端末 ID>` で選びます。
 
 - 1 ファイル 25 MiB まで、1 台の箱に 50 件まで。受け取られなかったファイルは 3 日で消えます。
 - 端末 ID を知っている人は、その端末へ送れて、箱の一覧を見たり取り消したりできます。中身を取り出せるのは、端末だけが持つ受け取り鍵を持つ端末だけです。
