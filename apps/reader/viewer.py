@@ -42,6 +42,22 @@ def _clock_icon(g, x, y, h, color):
     return x + r * 2 + 1
 
 
+def _book_icon(g, right, y, h, color):
+    """開いた本の絵を、右端が right になるよう (y から高さ h で) 描く。"""
+    bh = max(6, h * 7 // 10)
+    pw = bh * 3 // 4  # 片側のページの幅
+    by = y + (h - bh) // 2
+    x = right - pw * 2 - 1
+    g.drawRect(x, by, pw + 1, bh, color)  # 左のページ
+    g.drawRect(x + pw, by, pw + 1, bh, color)  # 右のページ（真ん中の線は共有）
+    for k in range(1, 3):  # 文字の行
+        ly = by + bh * k // 3
+        if pw >= 6:
+            g.drawLine(x + 2, ly, x + pw - 2, ly, color)
+            g.drawLine(x + pw + 2, ly, x + pw * 2 - 2, ly, color)
+    return x
+
+
 def _battery_icon(g, x, y, h, level, color, bg):
     """電池の絵（残りの量だけ塗る）を (x, y) から高さ h で描き、右端の x を返す。"""
     bh = max(6, h * 6 // 10)
@@ -364,8 +380,10 @@ class Reader:
             x = _battery_icon(g, x, y, fh, bat, s.sub, s.bg) + gap
             g.setTextColor(s.fg, s.bg)
             g.drawString("%d%%" % bat, x, y)
+        prog = self.progress()
         g.setTextColor(s.sub, s.bg)
-        g.drawRightString(self.progress(), s.w - s.margin, y)
+        g.drawRightString(prog, s.w - s.margin, y)
+        _book_icon(g, s.w - s.margin - g.textWidth(prog) - gap, y, fh, s.sub)
 
     def _tick(self):
         """待っている間に時計を進める（液晶の Core2 だけ）。分が変わったら下の端だけ描き直す。"""
