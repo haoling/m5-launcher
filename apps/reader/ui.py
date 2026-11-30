@@ -106,15 +106,20 @@ def wait_release():
     M5.update()
 
 
-def event():
+def event(idle=None):
     """次の操作を待って返す。
 
     ("tap", x, y)   触って離した（触り始めの位置）
     ("long", x, y)  長押し（離すのは待たない）
     ("A",) ("B",) ("C",)  本体のボタン（Paper ではダイヤルの上・押し込み・下）
+    idle を渡すと、待っている間 1 秒ごとに呼ぶ（時計を進めるなど）。
     """
     s = screen()
+    last = time.ticks_ms()
     while True:
+        if idle is not None and time.ticks_diff(time.ticks_ms(), last) >= 1000:
+            last = time.ticks_ms()
+            idle()
         M5.update()
         if M5.BtnA.wasPressed():
             return ("A",)
@@ -138,6 +143,28 @@ def event():
             M5.update()
             return ("tap", x, y)
         time.sleep_ms(15)
+
+
+# ---------------------------------------------------------------- 時計
+
+
+def clock():
+    """今の時刻 "12:34"。本体の時計が合わせられていなければ None。
+
+    時刻は本体の時計（RTC。起動時にシステムの時刻に読み込まれる）から取る。時計は、
+    ファイルサーバーやアプリ同期が Wi-Fi につないだときに NTP で合わせる。
+    時差は /sd/config/reader.json の "tz"（時間。既定は 9 = 日本時間）。
+    """
+    import state
+
+    try:
+        tz = float(state.get("tz", 9))
+        t = time.gmtime(time.time() + int(tz * 3600))
+    except Exception:  # noqa: BLE001
+        return None
+    if t[0] < 2024:  # 一度も合わせられていない（2000 年や 1970 年になっている）
+        return None
+    return "%d:%02d" % (t[3], t[4])
 
 
 # ---------------------------------------------------------------- 描画
