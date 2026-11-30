@@ -365,6 +365,11 @@ def main():
         con.print("microSD が読めません")
         return
     conf = load_conf()
+    # 取り込み先のフォルダが無ければ先に作っておく（端末ではフォルダを作れないため）
+    try:
+        makedirs(dest_path(conf.get("dest") or "/books", None, "x").rsplit("/", 1)[0])
+    except OSError as e:
+        print("inbox: mkdir", e)
     gfx.epd_mode("quality")
     draw_qr(conf)
     gfx.epd_mode("fast")

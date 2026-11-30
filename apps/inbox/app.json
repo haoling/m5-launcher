@@ -1,7 +1,7 @@
 {
   "name": "受け取り箱",
   "description": "ブラウザから送ったファイルを受け取る",
-  "version": 1,
+  "version": 2,
   "devices": ["core2", "paper"],
   "order": 35
 }

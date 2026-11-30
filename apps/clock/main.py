@@ -375,6 +375,10 @@ def main():
         return
 
     power.hold_power()
+    if not core.resumed():
+        # 背景画像のフォルダが無ければ作る（端末ではフォルダを作れないため）。
+        # アラームで起きたときは microSD に触らないよう、ランチャーから起動したときだけ
+        C.make_image_dir()
     cfg = C.load()
     usb = False
     power.log("start (%s)" % ("resumed" if core.resumed() else "from launcher"))
