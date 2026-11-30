@@ -60,7 +60,6 @@ class Vlw:
         self.family = info.get("name") or "フォント"
         self.size = info.get("size") or 0
         self.key = "vlw:%s:%d" % (self.family, self.size)
-        self.rot = info.get("rot") or ""  # 縦書き用に回した字形がある字
         self.label = "%s %d" % (self.family, self.size)
         self.data = None
 
@@ -93,13 +92,17 @@ class Vlw:
 
 
 def options(book):
-    """この本で選べるフォント（同梱のものが先、それぞれ小さい順）。"""
+    """この本で選べるフォント（同梱のものが先、それぞれ小さい順）。
+
+    縦書きの本（.m5b）は、縦書き用に作った同梱フォントだけ（内蔵フォントでは縦書きできない）。
+    """
     out = []
     for i, info in enumerate(getattr(book, "fonts", None) or []):
         out.append(Vlw(book, i, info))
     out.sort(key=lambda f: (f.family, f.size))
-    for size in BUILTIN_SIZES:
-        out.append(Builtin(size))
+    if not (out and getattr(book, "writing", "") == "vertical"):
+        for size in BUILTIN_SIZES:
+            out.append(Builtin(size))
     return out
 
 

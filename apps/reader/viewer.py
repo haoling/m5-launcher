@@ -17,7 +17,6 @@ import images
 import layout
 import state
 import ui
-import vertical
 
 FULL_REFRESH = 10  # 電子ペーパーは、このページ数ごとにきれいに描き直す（残像を消す）
 
@@ -118,7 +117,10 @@ class Reader:
         if key is None and state.get("font"):
             key = "builtin:%d" % state.get("font")  # 前の版の設定
         self.font = None
-        self.vertical = bool(state.get("vertical"))
+        # 縦書きかは本で決まる（変換するときに選ぶ）。縦書き用のフォントを同梱した .m5b だけ
+        self.vertical = getattr(book, "writing", "") == "vertical" and any(
+            isinstance(f, fonts.Vlw) for f in self.opts
+        )
         self.bold = bool(state.get("bold"))
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
         self._next = None
@@ -133,6 +135,9 @@ class Reader:
         ui.utc_offset()
         self.clock = None
         if not self._try_font(fonts.pick(self.opts, key, 24 if ui.PAPER else 16)):
+            # 同梱フォントを読み込めなければ、内蔵フォントの横書きにする
+            self.vertical = False
+            self.opts = [fonts.Builtin(size) for size in fonts.BUILTIN_SIZES]
             self._try_font(fonts.pick(self.opts, "builtin:16", 16))
         sec, off = state.position(path)
         if not (0 <= sec < book.count):
@@ -154,13 +159,13 @@ class Reader:
         # 上にヘッダー（題名・電池・電源ボタン）を置く
         self.top = s.header_h + (s.margin // 2 if ui.PAPER else 4)
         height = s.h - self.top - self.foot_h
+        self.fh = fh
         if self.vertical:
-            # 縦書き: 列の高さが 1 行の長さ、列の数が行数
-            self.vert = vertical.Vertical(self.font, fh, self.bold)
+            # 縦書き: 列の高さが 1 行の長さ、列の数が行数。縦書き用のフォントは送り幅が
+            # 縦の送りになっているので、横書きと同じように割れる
             cols = max(1, (s.w - s.margin * 2) // self.line_h)
-            self.layout = layout.Layout(height, cols, self.font, self.vert.advance)
+            self.layout = layout.Layout(height, cols, self.font)
         else:
-            self.vert = None
             self.layout = layout.Layout(s.w - s.margin * 2, max(1, height // self.line_h), self.font)
         self.chains = {}
 
@@ -386,11 +391,23 @@ class Reader:
         """縦書き: 列を右から左へ、字を上から下へ置く。"""
         s = self.s
         g = ui.page_gfx()
-        vt = self.vert
         colw = self.line_h
-        g.setTextColor(s.fg, s.fg)  # 背景は透明（句読点を右上に寄せても前の字を消さない）
+        # キャンバスを右に 90 度回すと、横に描いた 1 行が画面では上から下への 1 列になり、
+        # 次の行（y が増える方）は画面では左になる。縦書き用のフォントは漢字などを左に
+        # 90 度回してあるので、画面では立って見える
+        g.setRotation(1)
+        y0 = s.margin + (colw - self.fh) // 2
         for k, (a, e) in enumerate(pg.lines):
-            vt.draw_column(_clean(_decode(b[a:e])), s.w - s.margin - (k + 1) * colw, colw, self.top, s.fg)
+            if e > a:
+                text = _clean(_decode(b[a:e]))
+                y = y0 + k * colw
+                # 背景は透明で描く（、。を枠の右上に寄せた字形は前の字に重なるので、
+                # 背景を塗ると前の字を消してしまう）
+                g.setTextColor(s.fg, s.fg)
+                g.drawString(text, self.top, y)
+                if self.bold:
+                    g.drawString(text, self.top, y + 1)
+        g.setRotation(0)
 
     def _header(self, g):
         """上の端: 題名と電源ボタン（ランチャーと同じ位置）。"""
@@ -483,7 +500,7 @@ class Reader:
             "読書に戻る",
             ("文字を小さく", "文字を大きく"),
             "フォント: " + self.font.label,
-            ("横書きにする" if self.vertical else "縦書きにする", "太字をやめる" if self.bold else "太字にする"),
+            ("向き: %d°" % (ui.turn() * 90), "太字をやめる" if self.bold else "太字にする"),
             "先頭へ",
             ("10% 戻る", "10% 進む"),
             "ファイル一覧へ",
@@ -502,8 +519,10 @@ class Reader:
         elif i == 3:
             self.set_font(self.choose_font())
         elif i == 4:
-            self.vertical = not self.vertical
-            state.put("vertical", self.vertical)
+            # 画面を 90 度回す（キャンバスも作り直すので、上の端から描き直す）
+            ui.set_turn(ui.turn() + 1)
+            self.s = ui.screen()
+            self._header_done = False
             self._setup()
         elif i == 5:
             self.bold = not self.bold

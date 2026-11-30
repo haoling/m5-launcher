@@ -73,12 +73,12 @@ def main():
     if state.get("open") and last and exists(last):
         if open_file(last) == "home":
             launcher.home()
-    br = browser.Browser()
     d = start_dir()
     last = state.get("last") or ""
     mark = last.rsplit("/", 1)[-1] if last.rsplit("/", 1)[0] == d else None
     while True:
-        path = br.choose(d, mark)
+        # 画面の向きを変えたかもしれないので、一覧は毎回その大きさで作る
+        path = browser.Browser().choose(d, mark)
         if path is None:
             break
         d, mark = path.rsplit("/", 1)
