@@ -143,7 +143,18 @@ def deep_sleep_until(utc):
     ms = max(1000, (utc - time.time()) * 1000)
     log("deep sleep %d ms (fallback)" % ms)
     esp32.wake_on_ext0(pin=machine.Pin(38, machine.Pin.IN), level=esp32.WAKEUP_ALL_LOW)
+    grove_flush()
     machine.deepsleep(int(ms))
+
+
+def grove_flush():
+    """Grove ログの送り箱に残っている分を送り切る（電源を切る・眠る直前。古いランチャーなら何もしない）。"""
+    try:
+        import launcher
+
+        launcher.grove_flush()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def disarm_alarm():
@@ -251,6 +262,7 @@ def woke_by_alarm():
 def power_off():
     """電源を切る。切れたら戻らない。USB 給電中で切れなければ False を返す。"""
     log("power off")
+    grove_flush()
     pin = machine.Pin(POWER_HOLD_PIN, machine.Pin.OUT)
     pin.value(0)
     time.sleep_ms(1000)
