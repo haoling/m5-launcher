@@ -124,7 +124,7 @@ class Reader:
         self._next = None
         self._pre = None
         self._pre_prev = None
-        self.tdraw = (0, 0)
+        self.tdraw = (0, 0, 0)
         # 時差の設定（microSD の launcher.json）はここで読んでおく。ページを描いている間
         # （startWrite 中）に microSD を読むと、画面と同じ SPI バスを取り合って止まるため
         ui.utc_offset()
@@ -340,11 +340,17 @@ class Reader:
         # ページはキャンバスに描いてから、まとめて画面に送る（ui.page_gfx() を参照）
         g = ui.page_gfx()
         self.clock = ui.clock()  # 描き始める前に（microSD を読むことがあるので）
-        self.tdraw0 = time.ticks_ms()
-        ui.begin("text" if ui.PAPER else "quality")
+        mode = "text" if ui.PAPER else "quality"
+        direct = g is M5.Lcd  # キャンバスを作れなかったときは、画面に直接描く
+        t0 = time.ticks_ms()
+        if direct:
+            ui.begin(mode)
+        # キャンバスに描く間は画面に触らない（startWrite しない）。M5Paper の startWrite は、
+        # 前のページの書き換えが終わるのを待つことがあるので、送るときだけにする
         g.fillScreen(s.bg)
         self._header(g)
         self._footer(g)
+        t1 = time.ticks_ms()
         # 本文は最後に描く（本文のフォントを設定したままにして、次のページを割るときに読み込み直さない）
         self.font.use()
         if self.vertical:
@@ -361,10 +367,12 @@ class Reader:
                         g.setTextColor(s.fg, s.fg)
                         g.drawString(text, s.margin + 1, y)
                 y += self.line_h
-        t = time.ticks_ms()
-        ui.push_page()
+        t2 = time.ticks_ms()
+        if not direct:
+            ui.begin(mode)
+            ui.push_page()
         ui.end()
-        self.tdraw = (time.ticks_diff(t, self.tdraw0), time.ticks_diff(time.ticks_ms(), t))
+        self.tdraw = (time.ticks_diff(t1, t0), time.ticks_diff(t2, t1), time.ticks_diff(time.ticks_ms(), t2))
 
     def _draw_vertical(self, b, pg):
         """縦書き: 列を右から左へ、字を上から下へ置く。"""
@@ -534,7 +542,7 @@ class Reader:
                 # 遅いときに、どこに時間がかかっているか分かるように出す（ターミナルで見られる）
                 # 触ってから画面を送り終わるまでが turn。prefetch と save はその後
                 print(
-                    "reader: turn %dms (move %d, layout %d, draw %d = render %d + push %d) after: prefetch %d, save %d"
+                    "reader: turn %dms (move %d, layout %d, draw %d = frame %d + text %d + push %d) after: prefetch %d, save %d"
                     " [%s%s%s]"
                     % (
                         time.ticks_diff(t3, self.t0),
@@ -543,6 +551,7 @@ class Reader:
                         time.ticks_diff(t3, t2),
                         self.tdraw[0],
                         self.tdraw[1],
+                        self.tdraw[2],
                         time.ticks_diff(t4, t3),
                         time.ticks_diff(time.ticks_ms(), t4),
                         self.font.label,
