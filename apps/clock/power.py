@@ -180,6 +180,35 @@ def disarm_alarm():
         pass
 
 
+_wdt = None
+WDT_MS = 120000
+
+
+def start_watchdog():
+    """固まったら本体をリセットする（電池で固まったまま電池を使い切らないように）。
+
+    ESP32 のウォッチドッグは一度始めると止められないので、待つところでは feed() を呼ぶこと。
+    """
+    global _wdt
+    if _wdt is None:
+        try:
+            _wdt = machine.WDT(timeout=WDT_MS)
+        except Exception as e:  # noqa: BLE001
+            log("watchdog: %r" % e)
+
+
+def feed():
+    if _wdt is not None:
+        _wdt.feed()
+
+
+def reset_by_watchdog():
+    try:
+        return machine.reset_cause() == machine.WDT_RESET
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def hold_power():
     """電源保持ピン（GPIO2）を上げて、電源を保つ。
 

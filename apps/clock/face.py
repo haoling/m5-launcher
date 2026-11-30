@@ -835,7 +835,7 @@ def render_part(cfg, f, image, name, box, mode):
     M5.Lcd.endWrite()
 
 
-def update(cfg, prev, f, image, prime, mode):
+def update(cfg, prev, f, image, prime, mode, log=None):
     """前の絵 prev から f へ、変わったところだけ書き換える。
 
     prime なら、書き換える前にその範囲へ前の絵を描き直す。電子ペーパーの制御チップは
@@ -851,5 +851,9 @@ def update(cfg, prev, f, image, prime, mode):
         if prime:
             # fast / fastest で描くと、M5GFX は灰色を白黒の網点にして送るので、チップが覚える絵が
             # 画面と食い違い、古い分針の灰色の帯が薄く残る。灰色をそのまま送る text で描く
+            if log:
+                log("prime %s %s" % (name, box))
             render_part(cfg, prev, image, name, box, "text")
+        if log:
+            log("part %s %s %s" % (name, box, mode))
         render_part(cfg, f, image, name, box, mode)
