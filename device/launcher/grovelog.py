@@ -4,13 +4,16 @@
 # 起動しておくと、こちらのログがそちらの画面に流れる。
 #
 # 使い方:
-#   - /sd/config/launcher.json に "grove_log": true と書くと、ランチャーが起動時に
-#     start() する。print() の出力も、アプリが落ちたときのエラーもそのまま流れる。
-#   - アプリから自分で使うこともできる（launcher.json に書いていなくてもよい）:
+#   - 送るかどうかは本体ごとの設定（オン / オフ）で決まる。本体情報アプリの「Grove ログ」の
+#     ページで切り替える（本体の NVS に残るので、microSD を替えても変わらない）。
+#   - オンなら、ランチャーが起動時に start() する。print() の出力も、アプリが落ちたときの
+#     エラーもそのまま流れる。
+#   - アプリからも使える:
 #         from launcher import grovelog
 #         grovelog.start()           # まだなら始める（何度呼んでもよい）
 #         grovelog.log("x =", x)     # print と同じ書き方。画面（USB）と Grove の両方に出る
-#     start() していないときの log() は print() と同じ（Grove には出ない）。
+#   - オフのときは、start() は何もせず False を返し、log() は print() と同じ（Grove には
+#     何も出ない。Port A にも 5V にも触らない）。アプリからオンにはできない。
 #
 # 線（Grove ケーブルは 4 本ともまっすぐつなぐ）:
 #   黄（SCL）: こちらの送信 → 受ける側の受信
@@ -31,8 +34,32 @@ UART_ID = 1
 # Port A の (黄 = SCL, 白 = SDA) の GPIO。受ける側（apps/grovelog）も同じ表を使う
 PINS = {"core2": (33, 32), "paper": (32, 25)}
 
+_NVS_NS = "m5launcher"
+_NVS_KEY = "grove_log"
+
 _uart = None
 _dupterm = False
+
+
+def enabled():
+    """本体の設定で、Grove へのログ送信がオンなら True。"""
+    import esp32
+
+    try:
+        return esp32.NVS(_NVS_NS).get_i32(_NVS_KEY) == 1
+    except OSError:
+        return False
+
+
+def set_enabled(on):
+    """本体の設定を切り替える（本体情報アプリが使う）。オフにしたら、今の送信もやめる。"""
+    import esp32
+
+    nvs = esp32.NVS(_NVS_NS)
+    nvs.set_i32(_NVS_KEY, 1 if on else 0)
+    nvs.commit()
+    if not on:
+        stop()
 
 
 def device():
@@ -88,9 +115,12 @@ def _wait(u):
 def start(dupterm=True, baud=BAUD):
     """Grove へのログを始める。dupterm=True なら print() の出力もすべて流す。
 
-    使えない端末なら False を返す（そのときも log() は print() として動く）。
+    本体の設定がオフか、使えない端末なら何もせず False を返す
+    （そのときも log() は print() として動く）。
     """
     global _uart, _dupterm
+    if not enabled():
+        return False
     if _uart is None:
         pins = PINS.get(device())
         if pins is None:
@@ -140,14 +170,3 @@ def stop():
         except Exception:  # noqa: BLE001
             pass
         _uart = None
-
-
-def enabled_in_config(path="/sd/config/launcher.json"):
-    """launcher.json の "grove_log" が true なら True。"""
-    import json
-
-    try:
-        with open(path) as f:
-            return json.load(f).get("grove_log") is True
-    except Exception:  # noqa: BLE001
-        return False

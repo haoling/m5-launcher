@@ -1,17 +1,20 @@
 # Grove ログ: Grove（Port A）でつないだもう 1 台の端末のログを受けて画面に流す（受ける側）
 #
-# 送る側は launcher/grovelog.py（launcher.json の "grove_log": true か、アプリから
-# grovelog.start()）。Grove ケーブルは 4 本ともそのままつないでよい:
+# 送る側は launcher/grovelog.py（本体情報アプリの「Grove ログ」のページで送信をオンにする）。
+# Grove ケーブルは 4 本ともそのままつないでよい:
 #   - こちらは黄の線で受けるだけで、白の線には何も出さない（電源の切れた相手へ電気を送らないため）
 #   - Grove の 5V は出さない（相手も出さないので、赤の線には何も流れない）
 #
-# 受けたログは /sd/grovelog.txt にも、こちらの時刻をつけて書き足す（256KB を超えたら
-# grovelog.old.txt に移して新しく始める）。
+# 記録: 受けたログは microSD の /sd/grovelog.txt にも、こちらの時刻をつけて書き足す
+# （256KB を超えたら grovelog.old.txt に移して新しく始める）。起動するたびに区切りの行を入れる。
+# 見出しの「記録」ボタンで、記録する / しないを切り替える（/sd/config/grovelog.json に残る）。
+# microSD が無ければ記録しない。
 #
 # 操作:
 #   Core2: A 上へ / C 下へ（いちばん下まで行くと、また新しい行を追いかける）/ B 画面を消す
 #   Paper: ダイヤル上 上へ / 下 下へ / 押し込み 画面を消す
-#   画面右上の「終了」を触るとランチャーへ戻る（Core2 は B の長押しでも）
+#   画面右上の「記録」を触ると記録する / しないを切り替え、「終了」でランチャーへ戻る
+#   （Core2 は B の長押しでも戻る）
 
 import machine
 import os
@@ -24,6 +27,7 @@ from launcher import gfx, grovelog
 LOG_PATH = "/sd/grovelog.txt"
 OLD_PATH = "/sd/grovelog.old.txt"
 LOG_MAX = 256 * 1024
+CONF_PATH = "/sd/config/grovelog.json"
 KEEP_ROWS = 400  # 画面の行（折り返した後）を何行まで覚えておくか
 PARTIAL_MS = 500  # 改行が来ないまま、この間何も来なければその行を出す
 
@@ -41,7 +45,8 @@ LINE_H = gfx.font_h(FONT) + 2
 MARGIN = 8 if PAPER else 2
 HEAD_FONT = gfx.font(gfx.LARGE)
 HEAD_H = gfx.font_h(HEAD_FONT) + 6
-QUIT_W = 80 if PAPER else 56
+QUIT_W = 80 if PAPER else 48  # 「終了」ボタンの幅
+REC_W = 112 if PAPER else 64  # 「記録」ボタンの幅
 ROWS = max(1, (H - HEAD_H - 2) // LINE_H)
 # 画面を描き直す最短の間隔（電子ペーパーは書き換えが遅いので、まとめて描く）
 REDRAW_MS = 1500 if PAPER else 80
@@ -99,6 +104,41 @@ tz = utc_offset()
 pending_file = []
 
 
+def sd_ok():
+    try:
+        os.stat("/sd")
+        return True
+    except OSError:
+        return False
+
+
+def load_record():
+    """記録するか（/sd/config/grovelog.json の "record"、既定は記録する）。"""
+    try:
+        import json
+
+        with open(CONF_PATH) as f:
+            return json.load(f).get("record", True) is not False
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def save_record(on):
+    try:
+        try:
+            os.mkdir("/sd/config")
+        except OSError:
+            pass
+        with open(CONF_PATH, "w") as f:
+            f.write('{"record": %s}\n' % ("true" if on else "false"))
+    except OSError as e:
+        print("grovelog: conf:", e)
+
+
+HAS_SD = sd_ok()
+record = HAS_SD and load_record()
+
+
 def save():
     if not pending_file:
         return
@@ -117,6 +157,12 @@ def save():
     except OSError as e:
         print("grovelog: save:", e)
     pending_file.clear()
+
+
+def mark(text):
+    """記録に区切りの行を入れる（起動したとき・記録を始めたとき）。"""
+    t = time.gmtime(time.time() + tz)
+    pending_file.append("==== %s %04d-%02d-%02d %02d:%02d:%02d ====\n" % ((text,) + t[:6]))
 
 
 def stamp():
@@ -138,7 +184,8 @@ last_rx = time.ticks_ms()
 def add_line(text):
     global count, top, dirty, rows
     count += 1
-    pending_file.append(stamp() + text + "\n")
+    if record:
+        pending_file.append(stamp() + text + "\n")
     lcd.setFont(FONT)
     rows.extend(gfx.wrap(text, W - MARGIN * 2) if text else [""])
     drop = len(rows) - KEEP_ROWS
@@ -161,8 +208,20 @@ def draw():
     lcd.fillRect(0, 0, W, HEAD_H, FG)
     lcd.setFont(HEAD_FONT)
     lcd.setTextColor(BG, FG)
-    state = "受信中" if follow else "止めて見ている"
-    lcd.drawString(gfx.fit("Grove ログ  %s  %d 行" % (state, count), W - QUIT_W - 8), 4, 3)
+    state = "受信中" if follow else "見返し中"
+    head = ("Grove ログ  " if PAPER else "") + "%s %d行" % (state, count)
+    lcd.drawString(gfx.fit(head, W - QUIT_W - REC_W - 8), 4, 3)
+    # 「記録」ボタン（記録中は色を返して目立たせる）
+    rx = W - QUIT_W - REC_W
+    if record:
+        lcd.fillRect(rx, 2, REC_W - 4, HEAD_H - 4, BG)
+        lcd.setTextColor(FG, BG)
+        lcd.drawCenterString("記録中", rx + (REC_W - 4) // 2, 3)
+    else:
+        lcd.drawRect(rx, 2, REC_W - 4, HEAD_H - 4, BG)
+        lcd.setTextColor(BG, FG)
+        lcd.drawCenterString("記録なし" if HAS_SD else "SDなし", rx + (REC_W - 4) // 2, 3)
+    lcd.setTextColor(BG, FG)
     lcd.drawRect(W - QUIT_W, 2, QUIT_W - 2, HEAD_H - 4, BG)
     lcd.drawCenterString("終了", W - QUIT_W // 2 - 1, 3)
     # 本文
@@ -195,20 +254,43 @@ def clear():
     dirty = True
 
 
-def quit_touched():
+def touched():
+    """見出しのボタンを触ったら "quit" / "rec"、それ以外は None。"""
     if M5.Touch.getCount() <= 0:
-        return False
+        return None
     x = M5.Touch.getX()
     y = M5.Touch.getY()
     while M5.Touch.getCount() > 0:
         M5.update()
         time.sleep_ms(10)
-    return x >= W - QUIT_W - 8 and y < HEAD_H + 8
+    if y >= HEAD_H + 8:
+        return None
+    if x >= W - QUIT_W - 2:
+        return "quit"
+    if x >= W - QUIT_W - REC_W - 4:
+        return "rec"
+    return None
+
+
+def toggle_record():
+    global record, dirty
+    if not HAS_SD:
+        return
+    record = not record
+    save_record(record)
+    if record:
+        mark("記録を始めた")
+    else:
+        mark("記録をやめた")  # やめる前の最後の 1 行として残す
+        save()
+    dirty = True
 
 
 # ---------------------------------------------------------------- 本体
 
 buf = b""
+if record:
+    mark("受信アプリを起動")
 draw()
 last_save = time.ticks_ms()
 page = max(1, ROWS - 1)
@@ -245,8 +327,11 @@ while True:
         break
     elif M5.BtnB.wasClicked():
         clear()
-    if quit_touched():
+    t = touched()
+    if t == "quit":
         break
+    if t == "rec":
+        toggle_record()
 
     now = time.ticks_ms()
     if dirty and time.ticks_diff(now, last_draw) >= REDRAW_MS:
