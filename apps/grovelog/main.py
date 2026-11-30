@@ -10,6 +10,9 @@
 # 見出しの「記録」ボタンで、記録する / しないを切り替える（/sd/config/grovelog.json に残る）。
 # microSD が無ければ記録しない。
 #
+# 起動するたびに、まずつなぎ方と注意の画面（launcher/groveguide.py）を出し、「受信を始める」を
+# 触ってから受け始める。この画面を出す前に Grove の 5V を止めるので、そのまま電圧を測れる。
+#
 # 操作:
 #   Core2: A 上へ / C 下へ（いちばん下まで行くと、また新しい行を追いかける）/ B 画面を消す
 #   Paper: ダイヤル上 上へ / 下 下へ / 押し込み 画面を消す
@@ -22,7 +25,21 @@ import time
 
 import M5
 import launcher
-from launcher import gfx, grovelog
+from launcher import gfx
+
+try:
+    from launcher import grovelog, groveguide
+except ImportError:  # 古いランチャー
+    from launcher.console import Console
+
+    _c = Console(title="Grove ログ")
+    _c.print("ランチャーが古いため使えません。")
+    _c.print("Pages の「ランチャーを更新」で")
+    _c.print("新しくしてください。")
+    _c.print("")
+    _c.print("押す/触るとランチャーへ戻ります")
+    _c.wait_input()
+    raise SystemExit
 
 LOG_PATH = "/sd/grovelog.txt"
 OLD_PATH = "/sd/grovelog.old.txt"
@@ -69,6 +86,14 @@ if pins is None:
     raise RuntimeError("この端末には対応していません: " + dev)
 grovelog.stop()  # ランチャーが送る側として始めていたらやめる（同じ口を使うため）
 grovelog.ext_power_off()
+# 起動するたびに、つなぎ方と「つなぐ前に 5V と GND の間を測る」注意を出す（5V は止めてから）
+if not groveguide.confirm_receive(
+    dev,
+    "Grove ログ: つなぐ前に",
+    "ダイヤル押し込みで戻る" if PAPER else "B 戻る / ボタンを触ると受信を始める",
+):
+    raise SystemExit
+lcd.setFont(FONT)
 yellow, white = pins
 uart = machine.UART(grovelog.UART_ID, baudrate=grovelog.BAUD, rx=yellow, tx=white, rxbuf=4096)
 # 白の線には何も出さない。UART の送信をピンから外し、ただの入力にする

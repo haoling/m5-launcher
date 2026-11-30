@@ -1,16 +1,17 @@
-# 本体情報: 「Grove ログ」のページ
+# m5-launcher: Grove ログのつなぎ方の画面（本体情報アプリと Grove ログアプリが使う）
 #
-# Grove（Port A）へのログ送信（launcher/grovelog.py）を、本体ごとにオン / オフする。
-# 画面 1 枚を使って、本体のどこの口につなぐかを図で示し、つなぐ前に 5V と GND の間の
-# 電圧を測るよう注意を出す。
+# 画面 1 枚を使って、本体のどこの口（Port A）につなぐかを図で示し、つなぐ前に 5V と GND の
+# 間の電圧を測るよう注意を出す。
+#   - switch_page(): 本体情報の「Grove ログ」のページ。送信をオン / オフする
+#   - confirm_receive(): Grove ログアプリを起動したときに毎回出す。「受信を始める」で進む
 #
-# 図は画面を正面から見た向き。PORT は本体の外形を 0〜1 にしたときの口の位置で、
+# 図は画面を正面から見た向き。PORTS は本体の外形を 0〜1 にしたときの口の位置で、
 # (辺, 辺に沿った位置 0〜1, 名前, つなぐ口か)。辺は "left" / "right" / "top" / "bottom"。
 
 import time
 
 import M5
-from launcher import gfx
+from . import gfx
 
 PORTS = {
     # Core2: 左の側面の下寄りに赤い Port A（左の側面には上から電源ボタン・USB・Port A）
@@ -158,13 +159,47 @@ def _label(px, py, side, text, font, color):
 # ---------------------------------------------------------------- ページ
 
 
+def _texts(dev, role):
+    """(説明, 注意) の文。role は "send"（送る端末）/ "recv"（受ける端末）。"""
+    port = "左の側面の Port A（赤い口）" if dev == "core2" else "下の辺の右寄り（USB の反対側）の Port A"
+    if role == "send":
+        other, other_do = "受ける端末", "「Grove ログ」アプリを起動します"
+        when, other_state = "オンにしたら、", "受ける端末は Grove ログアプリを起動した状態で"
+        other_short, other_state_short = "「Grove ログ」アプリを起動する", "受ける端末は Grove ログアプリを起動して"
+    else:
+        other, other_do = "送る端末", "本体情報の「Grove ログ」のページで送信をオンにします"
+        when, other_state = "この端末の Port A の 5V は今止めています。", "送る端末は送信をオンにした状態で"
+        other_short, other_state_short = "本体情報で送信をオンにする", "送る端末は送信をオンにして"
+    if PAPER:
+        explain = (
+            "Grove ケーブルで %s と、%sの Port A をつなぎます。%sでは%s。"
+            "ケーブルは 4 本ともそのままでかまいません。" % (port, other, other, other_do)
+        )
+        warn = (
+            "注意: %sケーブルをつなぐ前に、両方の端末で Port A の"
+            " 5V（赤の線）と GND（黒の線）の間をテスターで測り、0V 近くになっていることを"
+            "確かめてください（%s）。"
+            "5V が出ていると、片方からもう片方へ電気が流れ込むおそれがあります。" % (when, other_state)
+        )
+    else:
+        explain = "%s を、%sの Port A とつなぐ（4 本そのままで可）。%sでは%s。" % (
+            port, other, other, other_short)
+        warn = (
+            "注意: つなぐ前に両方の端末で Port A の 5V（赤）と"
+            " GND（黒）の間を測り、0V 近くか確かめること（%s）。" % other_state_short
+        )
+    return explain, warn
+
+
 class Page:
-    def __init__(self, dev, title):
+    def __init__(self, dev, title, role):
         self.dev = dev
         self.title = title
-        self.button = None  # 切り替えボタンの (x, y, w, h)
+        self.role = role
+        self.button = None  # ボタンの (x, y, w, h)
 
-    def draw(self, on, hint):
+    def draw(self, label, hint):
+        """label はボタンの (文字, 入りきれば足す文字, 塗りつぶすか)。"""
         dev = self.dev
         gfx.epd_mode("quality" if PAPER else "fast")
         lcd.fillScreen(BG)
@@ -179,30 +214,7 @@ class Page:
         font = gfx.font()
         fh = gfx.font_h(font) + 2
         m = 16 if PAPER else 4
-        port = "左の側面の Port A（赤い口）" if dev == "core2" else "下の辺の右寄り（USB の反対側）の Port A"
-        if PAPER:
-            explain = (
-                "Grove ケーブルで %s と、受ける端末の Port A をつなぎます。"
-                "受ける端末では「Grove ログ」アプリを起動します。"
-                "ケーブルは 4 本ともそのままでかまいません。" % port
-            )
-            warn = (
-                "注意: オンにしたら、ケーブルをつなぐ前に、両方の端末で Port A の"
-                " 5V（赤の線）と GND（黒の線）の間をテスターで測り、0V 近くになっていることを"
-                "確かめてください（受ける端末は Grove ログアプリを起動した状態で）。"
-                "5V が出ていると、片方からもう片方へ電気が流れ込むおそれがあります。"
-            )
-        else:
-            explain = (
-                "%s を、受ける端末の Port A とつなぐ（4 本そのままで可）。"
-                "受ける端末では「Grove ログ」アプリを起動する。" % port
-            )
-            warn = (
-                "注意: オンにしたら、つなぐ前に両方の端末で Port A の 5V（赤）と"
-                " GND（黒）の間を測り、0V 近くか確かめること（受ける端末は"
-                " Grove ログアプリを起動して）。"
-            )
-
+        explain, warn = _texts(dev, self.role)
         if PAPER:
             # 縦長: 図を上、説明・ボタン・注意を下に並べる
             y = th + 8
@@ -235,34 +247,32 @@ class Page:
         lcd.fillRoundRect(m, wy, W - 2 * m, wh, 6, WARN_BG)
         _draw_lines(warn, text_x, wy + 4, text_w, font, WHITE, WARN_BG, gap=0 if not PAPER else 2)
 
-        self._draw_button(on)
+        self._draw_button(label)
         # 操作の案内
         lcd.setFont(font)
         lcd.setTextColor(GRAY, BG)
         lcd.drawString(gfx.fit(hint, W - 2 * m), m, H - fh)
 
-    def _draw_button(self, on):
+    def _draw_button(self, label):
+        text, more, filled = label
         x, y, w, h = self.button
         font = gfx.font(gfx.LARGE)
         lcd.setFont(font)
-        more = "（触るとオフ）" if on else "（触るとオン）"
-        if on:
+        if filled:
             lcd.fillRoundRect(x, y, w, h, 8, FG)
             lcd.setTextColor(BG, FG)
-            text = "送信: オン"
         else:
             lcd.fillRoundRect(x, y, w, h, 8, BG)
             lcd.drawRoundRect(x, y, w, h, 8, FG)
             lcd.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 8, FG)
             lcd.setTextColor(FG, BG)
-            text = "送信: オフ"
         if lcd.textWidth(text + more) <= w - 8:
             text += more
         lcd.drawCenterString(gfx.fit(text, w - 8), x + w // 2, y + (h - gfx.font_h(font)) // 2)
 
     def update_button(self, on):
         gfx.epd_mode("fast")
-        self._draw_button(on)
+        self._draw_button(label)
 
     def hit(self, tx, ty):
         if self.button is None:
@@ -271,16 +281,14 @@ class Page:
         return x <= tx < x + w and y <= ty < y + h
 
 
-def run(dev, title, hint):
-    """ページを出して、ボタン操作で -1 前へ / 1 次へ / 0 戻る を返す。
+def _send_label(on):
+    if on:
+        return "送信: オン", "（触るとオフ）", True
+    return "送信: オフ", "（触るとオン）", False
 
-    切り替えボタンを触ると、その場で設定を変える（オンにすると、すぐに 5V を止めて送り始める）。
-    """
-    from launcher import grovelog
 
-    page = Page(dev, title)
-    on = grovelog.enabled()
-    page.draw(on, hint)
+def _wait(page):
+    """ボタン操作なら -1 / 1 / 0、ページのボタンを触ったら "button" を返す。"""
     while M5.Touch.getCount() > 0:
         M5.update()
         time.sleep_ms(20)
@@ -299,10 +307,42 @@ def run(dev, title, hint):
                 M5.update()
                 time.sleep_ms(20)
             if page.hit(x, y):
-                on = not on
-                grovelog.set_enabled(on)
-                if on:
-                    grovelog.start()
-                    print("sysinfo: grove log on")
-                page.update_button(on)
+                return "button"
         time.sleep_ms(20)
+
+
+def switch_page(dev, title, hint):
+    """本体情報の「Grove ログ」のページ。ボタン操作で -1 前へ / 1 次へ / 0 戻る を返す。
+
+    切り替えボタンを触ると、その場で設定を変える（オンにすると、すぐに 5V を止めて送り始める）。
+    """
+    from . import grovelog
+
+    page = Page(dev, title, "send")
+    on = grovelog.enabled()
+    page.draw(_send_label(on), hint)
+    while True:
+        k = _wait(page)
+        if k != "button":
+            return k
+        on = not on
+        grovelog.set_enabled(on)
+        if on:
+            grovelog.start()
+            print("grove: send on")
+        page.update_button(_send_label(on))
+
+
+def confirm_receive(dev, title, hint):
+    """Grove ログアプリの起動時に出す。「受信を始める」を触ったら True、戻るなら False。
+
+    呼ぶ前に、この端末の Port A の 5V を止めておくこと（測れるように）。
+    """
+    page = Page(dev, title, "recv")
+    page.draw(("受信を始める", "", True), hint)
+    while True:
+        k = _wait(page)
+        if k == "button":
+            return True
+        if k == 0:
+            return False
