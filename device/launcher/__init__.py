@@ -21,6 +21,12 @@ def main():
         M5.begin()
     dev = core.device()
     sd_ok = core.mount_sd(dev)
+    # 本体の設定（本体情報アプリで切り替える）がオンなら、print とエラーを Grove（Port A）へも
+    # 流す。アプリへ移っても続く（アプリは同じ実行の中で動くため）
+    from . import grovelog
+
+    if grovelog.start():
+        print("launcher: grove log on")
     if resume:
         app = core.find_app(resume, dev)
         print("launcher: resume", resume, "found" if app else "not found")
