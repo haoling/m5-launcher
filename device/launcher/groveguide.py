@@ -270,7 +270,7 @@ class Page:
             text += more
         lcd.drawCenterString(gfx.fit(text, w - 8), x + w // 2, y + (h - gfx.font_h(font)) // 2)
 
-    def update_button(self, on):
+    def update_button(self, label):
         gfx.epd_mode("fast")
         self._draw_button(label)
 
