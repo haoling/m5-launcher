@@ -117,22 +117,13 @@ def bar_on_top(lay):
 #
 # 画面に書き込んでいる間（startWrite〜endWrite）は microSD にログを書けない（同じ SPI バス）。
 # そこで、今どの手順かを ESP32 の RTC メモリに書いておく。ウォッチドッグでリセットされても
-# 消えないので、次の起動で読めば固まった場所が分かる（main.py）。print はしない。書き込み中に
-# 起きたこと（キャンバスを作れなかったなど）は note() で覚えておき、書き込みを終えてから print する。
-
-
-_notes = []  # 画面の書き込み中に起きたこと（書き込みを終えてから print する）
+# 消えないので、次の起動で読めば固まった場所が分かる（main.py）。print もする（UART なので、
+# microSD と違って画面の書き込み中でも構わない）。
 
 
 def note(msg):
-    """画面の書き込み中に起きたことを覚えておく。print はしない（書き込み中に print すると固まる）。"""
-    _notes.append(msg)
-
-
-def flush_notes():
-    """覚えておいたことを print する。画面の書き込みを終えてから呼ぶ。"""
-    while _notes:
-        print("clock:", _notes.pop(0))
+    """描画中に起きたこと（キャンバスを作れないなど）を print する。"""
+    print("clock:", msg)
 
 
 # RTC メモリは、描き始める前（このモジュールを読み込んだとき）に用意しておく。画面の書き込み中に
@@ -146,7 +137,11 @@ except Exception:  # noqa: BLE001
 
 
 def crumb(step):
-    """今の手順を RTC メモリに書く（画面の書き込み中に呼ぶので、print・import・microSD はしない）。"""
+    """今の手順を print し、RTC メモリにも書く（ウォッチドッグでリセットされた後に出すため）。
+
+    画面の書き込み中に呼ぶので、import と microSD はしない。print は UART なので構わない。
+    """
+    print("clock: @", step)
     if _rtc is not None:
         try:
             _rtc.memory(step.encode())
@@ -888,10 +883,9 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
         if overlay is not None:
             overlay(W, H)
     finally:
-        # 途中で例外になっても、必ず画面の書き込みを終える。終えないまま戻ると、例外を print したり
-        # microSD に書いたりしたところで固まり、例外の中身も残らない
+        # 途中で例外になっても、必ず画面の書き込みを終える。終えないまま戻ると、例外を microSD に
+        # 書いたところで（画面と同じ SPI バスなので）固まる
         lcd.endWrite()
-        flush_notes()
     return f
 
 
@@ -912,7 +906,6 @@ def render_part(cfg, f, image, name, box, mode):
         crumb("part %s: endWrite" % name)
     finally:
         M5.Lcd.endWrite()  # 途中で例外になっても必ず終える（render を参照）
-        flush_notes()
     crumb("part %s: done" % name)
 
 
