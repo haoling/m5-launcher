@@ -16,11 +16,18 @@
 #     何も出ない。Port A にも 5V にも触らない）。アプリからオンにはできない。
 #
 # 線（Grove ケーブルは 4 本ともまっすぐつなぐ）:
-#   黄（SDA）: こちらの送信 → 受ける側の受信
-#   白（SCL）: 使わない（受ける側は何も出さない）
-#   赤（5V）:  両方とも 5V を出さない（start() で止める）。片方の 5V がもう片方へ流れ込まないように
+#   黄（SDA）: こちらの送信 → 受ける側の受信。115200bps・8N1 を反転して送る（何も送っていない
+#              間は 0V）。反転しないと黄の線が 3.3V のままになり、M5Paper では基板の中を通って
+#              Port A の 5V の線に 3V ほど回り込む（実機で測った）
+#   白（SCL）: 使わない（どちらも 0V 側に寄せるだけで、何も出さない）
+#   赤（5V）:  両方とも 5V を出さない。片方の 5V がもう片方へ流れ込まないように
 #   黒（GND）: そのまま
 # Port A は I2C の口なので、ログを流している間は Port A に I2C の部品をつなげない。
+#
+# 5V を止める: UIFlow2 のファームは起動の最初に、NVS の "uiflow" / "power_mode" に従って
+# Grove の 5V を出す（既定は出す）。送信をオンにしたら、この設定を「出さない」（bus_in）にして
+# おき、ランチャーの M5.begin() にも output_power=False を渡す。これで起動した直後から 5V が
+# 出ない。オフにしたら元の設定に戻す（元の値は "m5launcher" / "grove_pm" に取っておく）。
 #
 # 電源を切る直前のログも落ちないよう、1 回書くたびに送り終わるまで待つ
 # （115200bps で 100 文字およそ 9ms）。
@@ -36,6 +43,7 @@ PINS = {"core2": (32, 33), "paper": (25, 32)}
 
 _NVS_NS = "m5launcher"
 _NVS_KEY = "grove_log"
+_NVS_PREV = "grove_pm"  # 送信をオンにする前の UIFlow2 の power_mode（無かったら ""）
 
 _uart = None
 _dupterm = False
@@ -58,8 +66,61 @@ def set_enabled(on):
     nvs = esp32.NVS(_NVS_NS)
     nvs.set_i32(_NVS_KEY, 1 if on else 0)
     nvs.commit()
-    if not on:
+    if on:
+        _hold_bus_off()
+    else:
         stop()
+        _restore_bus()
+
+
+def _hold_bus_off():
+    """UIFlow2 の電源の設定を「Grove に 5V を出さない」にする（起動の最初から出さないため）。"""
+    import esp32
+
+    mine = esp32.NVS(_NVS_NS)
+    try:
+        mine.get_str(_NVS_PREV)
+        return  # もう止めてある
+    except OSError:
+        pass
+    except Exception as e:  # noqa: BLE001  get_str の無いファーム
+        print("grovelog: power_mode:", e)
+        return
+    ui = esp32.NVS("uiflow")
+    try:
+        prev = ui.get_str("power_mode")
+    except OSError:
+        prev = ""
+    try:
+        mine.set_str(_NVS_PREV, prev)
+        mine.commit()
+        # USB 側の設定はそのままにして、Grove（bus）側だけ「出さない」にする
+        ui.set_str("power_mode", "usb_out_bus_in" if prev.startswith("usb_out") else "usb_in_bus_in")
+        ui.commit()
+    except Exception as e:  # noqa: BLE001  set_str の無いファーム
+        print("grovelog: power_mode:", e)
+
+
+def _restore_bus():
+    """_hold_bus_off() の前の電源の設定に戻す。"""
+    import esp32
+
+    mine = esp32.NVS(_NVS_NS)
+    try:
+        prev = mine.get_str(_NVS_PREV)
+    except Exception:  # noqa: BLE001  止めていない（か get_str の無いファーム）
+        return
+    ui = esp32.NVS("uiflow")
+    try:
+        if prev:
+            ui.set_str("power_mode", prev)
+        else:
+            ui.erase_key("power_mode")
+        ui.commit()
+        mine.erase_key(_NVS_PREV)
+        mine.commit()
+    except Exception as e:  # noqa: BLE001
+        print("grovelog: power_mode:", e)
 
 
 def device():
@@ -126,9 +187,13 @@ def start(dupterm=True, baud=BAUD):
         if pins is None:
             return False
         ext_power_off()
+        _hold_bus_off()  # 前の版でオンにしたままの本体のため（済んでいれば何もしない）
         yellow, white = pins
-        # rx は必ず指定する（省略すると既定のピンになり、機種によってはフラッシュの線とぶつかる）
-        _uart = machine.UART(UART_ID, baudrate=baud, tx=yellow, rx=white)
+        # rx は必ず指定する（省略すると既定のピンになり、機種によってはフラッシュの線とぶつかる）。
+        # 送信は反転して、何も送っていない間の黄の線を 0V にする
+        _uart = machine.UART(UART_ID, baudrate=baud, tx=yellow, rx=white, invert=machine.UART.INV_TX)
+        # 受信（白）は使わない。UART が掛けた 3.3V への引き上げをやめ、0V 側に寄せる
+        machine.Pin(white, pull=machine.Pin.PULL_DOWN)
     if dupterm and not _dupterm:
         try:
             prev = os.dupterm(_Out(_uart))

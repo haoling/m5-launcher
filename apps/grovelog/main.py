@@ -95,9 +95,15 @@ if not groveguide.confirm_receive(
     raise SystemExit
 lcd.setFont(FONT)
 yellow, white = pins
-uart = machine.UART(grovelog.UART_ID, baudrate=grovelog.BAUD, rx=yellow, tx=white, rxbuf=4096)
-# 白の線には何も出さない。UART の送信をピンから外し、ただの入力にする
-machine.Pin(white, machine.Pin.IN)
+# 送る側は反転して送る（何も送っていない間の黄の線は 0V。launcher/grovelog.py を参照）
+uart = machine.UART(
+    grovelog.UART_ID, baudrate=grovelog.BAUD, rx=yellow, tx=white, rxbuf=4096, invert=machine.UART.INV_RX
+)
+# 白の線には何も出さない。UART の送信をピンから外し、ただの入力にして 0V 側に寄せる
+machine.Pin(white, machine.Pin.IN, machine.Pin.PULL_DOWN)
+# 黄の線も、UART が掛けた 3.3V への引き上げをやめて 0V 側に寄せる。相手の電源が切れていても
+# 「何も送っていない」と読め、こちらから相手へ電気を送らない
+machine.Pin(yellow, pull=machine.Pin.PULL_DOWN)
 
 
 def clean(raw):
@@ -220,6 +226,13 @@ def add_line(text):
     dirty = True
 
 
+def add_raw(raw):
+    """受けた 1 行を出す。中身が壊れた字だけ（相手の電源が入った・切れたときの雑音）なら捨てる。"""
+    text = clean(raw)
+    if text or not raw.strip(b"\r"):
+        add_line(text)
+
+
 def bottom_top():
     return max(0, len(rows) - ROWS)
 
@@ -333,12 +346,12 @@ while True:
                 break
             line = buf[:i]
             buf = buf[i + 1 :]
-            add_line(clean(line))
+            add_raw(line)
         if len(buf) > 1024:  # 改行の来ない長い行は区切って出す
-            add_line(clean(buf))
+            add_raw(buf)
             buf = b""
     elif buf and time.ticks_diff(time.ticks_ms(), last_rx) > PARTIAL_MS:
-        add_line(clean(buf))
+        add_raw(buf)
         buf = b""
 
     if M5.BtnA.wasPressed():
