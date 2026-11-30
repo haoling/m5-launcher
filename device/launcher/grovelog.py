@@ -47,6 +47,14 @@ _NVS_PREV = "grove_pm"  # 送信をオンにする前の UIFlow2 の power_mode�
 
 _uart = None
 _dupterm = False
+_last = 0  # 最後に送り終えた時刻（ticks_ms）
+
+# しばらく送っていなかった後は、先に読み捨てのバイト（0xFF）を 2 つ送る。実機では、間が空いた
+# 後に送り始めた直後の数文字が化けやすかった（受ける側が雑音で文字の区切りを見失うとみられる）。
+# 0xFF は始まりの 1 ビットの後が全部「休み」と同じなので、受ける側はここで区切りを取り直せる。
+# 受ける側（apps/grovelog）は 0xFF を捨てる
+IDLE_MS = 20
+PREAMBLE = b"\xff\xff"
 
 
 def enabled():
@@ -153,8 +161,7 @@ class _Out(io.IOBase):
         self._u = uart
 
     def write(self, buf):
-        self._u.write(buf)
-        _wait(self._u)
+        _send(self._u, buf)
         return len(buf)
 
     def readinto(self, buf):
@@ -166,11 +173,19 @@ class _Out(io.IOBase):
         return 0
 
 
-def _wait(u):
+def _send(u, data):
+    """送って、送り終わるまで待つ。間が空いていたら先に読み捨てのバイトを送る。"""
+    global _last
+    import time
+
+    if time.ticks_diff(time.ticks_ms(), _last) > IDLE_MS:
+        u.write(PREAMBLE)
+    u.write(data)
     try:
         u.flush()  # 送り終わるまで待つ
     except Exception:  # noqa: BLE001  flush の無い版
         pass
+    _last = time.ticks_ms()
 
 
 def start(dupterm=True, baud=BAUD):
@@ -216,8 +231,7 @@ def log(*args):
     text = " ".join(str(a) for a in args)
     print(text)  # dupterm 中ならこれで Grove にも出る
     if _uart is not None and not _dupterm:
-        _uart.write(text + "\r\n")
-        _wait(_uart)
+        _send(_uart, text + "\r\n")
 
 
 def stop():

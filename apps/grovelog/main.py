@@ -107,12 +107,41 @@ machine.Pin(white, machine.Pin.IN, machine.Pin.PULL_DOWN)
 machine.Pin(yellow, pull=machine.Pin.PULL_DOWN)
 
 
-def clean(raw):
-    """受けたバイト列を表示できる文字列にする。壊れた字（相手の電源が切れたときの雑音など）は ? にする。"""
+def utf8(raw):
+    """UTF-8 として読む。壊れたバイトだけを ? にし、ほかの字（日本語も）はそのまま残す。"""
     try:
-        s = raw.decode()
+        return raw.decode()
     except Exception:  # noqa: BLE001
-        s = "".join(chr(b) if 32 <= b < 127 else "?" for b in raw)
+        pass
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        b = raw[i]
+        if b < 0x80:
+            out.append(chr(b))
+            i += 1
+            continue
+        size = 2 if 0xC2 <= b <= 0xDF else 3 if 0xE0 <= b <= 0xEF else 4 if 0xF0 <= b <= 0xF4 else 0
+        seq = raw[i : i + size]
+        if size and len(seq) == size and all(0x80 <= c <= 0xBF for c in seq[1:]):
+            try:
+                out.append(seq.decode())
+                i += size
+                continue
+            except Exception:  # noqa: BLE001
+                pass
+        out.append("?")
+        i += 1
+    return "".join(out)
+
+
+def clean(raw):
+    """受けたバイト列を表示できる文字列にする。壊れた字（雑音など）は ? にする。
+
+    0xFF は送る側が区切りを取り直すために送る読み捨てのバイト（launcher/grovelog.py）なので捨てる。
+    """
+    s = utf8(raw.replace(b"\xff", b""))
     out = []
     esc = False
     for ch in s:
@@ -230,7 +259,7 @@ def add_line(text):
 def add_raw(raw):
     """受けた 1 行を出す。中身が壊れた字だけ（相手の電源が入った・切れたときの雑音）なら捨てる。"""
     text = clean(raw)
-    if text or not raw.strip(b"\r"):
+    if text or not raw.replace(b"\xff", b"").strip(b"\r"):
         add_line(text)
 
 
