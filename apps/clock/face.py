@@ -121,7 +121,9 @@ def bar_on_top(lay):
 
 
 def crumb(step):
-    # print はしない。画面の書き込み中に print すると固まった（Grove ログがオンのとき）
+    # print は UART への送りっぱなしなので、microSD と違って画面の書き込み中でも出せる
+    # （前に固まったのは、描画中の例外で endWrite しないまま microSD に書いたせいと見ている）
+    print("clock: @", step)
     try:
         import machine
 

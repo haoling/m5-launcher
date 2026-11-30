@@ -95,34 +95,13 @@ def arm_alarm(utc):
     log("alarm at %02d:%02d UTC (chip %s)" % (t[3], t[4], chip_time()))
 
 
-LOG_PATH = "/sd/clock_log.txt"
-LOG_MAX = 16 * 1024
-
-
 def log(msg):
-    """/sd/clock_log.txt に 1 行書き足す（電池で動いているときの様子を後から見るため）。
+    """ログを 1 行 print する（Grove ログがオンなら Port A へも流れる）。
 
-    大きくなったら古い半分を捨てる。書けなくても何もしない。
+    microSD には書かない。microSD は画面と同じ SPI バスなので、画面の書き込み中に書くと固まる。
+    UART への print は送りっぱなしで、相手の状態に関係なく止まらない。
     """
     print("clock:", msg)
-    try:
-        t = time.gmtime()
-        line = "%04d-%02d-%02d %02d:%02d:%02d UTC %s\n" % (t[0], t[1], t[2], t[3], t[4], t[5], msg)
-        import os
-
-        try:
-            size = os.stat(LOG_PATH)[6]
-        except OSError:
-            size = 0
-        if size > LOG_MAX:
-            with open(LOG_PATH) as f:
-                old = f.read()
-            with open(LOG_PATH, "w") as f:
-                f.write(old[len(old) // 2:])
-        with open(LOG_PATH, "a") as f:
-            f.write(line)
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def remember(utc):
