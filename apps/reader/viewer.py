@@ -77,6 +77,10 @@ class Reader:
         self.bold = bool(state.get("bold"))
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
         self._next = None
+        # 時差の設定（microSD の launcher.json）はここで読んでおく。ページを描いている間
+        # （startWrite 中）に microSD を読むと、画面と同じ SPI バスを取り合って止まるため
+        ui.utc_offset()
+        self.clock = None
         if not self._try_font(fonts.pick(self.opts, key, 24 if ui.PAPER else 16)):
             self._try_font(fonts.pick(self.opts, "builtin:16", 16))
         sec, off = state.position(path)
@@ -258,6 +262,7 @@ class Reader:
             ui.end()
         # ページはキャンバスに描いてから、まとめて画面に送る（ui.page_gfx() を参照）
         g = ui.page_gfx()
+        self.clock = ui.clock()  # 描き始める前に（microSD を読むことがあるので）
         ui.begin("text" if ui.PAPER else "quality")
         g.fillScreen(s.bg)
         self._header(g)
@@ -314,8 +319,7 @@ class Reader:
             t = "%d%%" % bat
             g.drawRightString(t, right, y)
             right -= g.textWidth(t) + (16 if ui.PAPER else 6)
-        # 時計（M5Paper はページを描き直すときだけ進む）
-        self.clock = ui.clock()
+        # 時計（M5Paper はページを描き直すときだけ進む）。self.clock は描き始める前に求めておく
         if self.clock:
             g.setTextColor(s.fg, s.bg)
             g.drawRightString(self.clock, right, y)
@@ -329,8 +333,10 @@ class Reader:
     def _tick(self):
         """待っている間に時計を進める。液晶（Core2）だけで、分が変わったらヘッダーだけ描き直す。
         電子ペーパーは書き換えると点滅したり残像が出たりするので、ページを描き直すときに任せる。"""
-        if ui.PAPER or ui.clock() == getattr(self, "clock", None):
+        now = ui.clock()
+        if ui.PAPER or now == self.clock:
             return
+        self.clock = now
         g = ui.page_gfx()
         self._header(g)  # キャンバスにはページが残っているので、ヘッダーだけ描き直して送る
         ui.begin("text")
