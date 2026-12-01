@@ -502,7 +502,9 @@ def main():
     cfg = C.load()
     usb = False
     power.log("start (%s)" % ("saver" if saver_start and core.resumed() else "resumed" if core.resumed() else "from launcher"))
-    if core.resumed() and power.reset_by_watchdog():
+    # 時計セイバーモードの電源ボタンで来たときは見ない。ランチャーは再起動せずに時計を起動するので、
+    # 再起動の理由はランチャーが起動したときのもの
+    if core.resumed() and not saver_start and power.reset_by_watchdog():
         # 前の回は描いている途中で固まった。今回は描かずに、次の更新時刻に起きるようにする
         # （固まったまま電池を使い切らないように）
         n = power.watchdog_resets(True)
