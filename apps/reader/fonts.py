@@ -132,7 +132,7 @@ def _log(msg):
     """フォントを読み込む様子をログに出す（共通フォントの読み込みで固まる件を調べるため）。
     Grove ログの print は画面に書き込み中（startWrite〜endWrite）だと固まることがあるが、
     フォントを読み込むのは描き始める前（Reader._setup()）なので、ここでは出してよい。"""
-    print("reader:", msg)
+    print("reader: [%d] %s" % (time.ticks_ms(), msg))
 
 
 FONTS_DIR = "/sd/fonts"
@@ -194,7 +194,7 @@ def merge(path, own):
         if nb < 0:
             raise ValueError("共通フォントが壊れています")
         _log("merge head nb=%d ns=%d" % (nb, ns))
-        _read[0] = 0
+        _read[0] = _read[1] = 0
         bm = memoryview(f.read(nb * 28))
         if len(bm) != nb * 28:
             raise ValueError("共通フォントが壊れています")
@@ -225,10 +225,14 @@ def merge(path, own):
         mv = memoryview(out)
         mv[0:24] = head
         struct.pack_into(">i", out, 0, n)
+        _log("merge seek %d (tell %d)" % (24 + nb * 28, f.tell()))
         f.seek(24 + nb * 28)
+        _log("merge seek ok")
         p = 24 + n * 28
         run = 0  # 続けてファイルから読む共通フォントの字の絵の長さ
         for k in range(n):
+            if k % 500 == 0:
+                _log("merge glyph %d/%d p=%d run=%d" % (k, n, p, run))
             e = order[k]
             o = 24 + k * 28
             if e >= 0:
@@ -251,7 +255,7 @@ def merge(path, own):
     return out
 
 
-_read = [0]  # 合わせるときに共通フォントから読んだバイト数（ログ用）
+_read = [0, 0]  # 合わせるときに共通フォントから読んだバイト数と回数（ログ用）
 
 
 def _readinto(f, mv):
@@ -261,8 +265,15 @@ def _readinto(f, mv):
     本のフォントと同じ f.read() で読む。256 KB ごとにログを出す。"""
     n = len(mv)
     p = 0
+    if _read[1] < 4:
+        _log("merge readinto %d bytes free=%d" % (n, _free()))
     while p < n:
+        if _read[1] < 4:
+            _log("merge read #%d %d bytes" % (_read[1], min(32768, n - p)))
         b = f.read(min(32768, n - p))
+        if _read[1] < 4:
+            _log("merge read #%d ok %d" % (_read[1], len(b) if b else 0))
+        _read[1] += 1
         if not b:
             raise ValueError("共通フォントが壊れています")
         mv[p : p + len(b)] = b
