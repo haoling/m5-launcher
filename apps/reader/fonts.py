@@ -19,6 +19,7 @@
 import gc
 import os
 import struct
+import time
 
 from launcher import gfx
 
@@ -78,7 +79,10 @@ class Vlw:
         if self.data is None:
             gc.collect()
             self.error = None
+            t0 = time.ticks_ms()
+            _log("font load %s base=%s free=%d" % (self.label, self.base, _free()))
             own = self.book.font_data(self.index)
+            _log("font own %d bytes %dms" % (len(own), time.ticks_diff(time.ticks_ms(), t0)))
             if self.base:
                 path = find_base(self.base)
                 if path is None:
@@ -86,16 +90,23 @@ class Vlw:
                     self.error = ["共通フォントがありません", self.base, "アプリ同期で取ってきてください"]
                     raise OSError("no shared font " + self.base)
                 gc.collect()
+                _log("font merge %s free=%d" % (path, _free()))
                 self.data = merge(path, own)
+                _log("font merged %d bytes %dms free=%d" % (len(self.data), time.ticks_diff(time.ticks_ms(), t0), _free()))
             else:
                 self.data = own
 
     def use(self):
         global _active
         if _active is not self:
+            fresh = self.data is None
             self.load()
+            if fresh:
+                _log("font loadFont %s %d bytes" % (self.label, len(self.data)))
             if not _g().loadFont(self.data):
                 raise ValueError("フォントを読み込めませんでした")
+            if fresh:
+                _log("font loadFont ok")
             _active = self
 
     def height(self):
@@ -110,6 +121,18 @@ class Vlw:
             _active = None
             self.data = None
             gc.collect()
+
+
+def _free():
+    f = getattr(gc, "mem_free", None)
+    return f() if f else -1
+
+
+def _log(msg):
+    """フォントを読み込む様子をログに出す（共通フォントの読み込みで固まる件を調べるため）。
+    Grove ログの print は画面に書き込み中（startWrite〜endWrite）だと固まることがあるが、
+    フォントを読み込むのは描き始める前（Reader._setup()）なので、ここでは出してよい。"""
+    print("reader:", msg)
 
 
 FONTS_DIR = "/sd/fonts"
@@ -209,8 +232,7 @@ def merge(path, own):
                 run += h * w
             else:
                 if run:
-                    if f.readinto(mv[p : p + run]) != run:
-                        raise ValueError("共通フォントが壊れています")
+                    _readinto(f, mv[p : p + run])
                     p += run
                     run = 0
                 e = ~e
@@ -218,9 +240,21 @@ def merge(path, own):
                 h, w = struct.unpack_from(">2i", own, 24 + e * 28 + 4)
                 mv[p : p + h * w] = own[sofs[e] : sofs[e] + h * w]
                 p += h * w
-        if run and f.readinto(mv[p : p + run]) != run:
-            raise ValueError("共通フォントが壊れています")
+        if run:
+            _readinto(f, mv[p : p + run])
     return out
+
+
+def _readinto(f, mv):
+    """mv をファイルの続きで埋める。一度に大きく読まず、32 KB ずつ読む。"""
+    n = len(mv)
+    p = 0
+    while p < n:
+        k = min(32768, n - p)
+        got = f.readinto(mv[p : p + k])
+        if not got:
+            raise ValueError("共通フォントが壊れています")
+        p += got
 
 
 def union(a, b):
