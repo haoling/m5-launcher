@@ -109,8 +109,11 @@ def _hit_power(x, y):
     return _hit(x, y, PWR_X - 12, 0, W - PWR_X + 12, HEADER_H)
 
 
-def _shutdown():
+def _shutdown(direct=False):
     """終了画面（/config/shutdown.jpg か白い画面）を出してから電源を切る。
+
+    時計セイバーモードで direct なら、再起動せずにセイバーのアプリ（dict）を返す
+    （ランチャーの run から呼ぶとき。core.start_saver を参照）。そうでなければ戻らない。
 
     M5.Power.powerOff() は使わない。あれは最後に「起こす手段なし」の
     ディープスリープに入るため、USB 給電中だとリセットボタン以外で
@@ -124,9 +127,12 @@ def _shutdown():
     gfx.epd_mode("fastest")
     _power_button(WHITE, BLACK)
 
-    # 時計セイバーモードなら、電源を切る代わりに時計を起動する（戻らない）。
+    # 時計セイバーモードなら、電源を切る代わりに時計を起動する（direct でなければ戻らない）。
     # 時計が見つからなければ、普通に電源を切る
-    if _saver_on() and not core.start_saver():
+    if _saver_on():
+        app = core.start_saver(direct)
+        if app:
+            return app
         print("shutdown: saver app not found")
 
     # microSD は画面と同じ SPI バスにあり、startWrite() 中に読むと止まる。
@@ -331,7 +337,12 @@ def run(apps, dev, sd_ok):
         if x == "btn":
             move = y
         elif _hit_power(x, y):
-            _shutdown()
+            app = _shutdown(direct=True)
+            if app:
+                # 時計セイバーモード: 再起動せずに、続きとして時計を起動する（core.start_saver）
+                print("launcher: saver", app["id"])
+                app["resume"] = True
+                return app
             move = 0
         elif _hit(x, y, PREV_X, BTN_Y, BTN_W, BTN_H):
             move = -1

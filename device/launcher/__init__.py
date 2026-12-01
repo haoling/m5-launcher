@@ -73,4 +73,5 @@ def main():
 
     app = run(apps, dev, sd_ok)
     if app is not None:
-        core.launch(app)
+        # 時計セイバーモードの電源ボタンなら、続きとして起動する（ui_paper の _shutdown）
+        core.launch(app, resume=app.get("resume", False))

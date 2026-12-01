@@ -324,16 +324,21 @@ def set_saver(app_id):
     nvs.commit()
 
 
-def start_saver():
+def start_saver(direct=False):
     """電源を切る代わりにセイバーのアプリを起動する（再起動して、続きとして起動する）。
 
     セイバーが無いか、アプリが見つからなければ False を返す（呼んだ側は普通に電源を切る）。
     見つかれば戻らない。
+    direct なら再起動せず、アプリ（find_app の dict）を返す。呼んだ側は UI を抜けてから
+    launch(app, resume=True) で起動する。再起動（ファームの起動・M5.begin・microSD）を
+    挟まない分だけ速い。ランチャーの画面からだけ使う（アプリの中からはメモリが足りなくなるので、
+    これまでどおり再起動する）。
     """
     app_id = saver()
     if not app_id:
         return False
-    if find_app(app_id, device()) is None:
+    app = find_app(app_id, device())
+    if app is None:
         set_saver(None)  # アプリが消されていたら、セイバーをやめる
         return False
     import esp32
@@ -342,6 +347,8 @@ def start_saver():
     nvs = esp32.NVS(_NVS_NS)
     nvs.set_i32("saver_go", 1)
     nvs.commit()
+    if direct:
+        return app
     set_resume(app_id)
     grove_flush()
     machine.reset()
