@@ -173,7 +173,9 @@ def api(method, url, body=None, headers=None):
     h = {"Content-Type": "application/json"} if body is not None else {}
     if headers:
         h.update(headers)
-    r = request(method, url, data=json.dumps(body) if body is not None else None, headers=h)
+    # bytes にして渡す。str のままだと、MicroPython の requests は Content-Length を文字数で付けてしまい、
+    # 日本語（ファイル名など）が入ると本文が途中で切れる
+    r = request(method, url, data=json.dumps(body).encode() if body is not None else None, headers=h)
     if r.status_code >= 300:
         fail(r)
     try:
@@ -482,7 +484,9 @@ def fetch_tar(conf, batch, on_file):
 
     url = conf["server"] + "api/devices/" + conf["id"] + "/fetch"
     inflate = can_inflate()
-    body = json.dumps({"fids": [f["fid"] for f in batch], "inflate": inflate})
+    if not inflate:
+        print("inbox: no deflate, Worker inflates")
+    body = json.dumps({"fids": [f["fid"] for f in batch], "inflate": inflate}).encode()
     r = request(
         "POST",
         url,
@@ -520,7 +524,11 @@ def fetch_tar(conf, batch, on_file):
                 continue
             path = f["path"]
             orig = f.get("size")
-            con.print("↓ %s (%s)" % (path[3:], human(orig)))
+            # 圧縮したまま届くものは、届く大きさも出す（進み具合は戻したあとのバイト数で数える）
+            if packed:
+                con.print("↓ %s (%s、圧縮して %s)" % (path[3:], human(orig), human(size)))
+            else:
+                con.print("↓ %s (%s)" % (path[3:], human(orig)))
             makedirs(path.rsplit("/", 1)[0])
             gc.collect()
             progress = Progress()
