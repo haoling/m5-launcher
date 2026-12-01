@@ -654,6 +654,8 @@ class Reader:
         smaller = fonts.step(self.opts, self.font, -1)
         bigger = fonts.step(self.opts, self.font, 1)
         disabled = [i for i, f in ((1, smaller), (2, bigger)) if f is None]
+        if not toc.supported(self.book):
+            disabled.append(6)  # 目次は EPUB と .m5b だけ
         title = self.book.title or self.path.rsplit("/", 1)[-1]
         i = ui.menu(title, items, disabled=disabled)
         self.full = True  # メニューを閉じたら、画面全体をきれいに描き直す（電子ペーパー）
@@ -691,7 +693,7 @@ class Reader:
         return None
 
     def contents(self):
-        """目次を出し、選んだ所へ飛ぶ。端末で直接開いた PDF は、ページの番号から選ぶ。"""
+        """目次を出し、選んだ所へ飛ぶ（EPUB と .m5b だけ）。"""
         if self._toc is None:
             ui.message(["目次を作っています…"], self.book.title or self.path.rsplit("/", 1)[-1])
             gc.collect()
@@ -699,10 +701,6 @@ class Reader:
                 self._toc = toc.build(self.book, self.buf)
             except MemoryError:
                 self._toc = []
-            if not self._toc and self.book.kind == "pdf":
-                # 目次の代わりにページの番号（10 ページずつ）
-                n = self.book.count
-                self._toc = [(0, "p.%d" % (k + 1), k, 0) for k in range(0, n, 10 if n > 30 else 1)]
             gc.collect()
         entries = self._toc
         if not entries:
