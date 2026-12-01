@@ -129,6 +129,30 @@
   const families = { ...FAMILIES };
   const $ = (id) => document.getElementById(id);
 
+  // 設定はこのブラウザの localStorage に覚えておく
+  const PREF_KEY = "m5convert.prefs";
+  let prefs = {};
+  try { prefs = JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch {}
+  const checkedValues = (sel) => [...document.querySelectorAll(sel)].map((e) => e.value);
+  function savePrefs() {
+    const dev = document.querySelector("input[name=dev]:checked").value;
+    prefs = {
+      ...prefs,
+      dev,
+      // 足したフォントファイルは次回は無いので、もとからあるものだけ覚える
+      families: checkedValues("#families input:checked").filter((n) => n in FAMILIES),
+      sizes: { ...prefs.sizes, [dev]: checkedValues("#sizes input:checked").map(Number) },
+      writing: document.querySelector("input[name=writing]:checked").value,
+      pdfImages: $("pdfimages").checked,
+      sendTo: $("sendTo").value,
+    };
+    try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch {}
+  }
+  function setRadio(name, value) {
+    const e = document.querySelector(`input[name=${name}][value="${value}"]`);
+    if (e) e.checked = true;
+  }
+
   function renderFamilies(checked = ["明朝", "ゴシック"]) {
     const prev = [...document.querySelectorAll("#families input:checked")].map((e) => e.value);
     $("families").innerHTML = "";
@@ -144,7 +168,8 @@
     $("sizes").innerHTML = "";
     for (const s of SIZES) {
       const l = document.createElement("label");
-      l.innerHTML = `<input type="checkbox" value="${s}" ${DEFAULT_SIZES[dev].includes(s) ? "checked" : ""}> ${s}`;
+      const on = (prefs.sizes?.[dev] || DEFAULT_SIZES[dev]).includes(s);
+      l.innerHTML = `<input type="checkbox" value="${s}" ${on ? "checked" : ""}> ${s}`;
       $("sizes").appendChild(l);
     }
   }
@@ -169,11 +194,18 @@
     o.textContent = `${d.name || d.id.slice(0, 6) + "…"} へ送る`;
     $("sendTo").appendChild(o);
   }
-  renderFamilies();
+  if (prefs.dev) setRadio("dev", prefs.dev);
+  if (prefs.writing) setRadio("writing", prefs.writing);
+  if (typeof prefs.pdfImages === "boolean") $("pdfimages").checked = prefs.pdfImages;
+  if (prefs.sendTo && devices.some((d) => d.id === prefs.sendTo)) $("sendTo").value = prefs.sendTo;
+  const savedFamilies = (prefs.families || []).filter((n) => n in families);
+  renderFamilies(savedFamilies.length ? savedFamilies : undefined);
   renderSizes();
   document.fonts.ready.then(preview);
   $("families").addEventListener("change", preview);
   document.querySelectorAll("input[name=dev]").forEach((e) => e.addEventListener("change", renderSizes));
+  // 端末を替えたときは renderSizes の後に保存したいので、親で拾う
+  document.querySelector(".opts").addEventListener("change", savePrefs);
 
   $("fontfile").addEventListener("change", async (ev) => {
     const f = ev.target.files[0];
