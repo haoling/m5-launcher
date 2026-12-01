@@ -296,10 +296,15 @@ def set_last_line(text):
         return
     lcd = M5.Lcd
     y = con.top + (len(con.lines) - 1) * con.line_h
-    lcd.fillRect(0, y, con.w, con.line_h, con.bg)
     lcd.setFont(con.font)
     lcd.setTextColor(con.fg, con.bg)
-    lcd.drawString(text, con.margin, y)
+    # 電子ペーパーは描くたびに書き換えが走るので、消すのと描くのを 1 回の書き換えにまとめる
+    lcd.startWrite()
+    try:
+        lcd.fillRect(0, y, con.w, con.line_h, con.bg)
+        lcd.drawString(text, con.margin, y)
+    finally:
+        lcd.endWrite()
     con.lines[-1] = text
 
 
