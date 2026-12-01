@@ -364,8 +364,32 @@ def power_hit(x, y):
     return x >= px - 12 and y < s.header_h
 
 
+_saver = None
+
+
+def saver_on():
+    """時計セイバーモード（電源ボタンの代わりに時計を起動する）なら True。Paper だけ。"""
+    global _saver
+    if _saver is None:
+        _saver = False
+        if PAPER:
+            try:
+                import launcher
+
+                _saver = launcher.saver() is not None
+            except Exception:  # noqa: BLE001  古いランチャー
+                pass
+    return _saver
+
+
+def power_label():
+    """メニューの「電源を切る」。時計セイバーモードなら時計を起動する。"""
+    return "時計にする" if saver_on() else "電源を切る"
+
+
 def draw_power(inverted=False, lcd=None):
     """電源ボタン。フォントに ⏻ が無いので図形で描く（ランチャーと同じ形）。
+    時計セイバーモードの間は時計の絵（ランチャーと同じ）。
 
     lcd に描く先（page_gfx() など）を渡せる。省略すると M5.Lcd。
     """
@@ -382,14 +406,29 @@ def draw_power(inverted=False, lcd=None):
     cy = y + h // 2 + (2 if PAPER else 1)
     rr = 14 if PAPER else 6
     t = 3 if PAPER else 2
+    if saver_on():
+        _clock_glyph(lcd, cx, cy - 2, rr + 2, t, fg, bg)
+        return
     lcd.fillCircle(cx, cy, rr, fg)  # 輪
     lcd.fillCircle(cx, cy, rr - t, bg)
     lcd.fillRect(cx - rr * 3 // 7, cy - rr - 1, rr * 6 // 7, rr, bg)  # 輪の上を切り欠く
     lcd.fillRect(cx - t // 2, cy - rr - t, t, rr + 1, fg)  # 縦棒
 
 
+def _clock_glyph(lcd, cx, cy, r, t, fg, bg):
+    """時計の絵（launcher/gfx.py の clock_glyph と同じ）。"""
+    lcd.fillCircle(cx, cy, r, fg)
+    lcd.fillCircle(cx, cy, r - t, bg)
+    for d in range(t):
+        o = d - t // 2
+        lcd.drawLine(cx, cy + o, cx + r * 65 // 100, cy - r * 37 // 100 + o, fg)
+        lcd.drawLine(cx, cy + o, cx - r * 43 // 100, cy - r * 25 // 100 + o, fg)
+    lcd.fillCircle(cx, cy, t, fg)
+
+
 def power_off():
-    """電源を切る。Paper はランチャーの電源ボタンと同じ処理（終了画面を出して切る）。
+    """電源を切る。Paper はランチャーの電源ボタンと同じ処理（終了画面を出して切る。
+    時計セイバーモードなら、代わりに時計を起動する）。
 
     読んでいた位置は、呼ぶ前に保存しておくこと。
     """

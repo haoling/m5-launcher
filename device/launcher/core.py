@@ -281,6 +281,77 @@ def find_app(app_id, dev):
     return None
 
 
+# ---------------------------------------------------------------- 電源ボタンの代わりに起動するアプリ（セイバー）
+#
+# 時計の「時計セイバーモード」のため。set_saver(id) しておくと、ランチャーとリーダーの電源ボタンが
+# そのアプリのアイコン（時計）に変わり、触ると電源を切る代わりにそのアプリを起動する。
+# 起動は set_resume の仕組みで行い、アプリは take_saver_start() で「電源ボタンの代わりに起動された」
+# と分かる。
+
+
+def saver():
+    """セイバーのアプリの id。無ければ None。NVS だけを読む（microSD は読まない）ので、描画中でも呼べる。"""
+    import esp32
+
+    buf = bytearray(64)
+    try:
+        n = esp32.NVS(_NVS_NS).get_blob("saver", buf)
+    except OSError:
+        return None
+    return buf[:n].decode() or None
+
+
+def set_saver(app_id):
+    import esp32
+
+    nvs = esp32.NVS(_NVS_NS)
+    if app_id:
+        nvs.set_blob("saver", app_id.encode())
+    else:
+        try:
+            nvs.erase_key("saver")
+        except OSError:
+            return
+    nvs.commit()
+
+
+def start_saver():
+    """電源を切る代わりにセイバーのアプリを起動する（再起動して、続きとして起動する）。
+
+    セイバーが無いか、アプリが見つからなければ False を返す（呼んだ側は普通に電源を切る）。
+    見つかれば戻らない。
+    """
+    app_id = saver()
+    if not app_id:
+        return False
+    if find_app(app_id, device()) is None:
+        set_saver(None)  # アプリが消されていたら、セイバーをやめる
+        return False
+    import esp32
+    import machine
+
+    nvs = esp32.NVS(_NVS_NS)
+    nvs.set_i32("saver_go", 1)
+    nvs.commit()
+    set_resume(app_id)
+    grove_flush()
+    machine.reset()
+
+
+def take_saver_start():
+    """電源ボタンの代わりに起動されたなら True（印は消す）。"""
+    import esp32
+
+    nvs = esp32.NVS(_NVS_NS)
+    try:
+        go = nvs.get_i32("saver_go")
+    except OSError:
+        return False
+    nvs.erase_key("saver_go")
+    nvs.commit()
+    return go == 1
+
+
 _resumed = False
 
 

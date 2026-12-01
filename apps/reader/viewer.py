@@ -504,7 +504,7 @@ class Reader:
             "先頭へ",
             ("10% 戻る", "10% 進む"),
             "ファイル一覧へ",
-            ("ランチャーへ", "電源を切る"),
+            ("ランチャーへ", ui.power_label()),
         ]
         smaller = fonts.step(self.opts, self.font, -1)
         bigger = fonts.step(self.opts, self.font, 1)
@@ -687,7 +687,7 @@ def view_images(d, name):
             if t == 0:
                 k = ui.menu(
                     "%s（%d / %d）" % (files[i], i + 1, len(files)),
-                    ["画像に戻る", "ファイル一覧へ", ("ランチャーへ", "電源を切る")],
+                    ["画像に戻る", "ファイル一覧へ", ("ランチャーへ", ui.power_label())],
                 )
                 if k == 1:
                     return "list", files[i]

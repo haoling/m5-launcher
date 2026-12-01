@@ -4,6 +4,13 @@
 #   - アラームで電源が入った         → すぐ描き直して、また電源を切る
 #   - ランチャーから起動した          → 設定画面（何もしなければ 90 秒で時計を始める）
 #   - 電源ボタンで電源を入れた        → 設定画面（同じく 90 秒で時計に戻る）
+#                                       時計セイバーモードならランチャーへ
+#   - ランチャー・リーダーの時計ボタン → すぐ時計を始める（時計セイバーモード）
+#
+# 時計セイバーモード: 設定画面でオンにすると、ランチャーとリーダーの電源ボタンが時計の絵に
+# なり、触ると電源を切る代わりに時計を始める（シャットダウン画像の代わり）。時計を出している
+# ときに電源を入れる（USB 給電中なら触る）と、設定画面ではなくランチャーへ戻る。
+# 記録はランチャーの NVS（launcher.set_saver）にある。
 # 電源を切る前に launcher.set_resume() しておくので、次に電源が入るとランチャーの画面を
 # 出さずにこのアプリが起動する（launcher/core.py）。
 #
@@ -299,6 +306,22 @@ def sync_time():
     con.wait_input(30000)
 
 
+def saver_on():
+    """時計セイバーモードなら True。"""
+    try:
+        return launcher.saver() == APP_ID
+    except Exception:  # noqa: BLE001  古いランチャー
+        return False
+
+
+def set_saver(on):
+    launcher.set_saver(APP_ID if on else None)
+
+
+def can_saver():
+    return hasattr(launcher, "set_saver")
+
+
 def settings(cfg):
     """設定画面。"start" か "home" を返す。"""
     clean = True  # 時計から開いたときは、画面全体を点滅させて残像を消してからメニューを描く
@@ -306,9 +329,12 @@ def settings(cfg):
         face.set_rotation(False)
         lay = face.layout(cfg["layout"])
         words = face.kind(lay) == "words"
+        saver = saver_on()
         # (ラベル, すること)。言葉の表示のときだけ、字体と文字の色を選べる
-        entries = [
-            ("時計を始める", "start"),
+        entries = [("時計を始める", "start")]
+        if can_saver():
+            entries.append(("時計セイバーモードを終了する" if saver else "時計セイバーモードをオンにする", "saver"))
+        entries += [
             ("表示: " + face.style_name(face.kind(lay)), "style"),
             ("配置: " + lay["name"], "layout"),
         ]
@@ -326,14 +352,19 @@ def settings(cfg):
             ("時刻を合わせる（Wi-Fi）", "sync"),
             ("ランチャーへ", "home"),
         ]
-        i = ui.menu("時計", status_lines(), [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
+        status = status_lines()
+        if saver:
+            status.append("時計セイバーモード中（電源ボタンで時計）")
+        i = ui.menu("時計", status, [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
         clean = False
         if i is None or i == -1:
             return "start"
         act = entries[i][1]
         if act == "start":
             return "start"
-        if act == "style":
+        if act == "saver":
+            set_saver(not saver)
+        elif act == "style":
             next_style(cfg)
         elif act == "layout":
             pick_layout(cfg)
@@ -375,13 +406,15 @@ def main():
         return
 
     power.hold_power()
+    # ランチャー・リーダーの時計ボタン（時計セイバーモード）で起動されたか。印は毎回消す
+    saver_start = launcher.take_saver_start() if can_saver() else False
     if not core.resumed():
         # 背景画像のフォルダが無ければ作る（端末ではフォルダを作れないため）。
         # アラームで起きたときは microSD に触らないよう、ランチャーから起動したときだけ
         C.make_image_dir()
     cfg = C.load()
     usb = False
-    power.log("start (%s)" % ("resumed" if core.resumed() else "from launcher"))
+    power.log("start (%s)" % ("saver" if saver_start and core.resumed() else "resumed" if core.resumed() else "from launcher"))
     if core.resumed() and power.reset_by_watchdog():
         # 前の回は描いている途中で固まった。今回は描かずに、次の更新時刻に起きるようにする
         # （固まったまま電池を使い切らないように）
@@ -391,8 +424,7 @@ def main():
             # 何度も固まるなら、時計をあきらめてランチャーへ戻る（抜けられなくならないように）
             power.log("too many watchdog resets, back to launcher")
             power.watchdog_resets(False)
-            core.set_resume(None)
-            power.disarm_alarm()
+            leave()
             return
         start, end = window(cfg, False)
         core.set_resume(APP_ID)
@@ -402,17 +434,40 @@ def main():
             log_error(e)
             power.deep_sleep_until(end)
         power.power_off()  # 電池なら戻らない（USB ならそのまま時計を描く）
-    if core.resumed() and power.woke_by_alarm():
+    if core.resumed() and saver_start:
+        # ランチャー・リーダーの時計ボタンで来た。設定画面を出さずに時計を始める
+        # （画面にはランチャーなどが残っているので、全体を点滅させて消してから描く）
+        usb = run_clock(cfg, clean=True)  # 電池なら戻らない
+        if saver_on():
+            leave()  # USB 給電中に触られた。時計セイバーモードなのでランチャーへ
+            return
+    elif core.resumed() and power.woke_by_alarm():
         # 描いている途中で固まっても、ウォッチドッグでリセットされてまたここへ来るように
         core.set_resume(APP_ID)
         power.start_watchdog()
         usb = run_clock(cfg, wake=True)  # 電池なら戻らない
+        if saver_on():
+            leave()
+            return
+    elif core.resumed() and saver_on():
+        # 時計を出しているときに電源を入れた。時計セイバーモードなので、設定画面ではなくランチャーへ
+        power.log("power on in saver mode, back to launcher")
+        leave()
+        return
     while True:
         if settings(cfg) == "home":
-            core.set_resume(None)
-            power.disarm_alarm()
+            leave()
             return
         usb = run_clock(cfg, usb, clean=True)
+        if saver_on():
+            leave()
+            return
+
+
+def leave():
+    """時計をやめてランチャーへ戻る支度（続きから起動しない・アラームを止める）。"""
+    core.set_resume(None)
+    power.disarm_alarm()
 
 
 main()
