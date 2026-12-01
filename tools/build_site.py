@@ -2,7 +2,7 @@
 """GitHub Pages に載せるサイトを組み立てる。
 
 出力（--out、既定は _site/）:
-  index.html など           web/ の中身（Webフラッシャーとアプリ一覧）
+  index.html など           web/ の中身（トップ・書き込み・変換・送信の各ページ）
   m5-inbox-send.py          受け取り箱へ送るコマンド（tools/ から。送信ページからダウンロードする）
   m5book-convert.py         本を .m5b に変換するコマンド（tools/ から。変換ページからダウンロードする）
   apps/index.json           配信するアプリの一覧（同期アプリが読む）
@@ -10,7 +10,7 @@
   firmware/<device>/        ファーム（firmware.bin、0x0 から書く）
   firmware/info.json        ファームの有無と版（ページ表示用）
   device/files.json         ランチャー（/flash に入るファイル）の一覧（端末の初回起動・アプリ同期・
-                            ページの「ランチャーを更新」が使う）
+                            書き込みページの「ランチャーを更新」が使う）
   device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス）
 
 使い方:

@@ -24,7 +24,7 @@ M5Core2 / M5Paper 用の MicroPython ランチャーです。
 
 アプリ同期を起動すると、まず配信元の `device/files.json` と `/flash` のファイルを比べ、変わったものだけを取ってきてランチャー本体と内蔵アプリを置き換えます（全部をハッシュで確かめてから置き換えるので、途中で失敗しても元のランチャーは残ります）。新しいランチャーは、同期が終わった後の再起動から使われます。入っている版は `/flash/.launcher.json` に残ります。
 
-- `installer.py` の無い、この仕組みより前のファームでは、アプリ同期からはランチャーを更新できません。一度 Pages の「ランチャーを更新」を使うか、ファームを書き直してください。
+- `installer.py` の無い、この仕組みより前のファームでは、アプリ同期からはランチャーを更新できません。一度 Pages の書き込みページ（`flash.html`）の「ランチャーを更新」を使うか、ファームを書き直してください。
 
 ## 画面と操作
 
@@ -58,7 +58,7 @@ device/            端末の /flash に入るもの（ファームに入るの�
     grovelog.py    Grove（Port A）へログを流す（送る側。アプリからも使える）
     groveguide.py  Grove ログのつなぎ方と注意の画面（本体情報と Grove ログアプリが使う）
 apps/<id>/         アプリ（"builtin": true のものはランチャーと一緒に /flash へ、それ以外は microSD へ。どちらも Pages で配信）
-web/               Pages のトップ（Webフラッシャーとアプリ一覧、リーダー用の本の変換ページ、画像の変換ページ、端末へ送るページ）
+web/               Pages のページ（トップ・書き込み/USB・本の変換・画像の変換・端末へ送る。見た目は style.css に共通化）
 workers/inbox/     受け取り箱の Worker（Cloudflare Workers + KV。ブラウザから端末へファイルを送る）
 firmware/          ファームのビルド（uiflow-version.txt で UIFlow2 の版を固定）
 tools/
@@ -123,7 +123,7 @@ microSD のテキスト・EPUB・PDF・画像を読むアプリです。一覧�
 | EPUB | XHTML のタグを外して本文にする（ルビの読みは出さない）。挿絵や、画像だけの本（マンガ）は画像のページになる。CSS（縦書きなど）は使わない |
 | PDF | ページの大半が画像なら画像を出す（JPEG と白黒・グレーの画像）。そうでなければ文字を取り出して画面の幅で流し直す。暗号化・JPEG 2000・CCITT の画像は不可 |
 | 画像（JPEG / PNG / BMP） | 画面に合わせて表示し、同じフォルダの前後の画像へめくれる。プログレッシブ JPEG は不可 |
-| 変換した本（.m5b） | Pages の「本を変換する」（`web/convert.html`）で作る。下を参照 |
+| 変換した本（.m5b） | Pages の「本の変換」（`web/convert.html`）で作る。下を参照 |
 
 本を端末に入れるには、microSD に直接コピーするか、受け取り箱アプリ（下を参照）で送るか、ファイルサーバーアプリを起動してブラウザからアップロードします。ファイルサーバーの「テキストを貼る」なら、コピーした文章をそのまま `.txt` として保存できます（日本語のファイル名は、microSD を PC で見ると文字化けすることがあるので、既定の名前は英数字にしています）。
 
@@ -409,7 +409,7 @@ pip install mpremote
 tools/push.sh launcher
 ```
 
-`main` に入った後なら、端末のアプリ同期か、Pages の「ランチャーを更新」ボタンでも同じことができます（Chrome / Edge の Web Serial を使い、`device/files.json` のファイルを raw REPL で書き込みます。中身は `web/flash-update.js`）。
+`main` に入った後なら、端末のアプリ同期か、Pages の書き込みページ（`flash.html`）の「ランチャーを更新」ボタンでも同じことができます（Chrome / Edge の Web Serial を使い、`device/files.json` のファイルを raw REPL で書き込みます。中身は `web/flash-update.js`）。
 
 アプリを microSD に入れて、そのまま動かすとき:
 

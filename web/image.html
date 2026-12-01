@@ -3,145 +3,137 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>画像を変換する - m5-launcher</title>
+<title>画像の変換 - m5-launcher</title>
+<link rel="stylesheet" href="style.css">
 <style>
-  :root {
-    /* 等幅フォント。日本語版 Windows の既定（MS ゴシック）だと \ が ¥ に見えるので、
-       英数字は Consolas などで出し、日本語だけ後ろの日本語フォントに任せる */
-    --mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono",
-      "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
-    --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
-    --accent: #2d7fc1; --warn-bg: #fff6e5; --warn-fg: #7a5200;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #12161a; --card: #1b2127; --fg: #e8ecef; --sub: #9aa4ae; --line: #2b333b;
-      --accent: #5aaef0; --warn-bg: #3a2f17; --warn-fg: #f3d08a;
-    }
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--fg); line-height: 1.7;
-    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
-  }
-  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
-  h1 { font-size: 1.8rem; margin: 0 0 4px; }
-  h2 { font-size: 1.2rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
-  p.lead { color: var(--sub); margin: 0 0 8px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
-  .card h3 { margin: 0 0 4px; font-size: 1.1rem; }
-  .card p { margin: 0 0 14px; color: var(--sub); font-size: .92rem; }
-  .muted { color: var(--sub); font-size: .9rem; }
-  .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; font-size: .92rem; }
-  .btn {
-    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
-    padding: 10px 18px; font-size: 1rem; cursor: pointer; font-family: inherit;
-  }
-  .btn[disabled] { opacity: .45; cursor: not-allowed; }
-  .btn.sub { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 6px 12px; font-size: .9rem; }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .opt { display: block; font-size: .88rem; color: var(--sub); margin: 0 0 10px; }
-  progress { width: 100%; height: 10px; margin-top: 10px; }
-  select, input[type=text] {
-    font: inherit; font-size: .92rem; color: var(--fg); background: var(--card);
-    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
-  }
-  #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
-  #term-form { display: flex; gap: 8px; }
-  #term-form input { flex: 1; font-family: var(--mono); }
-  ol li { margin-bottom: 6px; }
-  code, pre { font-family: var(--mono); font-size: .88rem; }
-  .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
-  pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
-  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-  .app { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; text-align: center; }
-  .app img { width: 64px; height: 64px; border-radius: 12px; }
-  .app .name { font-weight: 600; margin-top: 6px; }
-  .app .desc { color: var(--sub); font-size: .82rem; }
-  .tags { margin-top: 6px; }
-  .tag { display: inline-block; font-size: .72rem; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; margin: 2px; color: var(--sub); }
-</style>
-<style>
-  .opts { display: grid; gap: 10px; margin: 12px 0; }
-  .opts label { margin-right: 14px; white-space: nowrap; }
-  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 28px; text-align: center; color: var(--sub); cursor: pointer; }
-  .drop.over { border-color: var(--accent); color: var(--accent); }
-  input[type=number] { width: 5.5em; font: inherit; font-size: .92rem; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
-  input[type=range] { vertical-align: middle; width: 12em; }
-  .thumbs { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 12px 0; }
-  .thumb { border: 2px solid var(--line); border-radius: 8px; padding: 2px; background: var(--card); cursor: pointer; position: relative; }
-  .thumb.on { border-color: var(--accent); }
-  .thumb canvas { display: block; max-width: 96px; max-height: 96px; }
-  .thumb .x { position: absolute; top: -8px; right: -8px; width: 20px; height: 20px; line-height: 18px; border-radius: 50%; border: 0; background: var(--sub); color: var(--card); font-size: 14px; cursor: pointer; padding: 0; }
-  .stage { text-align: center; margin: 12px 0; }
-  #view { max-width: 100%; max-height: 72vh; border: 1px solid var(--line); background: repeating-conic-gradient(#ccc 0 25%, #eee 0 50%) 0 0 / 16px 16px; touch-action: none; cursor: grab; }
+  .contents { display: contents; }
+  .thumbs { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; margin: 14px 0 0; }
+  .thumbs:empty { display: none; }
+  .thumb { border: 2px solid var(--line); border-radius: 10px; padding: 3px; background: var(--card); cursor: pointer; position: relative; }
+  .thumb.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .thumb canvas { display: block; max-width: 96px; max-height: 96px; border-radius: 6px; }
+  .thumb .x { position: absolute; top: -8px; right: -8px; width: 22px; height: 22px; line-height: 20px; border-radius: 50%; border: 2px solid var(--card); background: var(--sub); color: var(--card); font-size: 13px; cursor: pointer; padding: 0; }
+  .stage { text-align: center; background: var(--soft); border-radius: 10px; padding: 16px; margin-bottom: 10px; }
+  #view { max-width: 100%; max-height: 72vh; border: 1px solid var(--line); background: repeating-conic-gradient(#ccc 0 25%, #eee 0 50%) 0 0 / 16px 16px; touch-action: none; cursor: grab; vertical-align: middle; }
   #view.drag { cursor: grabbing; }
-  .result { margin: 6px 0; }
-  .result a { font-weight: 600; }
 </style>
 </head>
 <body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+  <nav class="site-nav">
+    <a href="./">ホーム</a>
+    <a href="flash.html">書き込み・USB</a>
+    <a href="convert.html">本の変換</a>
+    <a href="image.html" aria-current="page">画像の変換</a>
+    <a href="send.html">端末へ送る</a>
+  </nav>
+</div></header>
+
 <main>
-  <p class="muted"><a href="./">← m5-launcher に戻る</a></p>
-  <h1>画像を変換する</h1>
-  <p class="lead">画像を端末の画面の大きさに切り抜いて、グレースケールのベースライン JPEG にします。変換はこのブラウザの中だけで行い、ファイルはどこにも送りません（「できたら」で端末を選んだときだけ、受け取り箱へ送ります）。</p>
-  <ul class="muted">
-    <li>端末（M5GFX）はプログレッシブ JPEG を描けないので、必ずベースラインで書き出します。色の成分は持たない 1 成分のグレー JPEG なので、カラーの JPEG より小さく、端末での表示も速くなります。</li>
-    <li>M5Paper の電源を切るときの画面（<code>/config/shutdown.jpg</code>）は、縦 540×960 で作ってください。</li>
-  </ul>
-
-  <h2>設定</h2>
-  <div class="opts">
-    <div><b>大きさ:</b>
-      <label><input type="radio" name="dev" value="paper" checked> M5Paper（540×960）</label>
-      <label><input type="radio" name="dev" value="core2"> M5Core2（320×240）</label>
-      <label><input type="radio" name="dev" value="custom"> 指定する</label>
-      <span id="customBox" hidden><input type="number" id="cw" min="8" max="4096" value="960"> × <input type="number" id="ch" min="8" max="4096" value="540"></span>
-    </div>
-    <div id="orientBox"><b>向き:</b>
-      <label><input type="radio" name="orient" value="auto" checked> 画像に合わせる</label>
-      <label><input type="radio" name="orient" value="portrait"> 縦長</label>
-      <label><input type="radio" name="orient" value="landscape"> 横長</label>
-    </div>
-    <div><b>収め方:</b>
-      <label><input type="radio" name="fit" value="cover" checked> 切り抜いて画面いっぱいにする</label>
-      <label><input type="radio" name="fit" value="contain"> 全体を入れる（余白をつける）</label>
-      <select id="pad"><option value="255">余白は白</option><option value="0">余白は黒</option></select>
-    </div>
-    <div><b>明るさ:</b> <input type="range" id="gamma" min="-100" max="100" value="0"> <span id="gammaLabel" class="muted"></span>
-      <button class="btn sub" id="gammaReset">戻す</button></div>
-    <div><b>画質:</b> <input type="range" id="quality" min="30" max="100" value="85"> <span id="qualityLabel" class="muted"></span></div>
-    <div><b>できたら:</b> <select id="sendTo"><option value="">ダウンロードする</option></select>
-      <span id="dirBox" hidden>入れる先: microSD の <code>/books/</code><input type="text" id="dir" value="images" style="width:10em"></span>
-      <div class="muted">端末は<a href="send.html">送信ページ</a>でペアリングすると選べるようになります。受け取り箱の取り込み先（既定は <code>/books</code>）の下に入ります。<code>/config</code> には送れないので、電源オフの画面はダウンロードして microSD に入れてください。</div></div>
+  <div class="page-head">
+    <h1>画像の変換</h1>
+    <p>写真やイラストを端末の画面の大きさに切り抜いて、グレースケールのベースライン JPEG にします。リーダーで見る画像や、M5Paper の電源オフの画面に使えます。変換はこのブラウザの中だけで行います（「できたら」で端末を選んだときだけ、受け取り箱へ送ります）。</p>
+    <details class="plain">
+      <summary>くわしく</summary>
+      <div class="body">
+        <ul class="muted">
+          <li>端末（M5GFX）はプログレッシブ JPEG を描けないので、必ずベースラインで書き出します。色の成分は持たない 1 成分のグレー JPEG なので、カラーの JPEG より小さく、端末での表示も速くなります。</li>
+          <li>M5Paper の電源を切るときの画面（<code>/config/shutdown.jpg</code>）は、縦 540×960 で作ってください。</li>
+        </ul>
+      </div>
+    </details>
   </div>
 
-  <h2>画像</h2>
-  <div class="drop" id="drop">ここに画像を落とすか、押して選んでください（JPEG / PNG / WebP / GIF など、複数可）
-    <input type="file" id="file" accept="image/*" multiple hidden>
-  </div>
-  <div class="thumbs" id="thumbs"></div>
+  <section>
+    <h2>設定</h2>
+    <div class="card">
+      <div class="form opts">
+        <div class="label">大きさ</div>
+        <div class="ctrl chips">
+          <label class="chip"><input type="radio" name="dev" value="paper" checked> M5Paper <small>540×960</small></label>
+          <label class="chip"><input type="radio" name="dev" value="core2"> M5Core2 <small>320×240</small></label>
+          <label class="chip"><input type="radio" name="dev" value="custom"> 指定する</label>
+          <span id="customBox" hidden><input type="number" id="cw" min="8" max="4096" value="960"> × <input type="number" id="ch" min="8" max="4096" value="540"></span>
+        </div>
 
-  <div id="editor" hidden>
-    <div class="stage"><canvas id="view"></canvas></div>
-    <p class="muted" style="text-align:center">画像をドラッグすると切り抜く位置を動かせます。ホイール（スマホは 2 本指）か下のつまみで拡大します。<span id="info"></span></p>
-    <div class="opts">
-      <div class="row"><b>拡大:</b> <input type="range" id="zoom" min="100" max="400" value="100"> <span id="zoomLabel" class="muted"></span>
-        <button class="btn sub" id="rotL">↺ 左に回す</button>
-        <button class="btn sub" id="rotR">↻ 右に回す</button>
-        <button class="btn sub" id="center">真ん中に戻す</button></div>
-      <div class="row"><b>ファイル名:</b> <input type="text" id="name" style="flex:1;min-width:12em"></div>
-      <div class="row">
-        <button class="btn" id="saveOne">この画像を変換</button>
-        <button class="btn sub" id="saveAll">すべて変換</button>
+        <div id="orientBox" class="contents">
+          <div class="label">向き</div>
+          <div class="ctrl chips">
+            <label class="chip"><input type="radio" name="orient" value="auto" checked> 画像に合わせる</label>
+            <label class="chip"><input type="radio" name="orient" value="portrait"> 縦長</label>
+            <label class="chip"><input type="radio" name="orient" value="landscape"> 横長</label>
+          </div>
+        </div>
+
+        <div class="label">収め方</div>
+        <div class="ctrl chips">
+          <label class="chip"><input type="radio" name="fit" value="cover" checked> 切り抜いて画面いっぱい</label>
+          <label class="chip"><input type="radio" name="fit" value="contain"> 全体を入れる（余白をつける）</label>
+          <select id="pad"><option value="255">余白は白</option><option value="0">余白は黒</option></select>
+        </div>
+
+        <div class="label">明るさ</div>
+        <div class="ctrl row"><input type="range" id="gamma" min="-100" max="100" value="0"> <span id="gammaLabel" class="muted"></span>
+          <button class="btn sub small" id="gammaReset">戻す</button></div>
+
+        <div class="label">画質</div>
+        <div class="ctrl row"><input type="range" id="quality" min="30" max="100" value="85"> <span id="qualityLabel" class="muted"></span></div>
+
+        <div class="label">できたら</div>
+        <div class="ctrl">
+          <div class="row">
+            <select id="sendTo"><option value="">ダウンロードする</option></select>
+            <span id="dirBox" hidden>入れる先: microSD の <code>/books/</code> <input type="text" id="dir" value="images" style="width:10em"></span>
+          </div>
+          <p class="muted">端末は<a href="send.html">送信ページ</a>でペアリングすると選べるようになります。受け取り箱の取り込み先（既定は <code>/books</code>）の下に入ります。<code>/config</code> には送れないので、電源オフの画面はダウンロードして microSD に入れてください。</p>
+        </div>
       </div>
     </div>
-  </div>
+  </section>
+
+  <section>
+    <h2>画像</h2>
+    <div class="drop" id="drop"><strong>ここに画像を落とすか、押して選んでください</strong>JPEG / PNG / WebP / GIF など（複数可・貼り付けも可）
+      <input type="file" id="file" accept="image/*" multiple hidden>
+    </div>
+    <div class="thumbs" id="thumbs"></div>
+  </section>
+
+  <section id="editor" hidden>
+    <h2>切り抜き</h2>
+    <div class="card">
+      <div class="stage"><canvas id="view"></canvas></div>
+      <p class="muted" style="text-align:center">画像をドラッグすると切り抜く位置を動かせます。ホイール（スマホは 2 本指）か下のつまみで拡大します。<span id="info"></span></p>
+      <div class="form">
+        <div class="label">拡大</div>
+        <div class="ctrl row"><input type="range" id="zoom" min="100" max="400" value="100"> <span id="zoomLabel" class="muted"></span></div>
+
+        <div class="label">回転・位置</div>
+        <div class="ctrl row">
+          <button class="btn sub small" id="rotL">↺ 左に回す</button>
+          <button class="btn sub small" id="rotR">↻ 右に回す</button>
+          <button class="btn sub small" id="center">真ん中に戻す</button>
+        </div>
+
+        <div class="label">ファイル名</div>
+        <div class="ctrl row"><input type="text" id="name" class="grow"></div>
+      </div>
+      <div class="row end" style="margin-top:16px">
+        <button class="btn sub" id="saveAll">すべて変換</button>
+        <button class="btn" id="saveOne">この画像を変換</button>
+      </div>
+    </div>
+  </section>
 
   <pre class="log" id="log" hidden></pre>
-  <div id="results"></div>
+  <div class="results" id="results"></div>
 </main>
+
+<footer class="site-footer"><div class="inner">
+  <span>m5-launcher</span>
+  <a href="https://github.com/haoling/m5-launcher">GitHub</a>
+</div></footer>
 
 <script type="module">
   import { encodeGrayJpeg, rgbaToGray } from "./grayjpeg.js";
@@ -364,7 +356,10 @@
         a.textContent = name;
         const div = document.createElement("div");
         div.className = "result";
-        div.append(a, ` （${W}×${H}・${human(blob.size)}）`);
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        meta.textContent = `${W}×${H}・${human(blob.size)}`;
+        div.append(a, meta);
         $("results").appendChild(div);
         if (dev) {
           log(`${name} を ${dev.name || "端末"} へ送っています…`);

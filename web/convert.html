@@ -3,131 +3,123 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>本を変換する - m5-launcher</title>
+<title>本の変換 - m5-launcher</title>
+<link rel="stylesheet" href="style.css">
 <style>
-  :root {
-    /* 等幅フォント。日本語版 Windows の既定（MS ゴシック）だと \ が ¥ に見えるので、
-       英数字は Consolas などで出し、日本語だけ後ろの日本語フォントに任せる */
-    --mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono",
-      "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
-    --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
-    --accent: #2d7fc1; --warn-bg: #fff6e5; --warn-fg: #7a5200;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #12161a; --card: #1b2127; --fg: #e8ecef; --sub: #9aa4ae; --line: #2b333b;
-      --accent: #5aaef0; --warn-bg: #3a2f17; --warn-fg: #f3d08a;
-    }
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--fg); line-height: 1.7;
-    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
-  }
-  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
-  h1 { font-size: 1.8rem; margin: 0 0 4px; }
-  h2 { font-size: 1.2rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
-  p.lead { color: var(--sub); margin: 0 0 8px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
-  .card h3 { margin: 0 0 4px; font-size: 1.1rem; }
-  .card p { margin: 0 0 14px; color: var(--sub); font-size: .92rem; }
-  .muted { color: var(--sub); font-size: .9rem; }
-  .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; font-size: .92rem; }
-  .btn {
-    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
-    padding: 10px 18px; font-size: 1rem; cursor: pointer; font-family: inherit;
-  }
-  .btn[disabled] { opacity: .45; cursor: not-allowed; }
-  .btn.sub { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 6px 12px; font-size: .9rem; }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .opt { display: block; font-size: .88rem; color: var(--sub); margin: 0 0 10px; }
-  progress { width: 100%; height: 10px; margin-top: 10px; }
-  select, input[type=text] {
-    font: inherit; font-size: .92rem; color: var(--fg); background: var(--card);
-    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
-  }
-  #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
-  #term-form { display: flex; gap: 8px; }
-  #term-form input { flex: 1; font-family: var(--mono); }
-  ol li { margin-bottom: 6px; }
-  code, pre { font-family: var(--mono); font-size: .88rem; }
-  .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
-  pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
-  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-  .app { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; text-align: center; }
-  .app img { width: 64px; height: 64px; border-radius: 12px; }
-  .app .name { font-weight: 600; margin-top: 6px; }
-  .app .desc { color: var(--sub); font-size: .82rem; }
-  .tags { margin-top: 6px; }
-  .tag { display: inline-block; font-size: .72rem; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; margin: 2px; color: var(--sub); }
-</style>
-<style>
-  .opts { display: grid; gap: 10px; margin: 12px 0; }
-  .opts label { margin-right: 14px; white-space: nowrap; }
-  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 28px; text-align: center; color: var(--sub); cursor: pointer; }
-  .drop.over { border-color: var(--accent); color: var(--accent); }
-  .result { margin: 8px 0; }
-  .result a { font-weight: 600; }
-  #preview { display: block; margin-top: 8px; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  #preview { display: block; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 </style>
 </head>
 <body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+  <nav class="site-nav">
+    <a href="./">ホーム</a>
+    <a href="flash.html">書き込み・USB</a>
+    <a href="convert.html" aria-current="page">本の変換</a>
+    <a href="image.html">画像の変換</a>
+    <a href="send.html">端末へ送る</a>
+  </nav>
+</div></header>
+
 <main>
-  <p class="muted"><a href="./">← m5-launcher に戻る</a></p>
-  <h1>本を変換する</h1>
-  <p class="lead">テキスト・EPUB・PDF を、リーダーアプリで軽く読める形式（<code>.m5b</code>）にします。変換はこのブラウザの中だけで行い、ファイルはどこにも送りません。</p>
-  <ul class="muted">
-    <li>本文は文字のまま入れます。端末で文字の大きさやフォントを変えると、その場で組み直します。</li>
-    <li>縦書きか横書きかは、ここで決めます（縦書きは、縦書き用に字を回したフォントを作るので、端末で速く描けます）。</li>
-    <li>フォントは、本で使っている字だけを入れて同梱します（下で選んだ種類と大きさ）。端末に入っているフォント（12 / 16 / 24 ドット）も選べます。</li>
-    <li>挿絵や、文字のほとんど無い PDF のページ（スキャン・マンガ）は、画面に合わせた JPEG にします。</li>
-  </ul>
-
-  <h2>設定</h2>
-  <div class="opts">
-    <div><b>端末:</b>
-      <label><input type="radio" name="dev" value="540x960" checked> M5Paper（画像 540×960）</label>
-      <label><input type="radio" name="dev" value="320x240"> M5Core2（画像 320×240）</label>
-    </div>
-    <div><b>フォント:</b> <span id="families"></span>
-      <label class="btn sub" style="display:inline-block">フォントファイルを足す…<input type="file" id="fontfile" accept=".ttf,.otf,.woff,.woff2" hidden></label>
-    </div>
-    <div><b>大きさ:</b> <span id="sizes"></span></div>
-    <div><b>書き方:</b>
-      <label><input type="radio" name="writing" value="horizontal" checked> 横書き</label>
-      <label><input type="radio" name="writing" value="vertical"> 縦書き</label>
-      <span class="muted">（端末では切り替えられません。画面の向きは端末のメニューで回せます）</span>
-    </div>
-    <div><label><input type="checkbox" id="pdfimages"> PDF はすべてのページを画像にする（図や表が多いとき）</label></div>
-    <div class="muted">フォントの見本: <canvas id="preview" width="640" height="56"></canvas></div>
-    <div><b>できたら:</b> <select id="sendTo"><option value="">ダウンロードする</option></select>
-      <span class="muted">端末は<a href="send.html">送信ページ</a>でペアリングすると選べるようになります。送ると <code>/books</code> に入ります。</span></div>
+  <div class="page-head">
+    <h1>本の変換</h1>
+    <p>テキスト・EPUB・PDF を、リーダーアプリで軽く読める形式（<code>.m5b</code>）にします。変換はこのブラウザの中だけで行い、ファイルはどこにも送りません。</p>
+    <details class="plain">
+      <summary>くわしく</summary>
+      <div class="body">
+        <ul class="muted">
+          <li>リーダーはテキスト・EPUB・PDF をそのまま開けますが、<code>.m5b</code> にしておくと端末での読み込みが軽くなり、本に合わせたフォントも選べるようになります。</li>
+          <li>本文は文字のまま入れます。端末で文字の大きさやフォントを変えると、その場で組み直します。</li>
+          <li>縦書きか横書きかは、ここで決めます（縦書きは、縦書き用に字を回したフォントを作るので、端末で速く描けます）。</li>
+          <li>フォントは、本で使っている字だけを入れて同梱します（下で選んだ種類と大きさ）。端末に入っているフォント（12 / 16 / 24 ドット）も選べます。</li>
+          <li>挿絵や、文字のほとんど無い PDF のページ（スキャン・マンガ）は、画面に合わせた JPEG にします。</li>
+        </ul>
+      </div>
+    </details>
   </div>
 
-  <h2>ファイル</h2>
-  <div class="drop" id="drop">ここにファイルを落とすか、押して選んでください（.txt / .epub / .pdf、複数可）
-    <input type="file" id="file" accept=".txt,.text,.md,.epub,.pdf" multiple hidden>
-  </div>
-  <h3>テキストを貼って変換</h3>
-  <p class="muted">ファイルにしなくても、文章を貼り付けて変換できます（青空文庫のルビ《》・注記［＃］は外します）。</p>
-  <p><input type="text" id="pasteTitle" placeholder="題名（空なら 1 行目）" style="width:100%"></p>
-  <textarea id="pasteText" rows="10" placeholder="ここに文章を貼り付けてください" style="width:100%;font:inherit;font-size:.95rem;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)"></textarea>
-  <p><button class="btn" id="pasteBtn">貼った文章を変換</button></p>
+  <section>
+    <h2>設定</h2>
+    <div class="card">
+      <div class="form opts">
+        <div class="label">端末</div>
+        <div class="ctrl chips">
+          <label class="chip"><input type="radio" name="dev" value="540x960" checked> M5Paper <small>画像 540×960</small></label>
+          <label class="chip"><input type="radio" name="dev" value="320x240"> M5Core2 <small>画像 320×240</small></label>
+        </div>
 
-  <pre class="log" id="log" hidden></pre>
-  <div id="results"></div>
-  <h2>コマンドで変換する</h2>
-  <p>同じ変換を PC のコマンドでもできます（Python 3.8 以上と Pillow。PDF には PyMuPDF も使います）。たくさんの本をまとめて変換するときに。</p>
-  <p><a class="btn sub" href="m5book-convert.py" download style="text-decoration:none;display:inline-block">m5book-convert.py をダウンロード</a></p>
+        <div class="label">フォント</div>
+        <div class="ctrl">
+          <div class="chips"><span class="chips" id="families"></span>
+            <label class="btn sub small">＋ フォントファイルを足す<input type="file" id="fontfile" accept=".ttf,.otf,.woff,.woff2" hidden></label>
+          </div>
+          <div style="margin-top:10px"><canvas id="preview" width="640" height="56"></canvas></div>
+        </div>
+
+        <div class="label">大きさ</div>
+        <div class="ctrl chips" id="sizes"></div>
+
+        <div class="label">書き方</div>
+        <div class="ctrl">
+          <div class="chips">
+            <label class="chip"><input type="radio" name="writing" value="horizontal" checked> 横書き</label>
+            <label class="chip"><input type="radio" name="writing" value="vertical"> 縦書き</label>
+          </div>
+          <p class="muted">端末では切り替えられません。画面の向きは端末のメニューで回せます。</p>
+        </div>
+
+        <div class="label">PDF</div>
+        <div class="ctrl"><label class="check" style="padding-top:6px"><input type="checkbox" id="pdfimages"> すべてのページを画像にする（図や表が多いとき）</label></div>
+
+        <div class="label">できたら</div>
+        <div class="ctrl">
+          <select id="sendTo"><option value="">ダウンロードする</option></select>
+          <p class="muted">端末は<a href="send.html">送信ページ</a>でペアリングすると選べるようになります。送ると受け取り箱の取り込み先（既定は <code>/books</code>）に入ります。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>ファイル</h2>
+    <div class="drop" id="drop"><strong>ここにファイルを落とすか、押して選んでください</strong>.txt / .epub / .pdf（複数可）
+      <input type="file" id="file" accept=".txt,.text,.md,.epub,.pdf" multiple hidden>
+    </div>
+    <details style="margin-top:12px">
+      <summary>テキストを貼って変換 <span class="muted">ファイルにしなくても OK</span></summary>
+      <div class="body">
+        <p class="muted">文章を貼り付けて変換できます（青空文庫のルビ《》・注記［＃］は外します）。</p>
+        <p><input type="text" id="pasteTitle" placeholder="題名（空なら 1 行目）" style="width:100%"></p>
+        <p><textarea id="pasteText" rows="10" placeholder="ここに文章を貼り付けてください"></textarea></p>
+        <button class="btn" id="pasteBtn">貼った文章を変換</button>
+      </div>
+    </details>
+    <pre class="log" id="log" hidden></pre>
+    <div class="results" id="results"></div>
+    <p class="muted" style="margin-top:12px">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。同じ LAN にいるなら、ファイルサーバーアプリでもブラウザから入れられます。</p>
+  </section>
+
+  <section>
+    <details>
+      <summary>コマンドで変換する <span class="muted">たくさんの本をまとめて変換するときに</span></summary>
+      <div class="body">
+        <p>同じ変換を PC のコマンドでもできます（Python 3.8 以上と Pillow。PDF には PyMuPDF も使います）。</p>
+        <p><a class="btn sub" href="m5book-convert.py" download>m5book-convert.py をダウンロード</a></p>
 <pre>pip install pillow pymupdf
 python3 m5book-convert.py book.epub                 # book.m5b ができる（M5Paper 向け）
 python3 m5book-convert.py -d core2 *.txt -o out/    # M5Core2 向けに out/ へ
 python3 m5book-convert.py --vertical --sizes 20,24 novel.txt</pre>
-  <p class="muted">フォントは、指定しなければ OS の明朝・ゴシック（Windows の游明朝・游ゴシック、macOS のヒラギノなど）を探して使います。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
-
-  <p class="muted">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。上の「できたら」で端末を選ぶと、受け取り箱アプリへそのまま送れます。同じ LAN にいるなら、ファイルサーバーアプリでもブラウザから入れられます。</p>
+        <p class="muted">フォントは、指定しなければ OS の明朝・ゴシック（Windows の游明朝・游ゴシック、macOS のヒラギノなど）を探して使います。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
+      </div>
+    </details>
+  </section>
 </main>
+
+<footer class="site-footer"><div class="inner">
+  <span>m5-launcher</span>
+  <a href="https://github.com/haoling/m5-launcher">GitHub</a>
+</div></footer>
 
 <script type="module">
   import { convert, FAMILIES, makeVlw } from "./convert.js";
@@ -167,6 +159,7 @@ python3 m5book-convert.py --vertical --sizes 20,24 novel.txt</pre>
     $("families").innerHTML = "";
     for (const name of Object.keys(families)) {
       const l = document.createElement("label");
+      l.className = "chip";
       const on = prev.length ? prev.includes(name) || checked.includes(name) : checked.includes(name);
       l.innerHTML = `<input type="checkbox" value="${name}" ${on ? "checked" : ""}> ${name}`;
       $("families").appendChild(l);
@@ -177,6 +170,7 @@ python3 m5book-convert.py --vertical --sizes 20,24 novel.txt</pre>
     $("sizes").innerHTML = "";
     for (const s of SIZES) {
       const l = document.createElement("label");
+      l.className = "chip";
       const on = (prefs.sizes?.[dev] || DEFAULT_SIZES[dev]).includes(s);
       l.innerHTML = `<input type="checkbox" value="${s}" ${on ? "checked" : ""}> ${s}`;
       $("sizes").appendChild(l);
@@ -257,7 +251,10 @@ python3 m5book-convert.py --vertical --sizes 20,24 novel.txt</pre>
         a.textContent = r.name;
         const div = document.createElement("div");
         div.className = "result";
-        div.append(a, ` （${human(r.blob.size)}。章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}）`);
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        meta.textContent = `${human(r.blob.size)}・章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}`;
+        div.append(a, meta);
         $("results").appendChild(div);
         log(`できました（${((performance.now() - t0) / 1000).toFixed(1)} 秒）`);
         const dev = devices.find((d) => d.id === $("sendTo").value);

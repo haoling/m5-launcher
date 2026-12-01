@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>書き込み・USB - m5-launcher</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .device-card p { color: var(--sub); font-size: .9rem; margin-bottom: 14px; }
+  .slot { display: grid; gap: 10px; }
+  .slot .check { font-size: .88rem; color: var(--sub); }
+  .slot .btn { width: 100%; }
+  #term-out { height: 380px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 12px 0 10px; background: #0f1317; color: #d7dde3; border-color: #0f1317; }
+  #term-form { display: flex; gap: 8px; }
+  #term-form input { flex: 1; font-family: var(--mono); }
+</style>
+</head>
+<body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+  <nav class="site-nav">
+    <a href="./">ホーム</a>
+    <a href="flash.html" aria-current="page">書き込み・USB</a>
+    <a href="convert.html">本の変換</a>
+    <a href="image.html">画像の変換</a>
+    <a href="send.html">端末へ送る</a>
+  </nav>
+</div></header>
+
+<main>
+  <div class="page-head">
+    <h1>書き込み・USB</h1>
+    <p>USB でつないだ端末に、ブラウザからファームを書き込んだり、ランチャーを更新したり、出力を見たりします。</p>
+  </div>
+
+  <div id="unsupported" class="note" hidden>
+    このブラウザは Web Serial に対応していません。パソコンの Chrome か Edge で開いてください。
+  </div>
+
+  <section>
+    <h2>ファームを書き込む</h2>
+    <p>UIFlow2（MicroPython）に起動用の小さなファイルを入れたファームです。ランチャー本体は入っておらず、初めて起動したときに Wi-Fi で取ってきます。</p>
+    <p class="note info">先に、Wi-Fi の設定（<code>/config/wifi.json</code>）を書いた microSD を挿しておいてください。書き方は<a href="./#start">はじめかた</a>にあります。</p>
+    <div class="grid" id="devices">
+      <div class="card device-card" data-device="core2">
+        <h3>M5Core2</h3>
+        <p>大きなアイコンを左右ボタンで切り替え。アイコンを触って起動。</p>
+        <div class="slot"></div>
+      </div>
+      <div class="card device-card" data-device="paper">
+        <h3>M5Paper</h3>
+        <p>アプリをタイルで並べて、触って起動。ページ切り替えボタン付き。</p>
+        <div class="slot"></div>
+      </div>
+    </div>
+    <div class="row muted" style="margin-top:14px">
+      <label>書き込みの速さ
+        <select id="baud">
+          <option value="921600" selected>921600 bps（速い）</option>
+          <option value="460800">460800 bps</option>
+          <option value="115200">115200 bps（遅いが確実）</option>
+        </select>
+      </label>
+      <span id="fwinfo"></span>
+    </div>
+    <pre class="log" id="flash-log" hidden></pre>
+    <details class="plain">
+      <summary>うまくいかないとき</summary>
+      <div class="body">
+        <ul class="muted">
+          <li>初めて書き込むときは「全部消してから書き込む」がおすすめです。</li>
+          <li>ポートが出てこない場合は、USB シリアルのドライバ（Core2 は CH9102）を入れてください。</li>
+          <li>書き込みが始まらない場合は、端末の電源を入れ直すか、速さを下げてもう一度試してください。</li>
+        </ul>
+      </div>
+    </details>
+  </section>
+
+  <section>
+    <h2>ランチャーだけ更新する</h2>
+    <div class="card">
+      <p>ふだんは端末の「アプリ同期」でランチャーも最新になります。アプリ同期でランチャーを更新できない古いファームのときや、Wi-Fi が使えないときは、ここから USB で <code>/flash</code> のランチャーと内蔵アプリを最新にできます。消去はしないので、設定や microSD の中身はそのままです。</p>
+      <p class="muted">シリアルポートを使うソフト（ターミナルや Thonny など）は閉じてから押してください。終わると端末が再起動します。</p>
+      <button class="btn" id="update-btn">ランチャーを更新</button>
+      <pre class="log" id="update-log" hidden></pre>
+    </div>
+  </section>
+
+  <section>
+    <h2>ターミナル</h2>
+    <div class="card">
+      <p>端末の出力（<code>print()</code> やエラー）を見たり、MicroPython の REPL に打ち込んだりできます。開いている間は、書き込みとランチャーの更新はできません。</p>
+      <div class="row">
+        <button class="btn" id="term-open">ターミナルを開く</button>
+        <button class="btn sub small" id="term-close" hidden>閉じる</button>
+        <button class="btn sub small" id="term-reset" hidden>端末をリセット</button>
+        <button class="btn sub small" id="term-ctrlc" hidden>Ctrl-C（止める）</button>
+        <button class="btn sub small" id="term-ctrld" hidden>Ctrl-D（ソフトリセット）</button>
+        <button class="btn sub small" id="term-clear" hidden>表示を消す</button>
+      </div>
+      <div id="term-box" hidden>
+        <pre id="term-out"></pre>
+        <form id="term-form">
+          <input type="text" id="term-input" autocomplete="off" spellcheck="false" placeholder="送る文字（Enter で改行付きで送る）">
+          <button class="btn" type="submit">送信</button>
+        </form>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer"><div class="inner">
+  <span>m5-launcher</span>
+  <a href="https://github.com/haoling/m5-launcher">GitHub</a>
+</div></footer>
+
+<script type="module">
+  import { RawRepl, updateLauncher, rebootDevice } from "./flash-update.js";
+  import { flashFirmware } from "./flasher.js";
+  import { SerialTerminal } from "./terminal.js";
+
+  const hasSerial = "serial" in navigator;
+  const LABELS = { core2: "Core2", paper: "Paper" };
+  if (!hasSerial) document.getElementById("unsupported").hidden = false;
+
+  // シリアルポートは同時に 1 つの作業しか使えないので、使っている間は他のボタンを止める
+  let busy = false;
+  const busyButtons = () => document.querySelectorAll("[data-needs-port]");
+  function setBusy(b) {
+    busy = b;
+    for (const el of busyButtons()) el.disabled = b || !hasSerial || el.dataset.unavailable === "1";
+  }
+
+  async function pickPort() {
+    try {
+      return await navigator.serial.requestPort();
+    } catch (e) {
+      return null; // ポートを選ばずに閉じた
+    }
+  }
+
+  function makeLogger(pre) {
+    return (text) => {
+      pre.hidden = false;
+      pre.textContent += text + "\n";
+      pre.scrollTop = pre.scrollHeight;
+    };
+  }
+
+  // ---- ファームの書き込み ----
+  const flashLog = document.getElementById("flash-log");
+  const flashLogLine = makeLogger(flashLog);
+  const baudSel = document.getElementById("baud");
+
+  fetch("firmware/info.json")
+    .then((r) => (r.ok ? r.json() : { devices: {} }))
+    .catch(() => ({ devices: {} }))
+    .then((info) => {
+      for (const card of document.querySelectorAll("[data-device]")) {
+        const dev = card.dataset.device;
+        const slot = card.querySelector(".slot");
+        const fw = info.devices && info.devices[dev];
+        const btn = document.createElement("button");
+        btn.className = "btn";
+        btn.dataset.needsPort = "1";
+        if (!fw) {
+          btn.textContent = "準備中";
+          btn.dataset.unavailable = "1";
+          btn.disabled = true;
+          slot.appendChild(btn);
+          continue;
+        }
+        btn.textContent = `${fw.label || LABELS[dev]} に書き込む`;
+        const erase = document.createElement("label");
+        erase.className = "check";
+        erase.innerHTML = '<input type="checkbox"> 全部消してから書き込む（初めてのとき）';
+        const bar = document.createElement("progress");
+        bar.max = 100;
+        bar.value = 0;
+        bar.hidden = true;
+        slot.append(erase, btn, bar);
+        btn.disabled = !hasSerial || busy;
+
+        btn.addEventListener("click", async () => {
+          const port = await pickPort();
+          if (!port) return;
+          setBusy(true);
+          flashLog.textContent = "";
+          bar.hidden = false;
+          bar.value = 0;
+          flashLogLine(`${fw.label || LABELS[dev]} に書き込みます`);
+          try {
+            await flashFirmware(port, {
+              url: `firmware/${dev}/firmware.bin`,
+              chip: fw.chip || "ESP32",
+              baudrate: Number(baudSel.value),
+              erase: erase.querySelector("input").checked,
+              log: flashLogLine,
+              progress: (pct) => (bar.value = pct),
+            });
+            flashLogLine("完了しました");
+          } catch (e) {
+            flashLogLine("失敗: " + e.message);
+          } finally {
+            setBusy(false);
+          }
+        });
+      }
+      if (info.version) {
+        document.getElementById("fwinfo").textContent = `ファームの版: ${info.version}`;
+      }
+    });
+
+  // ---- ランチャーだけ更新 ----
+  const updateBtn = document.getElementById("update-btn");
+  const updateLog = document.getElementById("update-log");
+  const log = makeLogger(updateLog);
+  updateBtn.dataset.needsPort = "1";
+  updateBtn.disabled = !hasSerial;
+
+  updateBtn.addEventListener("click", async () => {
+    const port = await pickPort();
+    if (!port) return;
+    setBusy(true);
+    updateLog.textContent = "";
+    let repl;
+    try {
+      const listing = await fetch("device/files.json", { cache: "no-store" }).then((r) => {
+        if (!r.ok) throw new Error("ファイル一覧を読み込めませんでした");
+        return r.json();
+      });
+      await port.open({ baudRate: 115200 });
+      repl = new RawRepl(port.readable, port.writable);
+      const fetchFile = async (path) => {
+        const r = await fetch("device/" + path, { cache: "no-store" });
+        if (!r.ok) throw new Error(path + " を読み込めませんでした");
+        return new Uint8Array(await r.arrayBuffer());
+      };
+      await updateLauncher(repl, listing, fetchFile, log);
+      log("再起動します");
+      await rebootDevice(repl);
+      log(`完了しました（${listing.version}）`);
+    } catch (e) {
+      log("失敗: " + e.message);
+    } finally {
+      if (repl) await repl.release();
+      try {
+        await port.close();
+      } catch (e) {
+        /* 閉じ済み */
+      }
+      setBusy(false);
+    }
+  });
+
+  // ---- ターミナル ----
+  const term = new SerialTerminal(document.getElementById("term-out"));
+  const termOpen = document.getElementById("term-open");
+  const termBox = document.getElementById("term-box");
+  const termInput = document.getElementById("term-input");
+  const termButtons = ["term-close", "term-reset", "term-ctrlc", "term-ctrld", "term-clear"].map((id) =>
+    document.getElementById(id),
+  );
+  termOpen.dataset.needsPort = "1";
+  termOpen.disabled = !hasSerial;
+
+  function showTerm(open) {
+    termOpen.hidden = open;
+    for (const b of termButtons) b.hidden = !open;
+    if (open) termBox.hidden = false;
+  }
+
+  termOpen.addEventListener("click", async () => {
+    const port = await pickPort();
+    if (!port) return;
+    setBusy(true);
+    try {
+      await term.open(port, () => {
+        // 端末が抜かれたときなど
+        showTerm(false);
+        setBusy(false);
+      });
+      showTerm(true);
+      termInput.focus();
+    } catch (e) {
+      alert("ポートを開けませんでした: " + e.message);
+      setBusy(false);
+    }
+  });
+  document.getElementById("term-close").addEventListener("click", async () => {
+    await term.close();
+    showTerm(false);
+    setBusy(false);
+  });
+  document.getElementById("term-reset").addEventListener("click", () => term.reset());
+  document.getElementById("term-ctrlc").addEventListener("click", () => term.send("\x03"));
+  document.getElementById("term-ctrld").addEventListener("click", () => term.send("\x04"));
+  document.getElementById("term-clear").addEventListener("click", () => term.clear());
+  document.getElementById("term-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    term.send(termInput.value + "\r\n");
+    termInput.value = "";
+  });
+</script>
+</body>
+</html>

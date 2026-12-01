@@ -4,120 +4,99 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>端末へ送る - m5-launcher</title>
-<style>
-  :root {
-    /* 等幅フォント。日本語版 Windows の既定（MS ゴシック）だと \ が ¥ に見えるので、
-       英数字は Consolas などで出し、日本語だけ後ろの日本語フォントに任せる */
-    --mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono",
-      "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
-    --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
-    --accent: #2d7fc1; --warn-bg: #fff6e5; --warn-fg: #7a5200;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #12161a; --card: #1b2127; --fg: #e8ecef; --sub: #9aa4ae; --line: #2b333b;
-      --accent: #5aaef0; --warn-bg: #3a2f17; --warn-fg: #f3d08a;
-    }
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--fg); line-height: 1.7;
-    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
-  }
-  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
-  h1 { font-size: 1.8rem; margin: 0 0 4px; }
-  h2 { font-size: 1.2rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
-  p.lead { color: var(--sub); margin: 0 0 8px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
-  .card h3 { margin: 0 0 4px; font-size: 1.1rem; }
-  .card p { margin: 0 0 14px; color: var(--sub); font-size: .92rem; }
-  .muted { color: var(--sub); font-size: .9rem; }
-  .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; font-size: .92rem; }
-  .btn {
-    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
-    padding: 10px 18px; font-size: 1rem; cursor: pointer; font-family: inherit;
-  }
-  .btn[disabled] { opacity: .45; cursor: not-allowed; }
-  .btn.sub { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 6px 12px; font-size: .9rem; }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .opt { display: block; font-size: .88rem; color: var(--sub); margin: 0 0 10px; }
-  progress { width: 100%; height: 10px; margin-top: 10px; }
-  select, input[type=text] {
-    font: inherit; font-size: .92rem; color: var(--fg); background: var(--card);
-    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
-  }
-  #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
-  #term-form { display: flex; gap: 8px; }
-  #term-form input { flex: 1; font-family: var(--mono); }
-  ol li { margin-bottom: 6px; }
-  code, pre { font-family: var(--mono); font-size: .88rem; }
-  .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
-  pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
-  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-  .app { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; text-align: center; }
-  .app img { width: 64px; height: 64px; border-radius: 12px; }
-  .app .name { font-weight: 600; margin-top: 6px; }
-  .app .desc { color: var(--sub); font-size: .82rem; }
-  .tags { margin-top: 6px; }
-  .tag { display: inline-block; font-size: .72rem; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; margin: 2px; color: var(--sub); }
-</style>
-<style>
-  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 28px; text-align: center; color: var(--sub); cursor: pointer; }
-  .drop.over { border-color: var(--accent); color: var(--accent); }
-  .drop.off { opacity: .45; pointer-events: none; }
-  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
-  td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-  td.num { text-align: right; white-space: nowrap; color: var(--sub); }
-  .item { margin: 8px 0; }
-  .item .name { font-weight: 600; }
-  .item.err .name { color: #c0392b; }
-  textarea { width: 100%; font: inherit; font-size: .95rem; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+  <nav class="site-nav">
+    <a href="./">ホーム</a>
+    <a href="flash.html">書き込み・USB</a>
+    <a href="convert.html">本の変換</a>
+    <a href="image.html">画像の変換</a>
+    <a href="send.html" aria-current="page">端末へ送る</a>
+  </nav>
+</div></header>
+
 <main>
-  <p class="muted"><a href="./">← m5-launcher に戻る</a></p>
-  <h1>端末へ送る</h1>
-  <p class="lead">ファイルを、ペアリングした M5 端末の「受け取り箱」に送ります。端末で受け取り箱アプリを起動すると、その時点で届いているものが取り込まれます（送ってすぐは、反映まで最大 1 分ほどかかることがあります）。</p>
-
-  <h2>送り先</h2>
-  <div id="pairHelp" class="warn" hidden>
-    まだ端末がありません。端末で「受け取り箱」アプリを起動し、画面の QR コードをスマホのカメラで読み取るか、
-    QR コードの下に出ている端末 ID（<code>ABCD-EFGH-JKMN</code> のような 12 文字）を下に入力してください。
+  <div class="page-head">
+    <h1>端末へ送る</h1>
+    <p>ファイルを、ペアリングした M5 端末の「受け取り箱」に送ります。端末が離れた場所にいても、次に受け取り箱アプリを起動したときに取り込まれます（送ってすぐは、反映まで最大 1 分ほどかかることがあります）。</p>
   </div>
-  <div class="row">
-    <select id="device" style="min-width:16em"></select>
-    <button class="btn sub" id="forget">この端末を忘れる</button>
-  </div>
-  <p class="row" style="margin-top:10px">
-    <input type="text" id="pairText" placeholder="端末 ID（例: ABCD-EFGH-JKMN）か QR コードの URL" autocomplete="off" autocapitalize="characters" spellcheck="false" style="flex:1;min-width:16em;font-family:var(--mono)">
-    <button class="btn sub" id="pairBtn">追加</button>
-  </p>
-  <p class="muted" id="pairMsg"></p>
-  <p class="row"><b>入れる先:</b> microSD の <code id="destLabel">/books/</code><input type="text" id="dir" placeholder="（空なら /books の直下）" style="flex:1;min-width:12em"></p>
-  <p class="muted">端末の取り込み先（<code>/config/inbox.json</code> の <code>dest</code>。既定は <code>/books</code>）の下になります。</p>
 
-  <h2>ファイル</h2>
-  <div class="drop" id="drop">ここにファイルを落とすか、押して選んでください（複数可・1 ファイル 25 MiB まで）
-    <input type="file" id="file" multiple hidden>
-  </div>
-  <h3>テキストを送る</h3>
-  <p><input type="text" id="textTitle" placeholder="ファイル名（空なら 1 行目）" style="width:100%"></p>
-  <textarea id="text" rows="6" placeholder="ここに文章を貼り付けてください（.txt で送ります）"></textarea>
-  <p><button class="btn" id="textBtn">テキストを送る</button></p>
-  <div id="sent"></div>
+  <section>
+    <h2>送り先</h2>
+    <div class="card">
+      <div id="pairHelp" class="note" hidden>
+        まだ端末がありません。端末で「受け取り箱」アプリを起動し、画面の QR コードをスマホのカメラで読み取るか、
+        QR コードの下に出ている端末 ID（<code>ABCD-EFGH-JKMN</code> のような 12 文字）を下に入力してください。
+      </div>
+      <div class="form">
+        <div class="label">端末</div>
+        <div class="ctrl row">
+          <select id="device" class="grow"></select>
+          <button class="btn sub small" id="forget">この端末を忘れる</button>
+        </div>
 
-  <h2>まだ受け取られていないもの</h2>
-  <p class="row"><button class="btn sub" id="reload">更新</button> <span class="muted">送ってすぐは出ないことがあります（最大 1 分ほど）。受け取られないまま 3 日たつと消えます。</span></p>
-  <table id="pending"></table>
+        <div class="label">入れる先</div>
+        <div class="ctrl">
+          <div class="row"><span>microSD の <code id="destLabel">/books/</code></span><input type="text" id="dir" class="grow" placeholder="（空なら /books の直下）"></div>
+          <p class="muted">端末の取り込み先（<code>/config/inbox.json</code> の <code>dest</code>。既定は <code>/books</code>）の下になります。</p>
+        </div>
 
-  <h2>コマンドで送る</h2>
-  <p>この Python スクリプトを使って、CLI でファイルを送ることもできます（Python 3.8 以上。追加で入れるものはありません）。</p>
-  <p><a class="btn sub" href="m5-inbox-send.py" download style="text-decoration:none;display:inline-block">m5-inbox-send.py をダウンロード</a></p>
-  <pre id="cliExample"></pre>
-  <p class="muted">端末は一度 <code>add</code> すれば覚えます（<code>~/.config/m5-inbox.json</code>）。箱の中身は <code>list</code>、取り消しは <code>cancel &lt;fid&gt;</code>。くわしくは <code>python3 m5-inbox-send.py -h</code> で。</p>
+        <div class="label">端末を追加</div>
+        <div class="ctrl">
+          <div class="row">
+            <input type="text" id="pairText" class="grow mono" placeholder="端末 ID（例: ABCD-EFGH-JKMN）か QR コードの URL" autocomplete="off" autocapitalize="characters" spellcheck="false">
+            <button class="btn sub small" id="pairBtn">追加</button>
+          </div>
+          <p class="muted" id="pairMsg"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>送る</h2>
+    <div class="drop" id="drop"><strong>ここにファイルを落とすか、押して選んでください</strong>複数可・1 ファイル 25 MiB まで
+      <input type="file" id="file" multiple hidden>
+    </div>
+    <details style="margin-top:12px">
+      <summary>テキストを送る <span class="muted">.txt にして送ります</span></summary>
+      <div class="body">
+        <p><input type="text" id="textTitle" placeholder="ファイル名（空なら 1 行目）" style="width:100%"></p>
+        <p><textarea id="text" rows="6" placeholder="ここに文章を貼り付けてください"></textarea></p>
+        <button class="btn" id="textBtn">テキストを送る</button>
+      </div>
+    </details>
+    <div class="results" id="sent"></div>
+  </section>
+
+  <section>
+    <h2>まだ受け取られていないもの <button class="btn sub small" id="reload">更新</button></h2>
+    <div class="card">
+      <table class="list" id="pending"></table>
+    </div>
+    <p class="muted" style="margin-top:8px">送ってすぐは出ないことがあります（最大 1 分ほど）。受け取られないまま 3 日たつと消えます。</p>
+  </section>
+
+  <section>
+    <details>
+      <summary>コマンドで送る <span class="muted">PC からまとめて送るときに</span></summary>
+      <div class="body">
+        <p>この Python スクリプトを使って、CLI でファイルを送ることもできます（Python 3.8 以上。追加で入れるものはありません）。</p>
+        <p><a class="btn sub" href="m5-inbox-send.py" download>m5-inbox-send.py をダウンロード</a></p>
+        <pre id="cliExample"></pre>
+        <p class="muted">端末は一度 <code>add</code> すれば覚えます（<code>~/.config/m5-inbox.json</code>）。箱の中身は <code>list</code>、取り消しは <code>cancel &lt;fid&gt;</code>。くわしくは <code>python3 m5-inbox-send.py -h</code> で。</p>
+      </div>
+    </details>
+  </section>
 </main>
+
+<footer class="site-footer"><div class="inner">
+  <span>m5-launcher</span>
+  <a href="https://github.com/haoling/m5-launcher">GitHub</a>
+</div></footer>
 
 <script type="module">
   import {
@@ -224,7 +203,7 @@
       const act = document.createElement("td");
       act.className = "num";
       const b = document.createElement("button");
-      b.className = "btn sub";
+      b.className = "btn sub small";
       b.textContent = "取り消す";
       b.onclick = async () => {
         b.disabled = true;
@@ -248,7 +227,7 @@
     const dir = $("dir").value.trim();
     for (const file of files) {
       const div = document.createElement("div");
-      div.className = "item";
+      div.className = "result";
       div.innerHTML = `<span class="name"></span> <span class="muted msg"></span><progress max="1" value="0"></progress>`;
       div.querySelector(".name").textContent = file.name;
       $("sent").prepend(div);
