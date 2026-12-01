@@ -6,7 +6,7 @@
 # 目次の作り方（上から順に、見つかったものを使う）
 #   EPUB の目次ファイル（nav か toc.ncx。epub.py の toc()）  → それ
 #   章が 2 つ以上                    → 章ごとに 1 項目（見出しは章の頭の行。PDF から作った本はページ番号も）
-#   章が 1 つ（分けていないテキストから作った .m5b）  → 改ページ（\x0c）ごとに 1 項目
+#   章が 1 つ                        → 目次なし
 # テキスト・PDF を直接開いたときは作らない。
 
 MAX = 1000  # 項目の数の上限（メモリと、作る時間のため）
@@ -99,29 +99,6 @@ def first_line(b, i=0, limit=HEAD):
     return None
 
 
-def _line_start(b, i):
-    return b.rfind(b"\n", 0, i) + 1
-
-
-def _from_breaks(b):
-    """章が 1 つの本の、改ページごとの項目。"""
-    out = []
-    i = 0
-    n = len(b)
-    while i < n and len(out) < MAX:
-        k = i
-        while k < n and b[k] in (0x0A, 0x0C, 0x20):
-            k += 1
-        title = first_line(b, k)
-        if title:
-            out.append((0, title, 0, _line_start(b, k) if k > i else i))
-        j = b.find(b"\x0c", i)
-        if j < 0:
-            break
-        i = j + 1
-    return out
-
-
 def supported(book):
     """目次を出せる本か（EPUB と .m5b）。"""
     return book.kind in ("epub", "m5b")
@@ -140,7 +117,7 @@ def build(book, buf):
             t = None
         if t:
             return t[:MAX]
-    if book.count > 1:
+    if book.count > 1:  # 章が 1 つ（分けていないテキストから作った .m5b など）なら目次なし
         head = getattr(book, "head", None)
         paged = getattr(book, "paged", False)
         out = []
@@ -155,8 +132,7 @@ def build(book, buf):
                 title = "p.%d  %s" % (i + 1, title)
             out.append((0, title, i, 0))
         return out
-    out = _from_breaks(buf(0))
-    return out if len(out) >= 2 else []
+    return []
 
 
 def current(entries, sec, off):
