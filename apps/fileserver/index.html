@@ -40,6 +40,12 @@
   dialog textarea { width: 100%; height: 50vh; font: inherit; font-size: 14px; padding: 8px; border: 1px solid #b8c0cc; border-radius: 6px; resize: vertical; }
   dialog .bar { justify-content: flex-end; margin: 10px 0 0; }
   dialog .note { font-size: 12px; color: #777; margin: 6px 0 0; }
+  #editDlg textarea { height: 65vh; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre; tab-size: 4; }
+  #editDlg.wrap textarea { white-space: pre-wrap; }
+  #editDlg h2 { word-break: break-all; }
+  #editDlg .bar { align-items: center; }
+  #editDlg .bar label { margin-right: auto; font-size: 13px; color: #555; }
+  #editInfo.dirty { color: #c62828; }
   @media (max-width: 600px) { td.size { display: none; } th.size { display: none; } }
 </style>
 </head>
@@ -75,6 +81,18 @@
     <div class="bar">
       <button type="button" id="pasteCancel">やめる</button>
       <button class="primary" type="submit" id="pasteSave">保存</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="editDlg">
+  <form method="dialog" id="editForm">
+    <h2 id="editTitle"></h2>
+    <textarea id="editText" spellcheck="false" autocomplete="off"></textarea>
+    <p class="note" id="editInfo"></p>
+    <div class="bar">
+      <label><input type="checkbox" id="editWrap"> 折り返す</label>
+      <button type="button" id="editClose">閉じる</button>
+      <button class="primary" type="submit" id="editSave">保存</button>
     </div>
   </form>
 </dialog>
@@ -178,6 +196,12 @@ async function load() {
     if (!it.dir) {
       ops.appendChild(el("a", { class: "btn", href: "/dl?" + q({ path: full }), download: it.name }, "保存"));
       ops.appendChild(document.createTextNode(" "));
+      if (isText(it)) {
+        const ed = el("button", {}, "編集");
+        ed.onclick = () => openEditor(full);
+        ops.appendChild(ed);
+        ops.appendChild(document.createTextNode(" "));
+      }
     }
     const ren = el("button", {}, "名前変更");
     ren.onclick = () => rename(it);
@@ -311,6 +335,116 @@ $("pasteForm").onsubmit = (e) => {
   $("pasteDlg").close();
   upload([new File([text.replace(/\r\n?/g, "\n")], name, { type: "text/plain" })]);
 };
+
+// ---- テキストファイルの編集
+// 中身を取り出してテキスト欄に出し、保存するとアップロードと同じ仕組みで丸ごと書き直す
+// （端末側は別名に書いてから置き換えるので、途中で切れても元のファイルは壊れない）。
+const TEXT_EXT = new Set(["txt", "md", "markdown", "py", "json", "ini", "cfg", "conf", "csv", "tsv", "log",
+  "html", "htm", "css", "js", "mjs", "xml", "svg", "yaml", "yml", "toml", "sh", "bat", "c", "h", "cpp", "rst"]);
+const EDIT_MAX = 1024 * 1024; // これより大きいとブラウザも端末も重くなるので編集しない
+
+function extOf(name) {
+  const i = name.lastIndexOf(".");
+  return i > 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+function isText(it) { return TEXT_EXT.has(extOf(it.name)) && it.size <= EDIT_MAX; }
+
+// 開いているファイル: { path, bom, crlf, saved（最後に保存/読み込みした中身） }
+let editing = null;
+
+function editDirty() { return editing && $("editText").value !== editing.saved; }
+function editStatus(text, dirty) {
+  $("editInfo").textContent = text;
+  $("editInfo").classList.toggle("dirty", !!dirty);
+}
+function editInfoText() {
+  return "UTF-8" + (editing.bom ? "（BOM 付き）" : "") + "・改行 " + (editing.crlf ? "CRLF" : "LF") +
+    "　Ctrl+S（⌘S）でも保存できます。";
+}
+
+async function openEditor(path) {
+  showError(null);
+  let buf;
+  try {
+    buf = await serial(async () => {
+      const r = await fetch("/dl?" + q({ path }));
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || ("HTTP " + r.status));
+      }
+      return r.arrayBuffer();
+    });
+  } catch (e) { return showError(e); }
+  let bytes = new Uint8Array(buf);
+  const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  if (bom) bytes = bytes.subarray(3);
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (_) {
+    return showError("「" + path.split("/").pop() + "」は UTF-8 ではない（Shift_JIS など）ので、ここでは編集できません");
+  }
+  const crlf = text.includes("\r\n");
+  text = text.replace(/\r\n?/g, "\n");
+  editing = { path, bom, crlf, saved: text };
+  $("editTitle").textContent = path;
+  $("editText").value = text;
+  $("editDlg").classList.toggle("wrap", $("editWrap").checked);
+  editStatus(editInfoText());
+  $("editDlg").showModal();
+  $("editText").focus();
+  $("editText").setSelectionRange(0, 0);
+  $("editText").scrollTop = 0;
+}
+
+async function saveEditor() {
+  if (!editing) return;
+  const ed = editing;
+  const text = $("editText").value;
+  let out = text.replace(/\r\n?/g, "\n");
+  if (ed.crlf) out = out.replace(/\n/g, "\r\n");
+  const parts = ed.bom ? [new Uint8Array([0xef, 0xbb, 0xbf]), out] : [out];
+  $("editSave").disabled = true;
+  editStatus("保存中…");
+  try {
+    await serial(async () => {
+      const r = await fetch("/api/upload?" + q({ path: ed.path }), { method: "PUT", body: new Blob(parts) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+    });
+    ed.saved = text;
+    editStatus("保存しました（" + new Date().toLocaleTimeString() + "）　" + editInfoText());
+    if (ed.path.slice(0, ed.path.lastIndexOf("/") + 1) === join(cwd, "")) load();
+  } catch (e) {
+    editStatus("保存できませんでした: " + (e.message || e), true);
+  } finally {
+    $("editSave").disabled = false;
+  }
+}
+
+function closeEditor() {
+  if (editDirty() && !confirm("保存していない変更があります。捨てて閉じますか？")) return;
+  editing = null;
+  $("editDlg").close();
+}
+
+$("editForm").onsubmit = (e) => { e.preventDefault(); saveEditor(); };
+$("editClose").onclick = closeEditor;
+$("editDlg").addEventListener("cancel", (e) => { e.preventDefault(); closeEditor(); }); // Esc
+$("editWrap").onchange = () => $("editDlg").classList.toggle("wrap", $("editWrap").checked);
+$("editText").addEventListener("input", () => {
+  if (editDirty()) editStatus("変更があります（まだ保存していません）", true);
+  else editStatus(editInfoText());
+});
+$("editText").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveEditor(); }
+  else if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+    // Tab で欄の外へ出ず、タブ文字を入れる（取り消しが効くよう execCommand を使う）
+    e.preventDefault();
+    if (!document.execCommand("insertText", false, "\t")) $("editText").setRangeText("\t", $("editText").selectionStart, $("editText").selectionEnd, "end");
+  }
+});
+window.addEventListener("beforeunload", (e) => { if (editDirty()) { e.preventDefault(); e.returnValue = ""; } });
 
 $("upBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = (e) => { upload(e.target.files); e.target.value = ""; };
