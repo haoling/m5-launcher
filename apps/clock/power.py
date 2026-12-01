@@ -111,26 +111,27 @@ def remember(utc):
     nvs.commit()
 
 
-def save_frame(start, end, usb, notes):
-    """今描いた絵（時間の範囲・USB 給電中か・電池などの行）を残す。次に起きたとき、同じ絵を
-    描き直してから変わったところだけ書き換えるため。"""
+def save_frame(start, end, usb, notes, weather=None):
+    """今描いた絵（時間の範囲・USB 給電中か・電池などの行・天気の行）を残す。次に起きたとき、
+    同じ絵を描き直してから変わったところだけ書き換えるため。"""
     import json
 
     nvs = esp32.NVS(_NVS_NS)
-    nvs.set_blob("frame", json.dumps([start, end, 1 if usb else 0, notes]).encode())
+    nvs.set_blob("frame", json.dumps([start, end, 1 if usb else 0, notes, weather]).encode())
     nvs.commit()
 
 
 def last_frame():
-    """save_frame で残した (始まり, 終わり, USB 給電中か, 電池などの行)。無ければ None。"""
+    """save_frame で残した (始まり, 終わり, USB 給電中か, 電池などの行, 天気の行)。無ければ None。"""
     import json
 
-    buf = bytearray(512)
+    buf = bytearray(1024)
     try:
         n = esp32.NVS(_NVS_NS).get_blob("frame", buf)
-        s, e, u, notes = json.loads(buf[:n].decode())
-        return int(s), int(e), bool(u), list(notes)
-    except (OSError, ValueError, TypeError):
+        v = json.loads(buf[:n].decode())
+        weather = v[4] if len(v) > 4 and v[4] else None  # 前の版は天気を残していない
+        return int(v[0]), int(v[1]), bool(v[2]), list(v[3]), weather
+    except (OSError, ValueError, TypeError, IndexError):
         return None
 
 

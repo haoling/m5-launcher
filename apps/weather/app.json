@@ -1,0 +1,7 @@
+{
+  "name": "天気",
+  "description": "今日〜明後日の細かい天気と週間予報（スマホ経由）",
+  "version": 1,
+  "devices": ["core2", "paper"],
+  "order": 30
+}

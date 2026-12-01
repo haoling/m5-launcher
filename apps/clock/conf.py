@@ -9,7 +9,8 @@
 #     "battery": true,           電池の残量を出す（true）・減るほど大きく出す（"grow"）・出さない（false）
 #     "words_font": "builtin",   言葉の字体（"builtin" 内蔵、それ以外は fonts/fonts.json の id）
 #     "words_color": "black",    言葉の文字の色（"black" 黒 / "white" 白抜き）
-#     "refresh": "soft"          書き換え。"soft" 点滅を減らす（毎時 0 分だけ全体を点滅）/ "full" 毎回点滅
+#     "refresh": "soft",         書き換え。"soft" 点滅を減らす（毎時 0 分だけ全体を点滅）/ "full" 毎回点滅
+#     "weather": true            今日の天気をスマホ（Gadgetbridge）経由で取ってきて出す（weather.py）
 #   }
 #
 # 時差はアプリ同期・本体情報と同じく /sd/config/launcher.json の "utc_offset"（時間）を使う。

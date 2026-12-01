@@ -28,6 +28,7 @@ import conf as C
 import face
 import power
 import ui
+import weather
 
 APP_ID = (launcher.app_dir() or "/clock").rsplit("/", 1)[-1]
 MENU_TIMEOUT_MS = 90000
@@ -70,6 +71,25 @@ def log_error(e):
     power.log("error: " + " / ".join(x.strip() for x in buf.getvalue().strip().split("\n")[-2:]))
 
 
+def update_weather(cfg):
+    """天気（weather.py）を、1 時間たっていればスマホ経由で取り直して返す。出さないなら None。
+
+    microSD を読み書きするので、描き始める前に呼ぶ。スマホとつながらなければ、残してある天気を
+    返し、次に起きたときにまた試す。
+    """
+    if not cfg.get("weather", True):
+        return None
+    try:
+        cache = weather.load()
+        if weather.due(cache) and weather.configured():
+            power.log("weather: fetch")
+            cache = weather.fetch(power.log, power.feed) or cache
+        return cache
+    except Exception as e:  # noqa: BLE001  天気が取れなくても時計は描く
+        log_error(e)
+        return None
+
+
 def wait_until(utc):
     """utc まで待つ。途中で画面を触るかダイヤルを押したら True。"""
     M5.update()
@@ -105,10 +125,11 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     if wake and soft:
         last = power.last_frame()
         if last is not None:
-            prev = face.Frame(cfg, last[0], last[1], last[2], last[3])
+            prev = face.Frame(cfg, last[0], last[1], last[2], last[3], last[4])
     known = False
     while True:
         power.feed()
+        face.weather_cache = update_weather(cfg)
         start, end = window(cfg, usb)
         try:
             f = face.Frame(cfg, start, end, usb)
@@ -126,7 +147,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
                 face.update(cfg, prev, f, image, not known and not clean, "quality" if clean else "text", power.log)
             prev = f
             known = True
-            power.save_frame(f.start, f.end, f.usb, f.notes)
+            power.save_frame(f.start, f.end, f.usb, f.notes, f.weather)
             power.log("drawn")
             if wake:
                 power.watchdog_resets(False)
@@ -172,6 +193,19 @@ def status_lines():
         t = C.local(s)
         done = "時刻合わせ: %d/%d %d:%02d" % (t[1], t[2], t[3], t[4])
     return [now, done]
+
+
+def weather_status(cfg):
+    """設定画面に出す天気の様子。"""
+    if not cfg.get("weather", True):
+        return None
+    if not weather.configured():
+        return "天気: /config/phone.json の url が未設定"
+    c = weather.load()
+    if c is None:
+        return "天気: まだ取れていません"
+    t = C.local(int(c.get("fetched", 0)))
+    return "天気: %d/%d %d:%02d に取得" % (t[1], t[2], t[3], t[4])
 
 
 def pick_layout(cfg):
@@ -326,6 +360,8 @@ def settings(cfg):
     """設定画面。"start" か "home" を返す。"""
     clean = True  # 時計から開いたときは、画面全体を点滅させて残像を消してからメニューを描く
     while True:
+        # 配置などを選ぶときに描いて見せる時計にも、残してある天気を出す
+        face.weather_cache = weather.load() if cfg.get("weather", True) else None
         face.set_rotation(False)
         lay = face.layout(cfg["layout"])
         words = face.kind(lay) == "words"
@@ -348,11 +384,15 @@ def settings(cfg):
             ("背景の上の白い板: " + ("敷く" if cfg.get("plate", True) else "敷かない"), "plate"),
             ("更新の間隔: %d 分%s" % (cfg["interval"], "（デバッグ用）" if cfg["interval"] == 1 else ""), "interval"),
             ("電池の残量: " + battery_label(cfg), "battery"),
+            ("天気（スマホ経由）: " + ("出す" if cfg.get("weather", True) else "出さない"), "weather"),
             ("書き換え: " + ("毎回きれいに（点滅する）" if cfg.get("refresh") == "full" else "点滅を減らす"), "refresh"),
             ("時刻を合わせる（Wi-Fi）", "sync"),
             ("ランチャーへ", "home"),
         ]
         status = status_lines()
+        ws = weather_status(cfg)
+        if ws:
+            status.append(ws)
         if saver:
             status.append("時計セイバーモード中（電源ボタンで時計）")
         i = ui.menu("時計", status, [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
@@ -384,6 +424,9 @@ def settings(cfg):
             C.save(cfg)
         elif act == "battery":
             next_battery(cfg)
+        elif act == "weather":
+            cfg["weather"] = not cfg.get("weather", True)
+            C.save(cfg)
         elif act == "refresh":
             cfg["refresh"] = "soft" if cfg.get("refresh") == "full" else "full"
             C.save(cfg)
