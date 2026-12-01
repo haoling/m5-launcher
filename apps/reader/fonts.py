@@ -181,8 +181,9 @@ def merge(path, own):
     VLW: 頭 24 バイト（字の数・版・大きさ・0・ascent・descent）、字ごとの 28 バイト（字コード・高さ・幅・
     送り幅・dy・dx・0）を字コードの順に、その後に字の絵（幅 × 高さ バイト）を同じ順に。
     同じ字が両方にあれば共通フォントの方を使う。
-    字の絵は、出来上がりの場所へ 256 KB ずつ直に読む（32 KB ずつ読んで写すと、M5Paper では
-    80 KB/秒ほどしか出ず、1.6 MB を読むのに 20 秒かかった。100 KB を 1 回で読むと 500 KB/秒ほど出る）。
+    字の絵は f.read() で 256 KB ずつ読んで写す。M5Paper では readinto() が遅く（32 KB ずつで
+    80 KB/秒、出来上がりの場所へ 256 KB ずつ直に読んでも 160 KB/秒）、f.read() で 1 回に大きく読むと
+    800 KB/秒ほど出るため。
 
     共通フォントの字はすべて使い、ファイルの中でも字コードの順に並んでいるので、本の字が入る所で
     区切り、そのあいだはまとめて写す（字ごとの処理は、字の大きさを足していく 1 回だけ）。
@@ -255,21 +256,23 @@ def merge(path, own):
         f.seek(24 + nb * 28)
         ho = 24  # 字ごとの 28 バイトを書く所
         po = 24 + n * 28  # 字の絵を書く所
-        done = 0
         for a, b, ln in segs:
             if a >= 0:
                 if b > a:
                     mv[ho : ho + (b - a) * 28] = bm[a * 28 : b * 28]
                     ho += (b - a) * 28
                 while ln:
-                    k = f.readinto(mv[po : po + min(CHUNK, ln)])
+                    t = time.ticks_ms()
+                    chunk = f.read(min(CHUNK, ln))
+                    k = len(chunk)
                     if not k:
                         raise ValueError("共通フォントが壊れています")
+                    mv[po : po + k] = chunk
+                    chunk = None  # 次を読む前に手放す
                     po += k
                     ln -= k
-                    if (done + k) // 262144 != done // 262144:
-                        _log("merge read %d KB" % ((done + k) // 1024))
-                    done += k
+                    if k >= 65536:
+                        _log("merge read %d bytes %dms" % (k, time.ticks_diff(time.ticks_ms(), t)))
             else:
                 mv[ho : ho + 28] = own[24 + b * 28 : 24 + b * 28 + 28]
                 ho += 28
