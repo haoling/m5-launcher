@@ -101,7 +101,7 @@
 <script type="module">
   import {
     loadDevices, rememberDevice, forgetDevice, parsePairing, formatId,
-    deviceInfo, listFiles, cancelFile, sendFile, MAX_SIZE, DEFAULT_SERVER,
+    deviceInfo, listFiles, cancelFile, sendFile, dropOlder, MAX_SIZE, DEFAULT_SERVER,
   } from "./inbox.js";
 
   const $ = (id) => document.getElementById(id);
@@ -240,8 +240,15 @@
         continue;
       }
       try {
-        await sendFile(dev, file, file.name, dir, (a, b) => { bar.value = b ? a / b : 0; });
-        msg.textContent = `${human(file.size)} → ${dev.name} に送りました`;
+        const sent = await sendFile(dev, file, file.name, dir, (a, b) => { bar.value = b ? a / b : 0; });
+        let replaced = (sent && sent.replaced) || 0;
+        try {
+          replaced = Math.max(replaced, await dropOlder(dev, sent));
+        } catch {
+          /* 一覧が取れなくても、送れたことに変わりはない */
+        }
+        msg.textContent = `${human(file.size)} → ${dev.name} に送りました` +
+          (replaced ? `（箱にあった同じ名前の古いものと入れ替えました）` : "");
         bar.remove();
       } catch (e) {
         div.classList.add("err");

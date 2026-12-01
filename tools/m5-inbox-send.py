@@ -162,6 +162,28 @@ def list_files(dev):
     return (call("GET", base(dev) + "/files") or {}).get("files") or []
 
 
+def drop_older(dev, sent):
+    """send_bytes で入れたもの（sent）と同じフォルダ・同じ名前で、箱に残っている古いものを取り消す。
+
+    あとから送ったものだけを残すため。Worker でも消しているが、KV の一覧の遅れで漏れたものや、
+    古い Worker のときのために送る側でも消す。取り消した数を返す。
+    """
+    if not sent or not sent.get("fid"):
+        return 0
+    n = 0
+    for f in list_files(dev):
+        if f["fid"] == sent["fid"] or f.get("name") != sent.get("name") or (f.get("dir") or "") != (sent.get("dir") or ""):
+            continue
+        if sent.get("t") and (f.get("t") or 0) > sent["t"]:
+            continue  # 自分よりあとに（別の人が）送ったものは残す
+        try:
+            call("DELETE", base(dev) + "/files/" + f["fid"])
+            n += 1
+        except Fail:
+            pass  # もう受け取られた・消えたとき
+    return n
+
+
 def send_bytes(dev, data, name, folder=""):
     if len(data) > MAX_SIZE:
         raise Fail("25 MiB を超えるファイルは送れません: " + name)
@@ -232,7 +254,13 @@ def cmd_send(a):
             name = a.name or os.path.basename(path)
         try:
             r = send_bytes(dev, data, name, a.dir)
-            print("  ✓ %s  %s  (fid %s)" % (r.get("name", name), human(len(data)), r.get("fid")))
+            replaced = r.get("replaced") or 0
+            try:
+                replaced = max(replaced, drop_older(dev, r))
+            except Fail:
+                pass  # 一覧が取れなくても、送れたことに変わりはない
+            print("  ✓ %s  %s  (fid %s)%s" % (r.get("name", name), human(len(data)), r.get("fid"),
+                                            "  箱にあった同じ名前の古いものと入れ替えました" if replaced else ""))
         except Fail as e:
             print("  × %s: %s" % (name, e), file=sys.stderr)
             ok = False

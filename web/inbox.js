@@ -112,6 +112,27 @@ export async function cancelFile(dev, fid) {
 }
 
 /**
+ * sendFile で入れたファイル（sent = sendFile の返り値 {fid, name, dir, t}）と同じフォルダ・同じ名前で、
+ * まだ箱に残っている古いものを取り消す（あとから送ったものだけを残す）。取り消した数を返す。
+ * Worker でも消しているが、KV の一覧の遅れで漏れたものや、古い Worker のときのために送る側でも消す。
+ */
+export async function dropOlder(dev, sent) {
+  if (!sent || !sent.fid) return 0;
+  let n = 0;
+  for (const f of await listFiles(dev)) {
+    if (f.fid === sent.fid || f.name !== sent.name || (f.dir || "") !== (sent.dir || "")) continue;
+    if (sent.t && (f.t || 0) > sent.t) continue; // 自分よりあとに（別の人が）送ったものは残す
+    try {
+      await cancelFile(dev, f.fid);
+      n++;
+    } catch {
+      /* もう受け取られた・消えたとき */
+    }
+  }
+  return n;
+}
+
+/**
  * ファイルを端末の箱に入れる。onProgress(送った, 全体) で進み具合を知らせる。
  * 進み具合を取るため fetch ではなく XMLHttpRequest を使う。
  */
