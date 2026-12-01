@@ -166,7 +166,8 @@ class Bangle:
         adv = bytes((2, 0x01, 0x06, len(name) + 1, 0x09)) + name  # フラグと名前
         uuid = bytes(_NUS)
         resp = bytes((len(uuid) + 1, 0x07)) + uuid  # NUS の UUID はスキャン応答に
-        self.ble.gap_advertise(100000, adv_data=adv, resp_data=resp)
+        # 間隔は短め（30ms）。スマホがたまにしか探さないときでも見つかりやすいように
+        self.ble.gap_advertise(30000, adv_data=adv, resp_data=resp)
 
     def _irq(self, event, data):
         # 割り込みの中では最低限だけして、あとは本体のループに任せる
@@ -184,7 +185,9 @@ class Bangle:
         """1 行の JSON を送る（MTU に合わせて分ける）。"""
         if self.conn is None:
             return
-        line = (_compact(obj) + "\n").encode()
+        # 改行は \r\n にする。Gadgetbridge は Espruino の println に合わせて、
+        # \n の前の 1 文字を \r だと思って捨てる（\n だけだと最後の } が消える）
+        line = (_compact(obj) + "\r\n").encode()
         log("TX %s (MTU %d)" % (line, self.mtu))
         step = max(20, self.mtu - 3)
         for i in range(0, len(line), step):
