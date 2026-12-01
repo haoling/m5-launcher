@@ -14,6 +14,8 @@
 #   /sd/config/wifi.json  {"ssid": "...", "password": "..."} か {"networks": [...]}
 #   UIFlow2 が NVS に残した Wi-Fi 設定（uiflow の ssid0 / pswd0）
 # 配信元は /sd/config/launcher.json の "repo"（省略時は DEFAULT_REPO）。
+# 同じファイルの "debug": true（デバッグモード）なら、.mpy にコンパイルしたものではなく .py を入れる
+# （files.json の debug_files。トレースバックにソースの行が出る・その場で書き換えて試せる）。
 #
 # Grove ログなどの特別な機能は、ここでは使わない（ランチャーが入ってから）。
 # このファイルはランチャーを読み込まずに動くよう、ほかのファイルに頼らない。
@@ -129,6 +131,12 @@ def repo_base():
     return base if base.endswith("/") else base + "/"
 
 
+def debug_mode():
+    """デバッグモード（/sd/config/launcher.json の "debug": true）なら True。"""
+    conf = _load_json("/sd/config/launcher.json") or {}
+    return conf.get("debug") is True
+
+
 def wifi_networks():
     conf = _load_json("/sd/config/wifi.json")
     if conf:
@@ -178,8 +186,11 @@ def installed_version():
     return st.get("version")
 
 
-def install(base, log=print):
+def install(base, log=print, debug=None):
     """配信元の device/files.json に合わせて /flash を最新にする。
+
+    ふだんは .mpy にコンパイルしたもの（files）を、デバッグモードなら .py（debug_files）を入れる。
+    debug を省くと /sd/config/launcher.json から読む。
 
     変わったファイルだけを「<名前>.tmp」に落としてハッシュを確かめ、全部そろってから置き換える
     （途中で失敗しても、置き換える前なら今のランチャーはそのまま残る）。
@@ -191,7 +202,9 @@ def install(base, log=print):
         listing = r.json()
     finally:
         r.close()
-    files = listing["files"]
+    if debug is None:
+        debug = debug_mode()
+    files = (debug and listing.get("debug_files")) or listing["files"]
 
     todo = [f for f in files if _sha256_file(ROOT + "/" + f["path"]) != f["sha256"]]
     for f in todo:
@@ -220,9 +233,10 @@ def install(base, log=print):
                 _remove(p)
                 removed += 1
 
-    if todo or removed or installed_version() != listing.get("version"):
+    st = _load_json(STATE) or {}
+    if todo or removed or st.get("version") != listing.get("version") or st.get("debug", False) != debug:
         with open(STATE, "w") as f:
-            json.dump({"version": listing.get("version")}, f)
+            json.dump({"version": listing.get("version"), "debug": debug}, f)
     return len(todo) + removed, listing.get("version")
 
 
@@ -355,6 +369,8 @@ def _try_once(scr, dev):
         return False
     base = repo_base()
     scr.print("配信元: " + base)
+    if debug_mode():
+        scr.print("デバッグモード（.py を入れます）")
     n, version = install(base, scr.print)
     scr.print("ランチャーを入れました（%d ファイル）" % n)
     scr.print("版: " + str(version))

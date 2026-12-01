@@ -9,6 +9,8 @@
 #   /sd/config/wifi.json      {"ssid": "...", "password": "..."}
 #                              複数なら {"networks": [{"ssid": ..., "password": ...}, ...]}
 #   /sd/config/launcher.json  {"repo": "https://<user>.github.io/<repo>/"}  ※省略可
+#                              "debug": true（デバッグモード）なら、ランチャーもアプリも .mpy ではなく
+#                              .py を入れる（一覧の debug_files）
 #
 # wifi.json が無ければ、UIFlow2 が NVS に保存した Wi-Fi 設定を使う。
 #
@@ -215,7 +217,7 @@ def set_clock(headers):
 # ---------------------------------------------------------------- 同期
 
 
-def sync_app(base, app):
+def sync_app(base, app, debug=False):
     app_id = app["id"]
     d = SD_APPS + "/" + app_id
     state = load_json(d + "/" + STATE, {}) or {}
@@ -223,7 +225,7 @@ def sync_app(base, app):
     new = {}
     makedirs(d)
     changed = 0
-    for f in app["files"]:
+    for f in (debug and app.get("debug_files")) or app["files"]:
         path = f["path"]
         new[path] = f["sha256"]
         local = d + "/" + path
@@ -278,6 +280,10 @@ def main():
     if not base.endswith("/"):
         base += "/"
 
+    debug = conf.get("debug") is True
+    if debug:
+        con.print("デバッグモード: .py を入れます")
+
     if not connect_wifi():
         con.print("Wi-Fi の設定を確認してください")
         con.print("(/sd/config/wifi.json)")
@@ -298,7 +304,7 @@ def main():
     updated = 0
     for app in apps:
         try:
-            n = sync_app(base, app)
+            n = sync_app(base, app, debug)
         except Exception as e:  # noqa: BLE001  1 つ失敗しても残りは続ける
             con.print("失敗 " + app["name"] + ": " + str(e))
             continue
