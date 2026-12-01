@@ -260,7 +260,15 @@ def send_bytes(dev, data, name, folder=""):
     if len(data) > MAX_SIZE:
         raise Fail("25 MiB を超えるファイルは送れません（圧縮したあとの大きさ）: " + name)
     url = base(dev) + "/files?" + urllib.parse.urlencode(q)
-    return call("PUT", url, data, {"Content-Type": "application/octet-stream"})
+    r = call("PUT", url, data, {"Content-Type": "application/octet-stream"}) or {}
+    if z is not None:
+        r["stored"] = len(z)  # 圧縮したあとの大きさ（表示用）
+    return r
+
+
+def size_text(size, stored=None):
+    """「1.9 MiB」か、圧縮したものは「1.9 MiB → 184.0 KiB（圧縮）」"""
+    return human(size) if stored is None else "%s → %s（圧縮）" % (human(size), human(stored))
 
 
 # ---------------------------------------------------------------- コマンド
@@ -370,7 +378,7 @@ def cmd_send(a):
                 except Fail:
                     pass  # 一覧が取れなくても、送れたことに変わりはない
             sent += 1
-            print("  ✓ %s  %s  (fid %s)%s" % (r.get("name", name), human(len(data)), r.get("fid"),
+            print("  ✓ %s  %s  (fid %s)%s" % (r.get("name", name), size_text(len(data), r.get("stored")), r.get("fid"),
                                             "  箱にあった同じ名前の古いものと入れ替えました" if replaced else ""))
         except Fail as e:
             print("  × %s: %s" % (name, e), file=sys.stderr)
@@ -399,7 +407,8 @@ def cmd_list(a):
         print("箱は空です")
     for f in sorted(files, key=lambda f: f.get("t") or 0):
         path = (f.get("dir") + "/" if f.get("dir") else "") + (f.get("name") or "?")
-        print("%s  %10s  %s" % (f["fid"], human(f.get("size") or 0), path))
+        packed = "  （圧縮して %s）" % human(f["c"]) if f.get("z") and f.get("c") is not None else ""
+        print("%s  %10s  %s%s" % (f["fid"], human(f.get("size") or 0), path, packed))
 
 
 def cmd_cancel(a):
