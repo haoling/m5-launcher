@@ -56,6 +56,7 @@ device/            端末の /flash に入るもの（ファームに入るの�
     console.py     文字を順に出すだけの簡単な表示（エラーや同期で使う）
     gfx.py         描画の小物
     grovelog.py    Grove（Port A）へログを流す（送る側。アプリからも使える）
+    phone.py       スマホ（Android の Gadgetbridge）と BLE でつながる（時刻合わせと http）
     groveguide.py  Grove ログのつなぎ方と注意の画面（本体情報と Grove ログアプリが使う）
 apps/<id>/         アプリ（"builtin": true のものはランチャーと一緒に /flash へ、それ以外は microSD へ。どちらも Pages で配信）
 web/               Pages のページ（トップ・書き込み/USB・本の変換・画像の変換・端末へ送る。見た目は style.css に共通化）
@@ -371,17 +372,37 @@ Grove ケーブルは 4 本ともそのままつなぎます。
 - どちらも見出しの右端の「終了」を触るとランチャーへ戻ります。戻る前に「ケーブルを抜いてから終了してください」と確認を出し、「抜いた・終了する」で戻ります（ランチャーに戻ると再起動し、この端末の Port A に 5V が出るため。受ける側の 5V は受信アプリの中だけで止めています）。確認している間も受信と記録は続けます。
 - 壊れたバイト（雑音など）だけを `?` にし、同じ行のほかの字（日本語も）はそのまま出します。
 
-## Gadgetbridge 試験（`apps/gbprobe`、試作）
+## スマホとつながる（`launcher/phone.py`）と Gadgetbridge 試験（`apps/gbprobe`）
 
-外でも Wi-Fi（テザリング）を使わずにスマホから情報を受け取れるよう、Android の [Gadgetbridge](https://gadgetbridge.org/) と BLE でつなぐ試作です。Bangle.js（Espruino の腕時計）のふりをして Nordic UART Service を出し、Gadgetbridge から届くもの（時刻・天気・予定・通知など）を調べます。iPhone では使えません。
+外でも Wi-Fi（テザリング）を使わずに、Android の [Gadgetbridge](https://gadgetbridge.org/) と BLE でつながる部品です。Bangle.js（Espruino の腕時計）のふりをして Nordic UART Service を出します。iPhone では使えません。
 
-- 「アドバタイズ → つながる → `listen_sec` 秒受ける → 切って BLE を止める → `cycle_sec` 秒待つ」を繰り返し、M5Paper のように「ときどき起きて受け取る」使い方ができるかを確かめます。
-- 画面には、つながるまでの秒数と、届いたものの種類ごとに最初の 1 件の要約を出します。届いた行はそのまま microSD の `/gbprobe.log` に残します。
-- つないだ後、Gadgetbridge から時刻が届いてから（最大 10 秒待って）、1 行ずつ間を空けて電池の残り（`{"t":"status"}`）、予定の催促（`{"t":"force_calendar_sync"}`）、URL の取得の依頼（`{"t":"http"}`）を送ります。http は「Bangle.js Gadgetbridge」で、端末の設定の「インターネットを許可」をオンにしたときだけ答えが返ります。
+- **時刻**: Gadgetbridge はつなぐたびに時刻と時差を送ってくるので、それで本体の時計（と RTC）を合わせます。
+- **http**: スマホに URL を取ってきてもらえます（`{"t":"http"}`）。数 KB の JSON なら 1 秒前後で返ってきます。n8n の webhook などを指せば、何を返すかはそちらで決められます。
+
+スマホ側の準備:
+
+1. 「Bangle.js Gadgetbridge」を入れる（http を使うのに要ります。F-Droid などの普通の Gadgetbridge では、時刻だけが使えます）。
+2. 端末で Gadgetbridge 試験などを起動してアドバタイズさせ、Gadgetbridge の「＋」から `Bangle.js xxxx` を追加する。
+3. 追加した端末の設定で「インターネットを許可」をオンにする（http を使うとき）。
+4. Gadgetbridge の設定の「検出とペアリング」で「Reconnect by BLE scan」をオンにする。オフのままだと、しばらく姿を消した端末につなぎ直すのに数分かかります（オンなら数秒〜十数秒）。
+
+アプリからの使い方:
+
+```python
+from launcher import phone
+r = phone.sync()   # つなぐ → 時刻を合わせる → /config/phone.json の url を取る → 切る
+r["data"]          # url の応答（JSON なら読んだもの）。取れなければ None で、理由は r["error"]
+```
+
+`/config/phone.json` の例: `{"url": "https://example.com/webhook/m5?key=..."}`
+
+### Gadgetbridge 試験
+
+`launcher/phone.py` の様子を調べるアプリです。M5Paper のように「ときどき起きて受け取る」使い方を真似て、「アドバタイズ → つながる → 時刻を待つ → http を頼む → `listen_sec` 秒受ける → 切って BLE を止める → `cycle_sec` 秒待つ」を繰り返します。
+
+- 画面には、つながるまでの秒数、時刻のずれ、http の結果（日本語がそのまま届いたか）、届いたものの種類を出します。届いた書き込みはすべて microSD の `/gbprobe.log` に残します。
 - ボタンか画面を触ると終わります。
 - 設定は `/config/gbprobe.json`（無くてもよい）: `{"cycle_sec": 300, "listen_sec": 20, "calendar_sync": true, "http_url": "https://..."}`。`cycle_sec` を 0 にすると切らずにつなぎっぱなしにします。`http_url` を `""` にすると http は試しません。
-
-スマホ側は、Gadgetbridge（F-Droid）か Bangle.js Gadgetbridge を入れ、このアプリを起動してから「端末を追加」で `Bangle.js xxxx` を選びます。
 
 ## microSD の中身
 
@@ -401,6 +422,7 @@ Grove ケーブルは 4 本ともそのままつなぎます。
 /launcher_error.txt      最後に起きたアプリのエラー
 /grovelog.txt            Grove ログアプリが受けたログ（受けた時刻つき）
 /config/grovelog.json    Grove ログアプリの設定（記録する / しない）
+/config/phone.json       スマホ（Gadgetbridge）から取ってくる URL
 /gbprobe.log             Gadgetbridge 試験の記録
 /config/gbprobe.json     Gadgetbridge 試験の設定
 ```
