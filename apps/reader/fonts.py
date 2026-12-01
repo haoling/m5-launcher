@@ -172,18 +172,21 @@ def want(name):
         print("reader: want font", e)
 
 
+CHUNK = 262144  # 共通フォントの字の絵を 1 回に読む大きさ
+
+
 def merge(path, own):
     """共通フォント（path）と本のフォント（own）を、字コードの順に並べた 1 つの VLW にする。
 
     VLW: 頭 24 バイト（字の数・版・大きさ・0・ascent・descent）、字ごとの 28 バイト（字コード・高さ・幅・
     送り幅・dy・dx・0）を字コードの順に、その後に字の絵（幅 × 高さ バイト）を同じ順に。
     同じ字が両方にあれば共通フォントの方を使う。
+    字の絵は、出来上がりの場所へ 256 KB ずつ直に読む（32 KB ずつ読んで写すと、M5Paper では
+    80 KB/秒ほどしか出ず、1.6 MB を読むのに 20 秒かかった。100 KB を 1 回で読むと 500 KB/秒ほど出る）。
 
     共通フォントの字はすべて使い、ファイルの中でも字コードの順に並んでいるので、本の字が入る所で
     区切り、そのあいだはまとめて写す（字ごとの処理は、字の大きさを足していく 1 回だけ）。
-    M5Paper で 1 字ずつ写すと、合わせるのに 15 分以上かかったため。共通フォントの字の絵は、
-    先に取っておいた 32 KB のバッファへ読んでから写す（大きなメモリを取った後に、読むたびに
-    32 KB を取り直さない）。
+    M5Paper で 1 字ずつ写すと、合わせるのに 15 分以上かかったため。
     """
     t0 = time.ticks_ms()
     own = memoryview(own)
@@ -200,8 +203,6 @@ def merge(path, own):
         sofs.append(p)
         ssize.append(sz)
         p += sz
-    buf = bytearray(32768)  # 共通フォントの字の絵を読むところ（大きなメモリを取る前に取っておく）
-    bufmv = memoryview(buf)
     with open(path, "rb") as f:
         head = f.read(24)
         nb = _u32(head, 0) if len(head) == 24 else -1
@@ -261,10 +262,9 @@ def merge(path, own):
                     mv[ho : ho + (b - a) * 28] = bm[a * 28 : b * 28]
                     ho += (b - a) * 28
                 while ln:
-                    k = f.readinto(bufmv[: min(32768, ln)])
+                    k = f.readinto(mv[po : po + min(CHUNK, ln)])
                     if not k:
                         raise ValueError("共通フォントが壊れています")
-                    mv[po : po + k] = bufmv[:k]
                     po += k
                     ln -= k
                     if (done + k) // 262144 != done // 262144:
