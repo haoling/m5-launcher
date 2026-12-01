@@ -45,6 +45,12 @@ def main():
     else:
         M5.begin()
     dev = core.device()
+    if resume and dev == "paper" and resume == core.saver() and core.saver_power_on():
+        # 時計セイバーモードで時計を出しているときに電源を入れた。時計を起動せず（再起動を
+        # 挟まず）にランチャーを出す。M5.begin で消さなかった画面はここで消す
+        print("launcher: power on in saver mode, skip", resume)
+        resume = None
+        M5.Lcd.clear()
     sd_ok = core.mount_sd(dev)
     # 本体の設定（本体情報アプリで切り替える）がオンなら、print とエラーを Grove（Port A）へも
     # 流す。アプリへ移っても続く（アプリは同じ実行の中で動くため）
