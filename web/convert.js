@@ -755,11 +755,21 @@ function rubySizes(sizes, nchars) {
 /**
  * sections で使う字のフォントを作る。allRuby なら、ふりがなが無くても、ふりがな用のフォントを
  * （字の無いものでも）入れる（分けた本は、どのファイルにも同じ並びでフォントを入れるため）。
+ * done（分けた本で、前のファイルまでに入れた字: { body: Set, ruby: Set }）があれば、その字は入れず、入れた字を書き足す。
+ * 戻り値の codes は、sections で使う字すべて。
  */
-async function makeFonts(sections, opt, site, log, allRuby = false) {
+async function makeFonts(sections, opt, site, log, allRuby = false, done = null) {
   const rubyMode = opt.ruby || "font";
-  const codes = charsOf(sections.map(dropRuby));
-  const rcodes = rubyMode === "font" ? rubyChars(sections) : [];
+  const allCodes = charsOf(sections.map(dropRuby));
+  let codes = allCodes;
+  let rcodes = rubyMode === "font" ? rubyChars(sections) : [];
+  if (done) {
+    // 分けた本: 前のファイルまでに入れた字は入れない（端末はすべてのファイルの字を合わせて使う）
+    codes = codes.filter((c) => !done.body.has(c));
+    rcodes = rcodes.filter((c) => !done.ruby.has(c));
+    codes.forEach((c) => done.body.add(c));
+    rcodes.forEach((c) => done.ruby.add(c));
+  }
   const vertical = opt.writing === "vertical";
   const fonts = [];
   for (const f of opt.fonts) {
@@ -784,7 +794,7 @@ async function makeFonts(sections, opt, site, log, allRuby = false) {
       fonts.push({ name: f.name, size, ruby: true, data: makeVlw(rcodes, f.family, size, vertical) });
     }
   }
-  return { fonts, codes };
+  return { fonts, codes: allCodes };
 }
 
 /**
@@ -834,9 +844,10 @@ export async function convert(file, opt, log = () => {}) {
     const parts = [];
     const chars = new Set();
     let fontBytes = 0;
+    const done = { body: new Set(), ruby: new Set() }; // 前のファイルまでに入れた字（後ろのファイルには入れない）
     for (const [k, [a, b]] of ranges.entries()) {
       const secs = book.sections.slice(a, b);
-      const { fonts, codes } = await makeFonts(secs, opt, site, null, true);
+      const { fonts, codes } = await makeFonts(secs, opt, site, null, true, done);
       codes.forEach((c) => chars.add(c));
       entries ||= fonts.map(fontEntry);
       const part = packPart(secs, book.images, fonts);
