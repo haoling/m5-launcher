@@ -45,6 +45,14 @@ _SD_PINS = {
 }
 
 
+def _exists(path):
+    try:
+        os.stat(path)
+        return True
+    except OSError:
+        return False
+
+
 def _is_dir(path):
     try:
         return os.stat(path)[0] & 0x4000 != 0
@@ -443,13 +451,14 @@ def launch(app, resume=False):
     gc.collect()
 
     try:
-        if entry.endswith(".py"):
+        if entry.endswith(".py") and _exists(entry):
             with open(entry) as f:
                 src = f.read()
             g = {"__name__": "__main__", "__file__": d + "/" + entry}
             exec(src, g)
         else:
-            # .mpy は exec できないので、モジュールとして読み込む
+            # .mpy は exec できないので、モジュールとして読み込む。配信元は main.py を main.mpy に
+            # コンパイルして配るので（デバッグモードでなければ）、entry が .py でも .mpy を探す
             __import__(entry.rsplit(".", 1)[0])
     except KeyboardInterrupt:
         # REPL（mpremote など）から止めたときは、そのまま REPL に落とす

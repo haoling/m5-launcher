@@ -62,7 +62,7 @@ web/               Pages のページ（トップ・書き込み/USB・本の変
 workers/inbox/     受け取り箱の Worker（Cloudflare Workers + KV。ブラウザから端末へファイルを送る）
 firmware/          ファームのビルド（uiflow-version.txt で UIFlow2 の版を固定）
 tools/
-  build_site.py    Pages に載せるサイトを組み立てる（大きいモジュールは .mpy にする）
+  build_site.py    Pages に載せるサイトを組み立てる（.py を .mpy にコンパイルし、両方を置く）
   mpy-cross-version.txt  .mpy を作る mpy-cross の版（ファームの MicroPython に合わせる）
   push.sh          開発用: USB でつないだ端末へ直接書き込む
   m5-inbox-send.py 受け取り箱へ PC からファイルを送る（送信ページのコマンド版）
@@ -101,7 +101,7 @@ apps/memo/
 | `version` | 版。同期の画面に出る |
 | `devices` | 動く端末（`core2` / `paper`）。省略するとすべて |
 | `order` | 並び順（小さいほど先。既定 100）。`/config/apps.json` に無いアプリを足すときの順番に使う |
-| `entry` | 起動ファイル（既定 `main.py`。`.mpy` も可） |
+| `entry` | 起動ファイル（既定 `main.py`。`.mpy` も可。`.py` が無ければ同じ名前の `.mpy` を起動する） |
 | `icon` | アイコンのファイル名（既定 `icon.png`） |
 | `builtin` | `true` ならランチャーと一緒に `/flash/apps` に入れる（初回起動とランチャーの更新で入る）。アプリ一覧（`apps/index.json`）には載らない |
 
@@ -423,9 +423,26 @@ tools/push.sh launcher
 tools/push.sh run hello
 ```
 
-アプリの `.py` のうち、12KB 以上で起動ファイルでないもの（リーダーの `pdf.py`・`viewer.py`・`ui.py`、時計の `face.py` など）は、Pages で配るときに `mpy-cross` で `.mpy` にコンパイルします。端末で import するときのコンパイルの時間とメモリを省くためです。リポジトリには `.py` のまま置き、`tools/push.sh` も `.py` のまま書き込みます（端末に同じ名前の `.py` と `.mpy` があると `.py` が使われ、アプリ同期で `.py` は消えます）。内蔵アプリ（`builtin`）、ランチャー本体、`@micropython.native` などを使うモジュールは `.py` のままです。`.mpy` は MicroPython の版に縛られるので、`firmware/uiflow-version.txt` を上げたら、UIFlow2 の `micropython` サブモジュールの版に合わせて `tools/mpy-cross-version.txt`（pip の `mpy-cross` の版）も上げてください。手元でサイトを組み立てるときは `pip install mpy-cross==<その版>` するか、`--no-mpy` を付けます。
-
 `main` に push すると、GitHub Actions がファームのビルドと Pages の更新を行います。ファームは `device/boot.py`・`device/main.py`・`device/installer.py`・`firmware/` が変わったときだけ作り直します。ランチャー本体（`device/launcher/`）や内蔵アプリを変えてもファームは作り直さず、端末にはアプリ同期で届きます。
+
+### .mpy とデバッグモード
+
+Pages で配るときは、`.py` を全部 `mpy-cross` で `.mpy`（コンパイル済みのバイトコード）にして、端末にはふだん `.mpy` を入れます。端末で import するときのコンパイルが無くなるので、起動もアプリも速くなり、メモリも節約できます。例外は `/flash` 直下の `boot.py`・`main.py`・`installer.py` で、これらは `.py` のままです（MicroPython が `.py` でしか起動しないのと、ファームにも入っているため）。アプリの `main.py` も `main.mpy` になり、ランチャーは `main.py` が無ければ `main.mpy` を起動します。
+
+Pages には `.py` も置いてあり、一覧（`apps/index.json` の各アプリと `device/files.json`）には `.mpy` で入れる `files` と、`.py` で入れる `debug_files` の両方が載っています。microSD の `/config/launcher.json` に `"debug": true` を書くと**デバッグモード**になり、アプリ同期（とランチャーの初回の入れ直し）が `.py` を入れます。エラーのトレースバックでソースが追いやすく、端末の上で直接書き換えて試すこともできます。`"debug"` を消すか `false` にして同期すれば `.mpy` に戻ります（入れ替えた側の古いファイルは同期で消えます）。
+
+```json
+{
+  "repo": "https://haoling.github.io/m5-launcher/",
+  "debug": true
+}
+```
+
+- `tools/push.sh` は `.py` のまま書き込みます。端末に同じ名前の `.py` と `.mpy` があると `.py` が使われるので、そのまま試せます（デバッグモードでない同期をすると、その `.py` は消えます）。
+- Pages の書き込みページの「ランチャーを更新」は、いつも `.mpy` を入れます。
+- `.mpy` は MicroPython の版に縛られるので、`firmware/uiflow-version.txt` を上げたら、UIFlow2 の `micropython` サブモジュールの版に合わせて `tools/mpy-cross-version.txt`（pip の `mpy-cross` の版）も上げてください。ランチャーの `.mpy` が読めなくなっても、デバッグモードにして電源を入れ直せば、初回起動と同じ手順で `.py` のランチャーが入ります。
+- 手元でサイトを組み立てるときは `pip install mpy-cross==<その版>` するか、`--no-mpy`（`.py` だけを配る）を付けます。
+
 
 ## GitHub Pages の設定
 

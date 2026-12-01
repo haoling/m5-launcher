@@ -6,21 +6,24 @@
   m5-inbox-send.py          受け取り箱へ送るコマンド（tools/ から。送信ページからダウンロードする）
   m5book-convert.py         本を .m5b に変換するコマンド（tools/ から。変換ページからダウンロードする）
   apps/index.json           配信するアプリの一覧（同期アプリが読む）
-  apps/<id>/...             アプリのファイル（大きいモジュールは .mpy にコンパイルしたもの。下を参照）
+  apps/<id>/...             アプリのファイル（.py と、それをコンパイルした .mpy の両方。下を参照）
   firmware/<device>/        ファーム（firmware.bin、0x0 から書く）
   firmware/info.json        ファームの有無と版（ページ表示用）
   device/files.json         ランチャー（/flash に入るファイル）の一覧（端末の初回起動・アプリ同期・
                             書き込みページの「ランチャーを更新」が使う）
-  device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス）
+  device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス。.py と .mpy の両方）
 
 使い方:
   python3 tools/build_site.py --firmware-dir build/firmware --out _site
 
-配信するアプリ（builtin でないもの）の .py のうち、MPY_MIN_SIZE 以上で起動ファイルでないものは、
-mpy-cross で .mpy にコンパイルして配る（端末で import するときのコンパイルの時間とメモリを省く）。
+.py は mpy-cross で .mpy にコンパイルし、.py と .mpy の両方を置く（端末で import するときの
+コンパイルの時間とメモリを省くため）。一覧（apps/index.json の各アプリと device/files.json）の
+  files        .py の代わりに .mpy を入れる一覧（ふだん使う）
+  debug_files  .py のまま入れる一覧（/sd/config/launcher.json の "debug": true のときに使う）
+を載せる。起動に要る boot.py・main.py・installer.py（/flash 直下）だけは、どちらも .py のまま。
 mpy-cross はファームの MicroPython と同じ版が要る（tools/mpy-cross-version.txt。pip の mpy-cross。
 firmware/uiflow-version.txt を上げたら、UIFlow2 の micropython サブモジュールの版に合わせて上げる）。
---no-mpy なら .py のまま配る。
+--no-mpy なら .mpy を作らず、files も .py のままにする（debug_files は載せない）。
 """
 
 import argparse
@@ -41,10 +44,11 @@ DEVICES = {
 # 端末側でそのまま URL やパスに使うので、ファイル名は ASCII に限る
 SAFE_PATH = re.compile(r"^[A-Za-z0-9._\-/]+$")
 SKIP = {"__pycache__", ".DS_Store"}
-# これ以上の大きさの .py を .mpy にする（バイト）
-MPY_MIN_SIZE = 12 * 1024
-# ネイティブコード（@micropython.native など）は -march が要り、端末の CPU に縛られるので .py のまま
-NATIVE = re.compile(r"micropython\.(native|viper|asm_)|@native\b|@viper\b")
+# /flash 直下の起動ファイル。MicroPython は boot.py・main.py を .py でしか読まず、installer.py は
+# ファームにも入っているので、.mpy にはしない
+DEVICE_BOOT = ("boot.py", "main.py", "installer.py")
+# ネイティブコード（@micropython.native など）を含むものは、端末の CPU（ESP32 = xtensawin）向けに出す
+NATIVE = re.compile(r"@micropython\.(native|viper|asm_xtensa)\b")
 MPY_CROSS_VERSION = (ROOT / "tools" / "mpy-cross-version.txt").read_text().strip()
 
 
@@ -103,45 +107,60 @@ def find_mpy_cross(cmd):
     return exe
 
 
-def should_compile(app_dir, meta, path):
-    if not path.endswith(".py") or path == meta.get("entry", "main.py"):
-        return False
-    src = app_dir / path
-    if src.stat().st_size < MPY_MIN_SIZE:
-        return False
-    return not NATIVE.search(src.read_text(encoding="utf-8"))
-
-
-def compile_mpy(mpy_cross, src, rel, dest):
+def compile_mpy(mpy_cross, src, name, dest):
     # -s はトレースバックに出るファイル名（.py の名前のままにしておく）
-    subprocess.run([mpy_cross, "-s", rel, "-o", str(dest), str(src)], check=True)
+    cmd = [mpy_cross, "-s", name, "-o", str(dest)]
+    if NATIVE.search(src.read_text(encoding="utf-8")):
+        cmd.append("-march=xtensawin")
+    cmd.append(str(src))
+    subprocess.run(cmd, check=True)
+
+
+def place(src, dest_root, rel, mpy_cross, compile_ok=True):
+    """src を dest_root/rel に置き、.py なら .mpy にもコンパイルする。
+
+    (files に載せるもの, debug_files に載せるもの) を返す。
+    """
+    dest = dest_root / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+    source = {"path": rel, "sha256": sha256(src), "size": src.stat().st_size}
+    if not (mpy_cross and compile_ok and rel.endswith(".py")):
+        return source, source
+    mrel = rel[:-3] + ".mpy"
+    compile_mpy(mpy_cross, src, rel.rsplit("/", 1)[-1], dest_root / mrel)
+    m = dest_root / mrel
+    return {"path": mrel, "sha256": sha256(m), "size": m.stat().st_size}, source
 
 
 def build_apps(out, mpy_cross):
     apps = []
+    total = [0, 0]
     for app_dir in sorted((ROOT / "apps").iterdir()):
         if not (app_dir / "app.json").exists():
             continue
         app_id, meta, files = load_app(app_dir)
         if meta.get("builtin"):
             continue  # ファームに同梱するアプリは配信しない
-        dest = out / "apps" / app_id
-        for i, f in enumerate(files):
-            (dest / f["path"]).parent.mkdir(parents=True, exist_ok=True)
-            if mpy_cross and should_compile(app_dir, meta, f["path"]):
-                rel = f["path"][:-3] + ".mpy"
-                compile_mpy(mpy_cross, app_dir / f["path"], f["path"], dest / rel)
-                files[i] = {"path": rel, "sha256": sha256(dest / rel), "size": (dest / rel).stat().st_size}
-                print(f"  mpy: {app_id}/{f['path']} {f['size']} -> {files[i]['size']} bytes")
-            else:
-                shutil.copy2(app_dir / f["path"], dest / f["path"])
+        release, debug = [], []
+        for f in files:
+            r, d = place(app_dir / f["path"], out / "apps" / app_id, f["path"], mpy_cross)
+            release.append(r)
+            debug.append(d)
+            if r is not d:
+                total[0] += d["size"]
+                total[1] += r["size"]
         entry = {"id": app_id}
         for key in ("name", "description", "version", "devices", "order", "icon"):
             if key in meta:
                 entry[key] = meta[key]
-        entry["files"] = files
+        entry["files"] = release
+        if mpy_cross:
+            entry["debug_files"] = debug
         apps.append(entry)
         print(f"app: {app_id} ({len(files)} files)")
+    if mpy_cross:
+        print(f"mpy: apps の .py {total[0]} -> .mpy {total[1]} bytes")
     index = {
         "format": 1,
         "generated": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -153,14 +172,14 @@ def build_apps(out, mpy_cross):
     )
 
 
-def build_device(out, version):
+def build_device(out, version, mpy_cross):
     """端末の /flash に入るファイル（ランチャー本体と内蔵アプリ）を並べる。
 
     ファームには boot.py・main.py・installer.py しか入っておらず（firmware/overlay.sh）、残りは
     端末が初回起動時とアプリ同期でここから取ってくる。
     """
     files = []  # (/flash からの相対パス, 元ファイル)
-    for name in ("boot.py", "main.py", "installer.py"):
+    for name in DEVICE_BOOT:
         files.append((name, ROOT / "device" / name))
     clean = ["launcher"]
     for p in sorted((ROOT / "device" / "launcher").rglob("*")):
@@ -176,17 +195,18 @@ def build_device(out, version):
         for f in app_files:
             files.append((f"apps/{app_id}/{f['path']}", app_dir / f["path"]))
 
-    listing = []
+    release, debug = [], []
     for rel, src in files:
         if not SAFE_PATH.match(rel):
             fail(f"ファイル名は ASCII にしてください: {rel}")
-        dest = out / "device" / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest)
-        listing.append({"path": rel, "sha256": sha256(src), "size": src.stat().st_size})
-    data = {"format": 1, "version": version, "files": listing, "clean": clean}
+        r, d = place(src, out / "device", rel, mpy_cross, compile_ok=rel not in DEVICE_BOOT)
+        release.append(r)
+        debug.append(d)
+    data = {"format": 1, "version": version, "files": release, "clean": clean}
+    if mpy_cross:
+        data["debug_files"] = debug
     (out / "device" / "files.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
-    print(f"device: {len(listing)} files")
+    print(f"device: {len(release)} files")
 
 
 def build_firmware(out, fw_dir, version):
@@ -212,7 +232,7 @@ def main():
     ap.add_argument("--firmware-dir", help="core2.bin / paper.bin を置いたディレクトリ")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--mpy-cross", default="mpy-cross", help="mpy-cross のコマンド")
-    ap.add_argument("--no-mpy", action="store_true", help=".mpy にコンパイルせず .py のまま配る")
+    ap.add_argument("--no-mpy", action="store_true", help=".mpy を作らず .py だけを配る")
     args = ap.parse_args()
 
     mpy_cross = None if args.no_mpy else find_mpy_cross(args.mpy_cross)
@@ -224,7 +244,7 @@ def main():
     for name in ("m5-inbox-send.py", "m5book-convert.py"):
         shutil.copy2(ROOT / "tools" / name, out / name)
     build_apps(out, mpy_cross)
-    build_device(out, args.version)
+    build_device(out, args.version, mpy_cross)
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
 
 
