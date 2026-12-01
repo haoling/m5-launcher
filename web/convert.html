@@ -33,7 +33,8 @@
           <li>本文は文字のまま入れます。端末で文字の大きさやフォントを変えると、その場で組み直します。</li>
           <li>縦書きか横書きかは、ここで決めます（縦書きは、縦書き用に字を回したフォントを作るので、端末で速く描けます）。</li>
           <li>フォントは、本で使っている字だけを入れて同梱します（下で選んだ種類と大きさ）。端末に入っているフォント（12 / 16 / 24 ドット）も選べます。</li>
-          <li>「共通フォント」にすると、よく使う字（JIS 第1水準の約 3600 字）は本に入れず、どの本でも使える共通のフォントファイル（<code>jis1-…vlw</code>）にします。本には、それ以外の字だけが入るので、本がずっと小さくなります。共通フォントは、書体・大きさ・書き方ごとに 1 度だけ端末へ送る（ダウンロードする）ものです。</li>
+          <li>明朝・ゴシックは Noto Serif JP・Noto Sans JP（SIL Open Font License 1.1）です。手持ちのフォントファイルも足せます。</li>
+          <li>「共通フォント」にすると、明朝・ゴシックのよく使う字（JIS 第1水準の約 3600 字）は本に入れず、このサイトに置いてある共通フォントを使います。本には、それ以外の字だけが入るので、本がずっと小さくなります。端末は、アプリ同期で共通フォントを microSD の <code>/fonts</code> に取ってきます（共通フォントの無い本を開くと、取ってくるものを覚えておきます）。</li>
           <li>ふりがな（青空文庫の《》、小説投稿サイトの |《》、EPUB のルビ）は、字の上（縦書きは右）に小さく出します。ふりがな用のフォントは本文の半分の大きさで、ふりがなに使う字だけを入れます。</li>
           <li>挿絵や、文字のほとんど無い PDF のページ（スキャン・マンガ）は、画面に合わせた JPEG にします。</li>
         </ul>
@@ -57,8 +58,8 @@
             <label class="btn sub small">＋ フォントファイルを足す<input type="file" id="fontfile" accept=".ttf,.otf,.woff,.woff2" hidden></label>
           </div>
           <div style="margin-top:10px"><canvas id="preview" width="640" height="56"></canvas></div>
-          <label class="check" style="padding-top:6px"><input type="checkbox" id="shared" checked> よく使う字（JIS 第1水準）は共通フォントにする <small>本が小さくなる</small></label>
-          <p class="muted">共通フォントは microSD の <code>/fonts</code>（端末へ送るときは取り込み先の <code>fonts</code>。既定は <code>/books/fonts</code>）に入れます。送った（ダウンロードした）ものはこのブラウザが覚えていて、次からは送りません。<button type="button" class="btn sub small" id="sharedReset">共通フォントをもう一度出す</button></p>
+          <label class="check" style="padding-top:6px"><input type="checkbox" id="shared" checked> よく使う字（JIS 第1水準）は共通フォントを使う <small>本が小さくなる</small></label>
+          <p class="muted">明朝・ゴシックだけです（足したフォントは、本で使う字を全部入れます）。共通フォントは、端末でアプリ同期を動かすと microSD の <code>/fonts</code> に入ります。</p>
         </div>
 
         <div class="label">大きさ</div>
@@ -111,7 +112,7 @@
     </details>
     <pre class="log" id="log" hidden></pre>
     <div class="results" id="results"></div>
-    <p class="muted" style="margin-top:12px">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。共通フォント（<code>jis1-…vlw</code>）は <code>/fonts</code> フォルダに入れます。同じ LAN にいるなら、ファイルサーバーアプリでもブラウザから入れられます。</p>
+    <p class="muted" style="margin-top:12px">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。共通フォントを使う本は、端末でアプリ同期を動かすと共通フォントが <code>/fonts</code> に入ります。同じ LAN にいるなら、ファイルサーバーアプリでもブラウザから入れられます。</p>
   </section>
 
   <section>
@@ -126,7 +127,7 @@ python3 m5book-convert.py -d core2 *.txt -o out/    # M5Core2 向けに out/ へ
 python3 m5book-convert.py --vertical --sizes 20,24 novel.txt
 python3 m5book-convert.py --family mincho book.epub    # 明朝だけ入れる
 python3 m5book-convert.py --no-shared book.txt         # 共通フォントを使わない</pre>
-        <p class="muted">フォントは、指定しなければ OS の明朝・ゴシック（Windows の游明朝・游ゴシック、macOS のヒラギノなど）を探して使います。どちらかだけなら <code>--family mincho</code>（明朝）か <code>--family gothic</code>（ゴシック）。Ubuntu などで見つからないときは <code>sudo apt install fonts-noto-cjk</code> で入ります。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。共通フォントは出力先の <code>fonts/</code> にできるので、microSD の <code>/fonts</code> に入れてください（使わないなら <code>--no-shared</code>）。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
+        <p class="muted">フォントは、このページと同じ Noto の明朝・ゴシックを、このサイトから取ってきて使います（<code>~/.cache/m5book-convert/</code> に置いておきます）。どちらかだけなら <code>--family mincho</code>（明朝）か <code>--family gothic</code>（ゴシック）。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。共通フォントを使わないなら <code>--no-shared</code>。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
       </div>
     </details>
   </section>
@@ -138,7 +139,7 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
 </div></footer>
 
 <script type="module">
-  import { convert, FAMILIES, makeVlw } from "./convert.js";
+  import { convert, FAMILIES, makeVlw, loadSiteFonts } from "./convert.js";
   import { loadDevices, sendFile } from "./inbox.js";
 
   const SIZES = [12, 16, 20, 24, 28, 32];
@@ -225,6 +226,8 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
   renderFamilies(savedFamilies.length ? savedFamilies : undefined);
   renderSizes();
   document.fonts.ready.then(preview);
+  // 明朝・ゴシック（Noto）を読み込んでから、見本を描き直す
+  loadSiteFonts().then(preview, (e) => log("明朝・ゴシックのフォントを読み込めませんでした: " + (e.message || e)));
   $("families").addEventListener("change", preview);
   document.querySelectorAll("input[name=dev]").forEach((e) => e.addEventListener("change", renderSizes));
   // 端末を替えたときは renderSizes の後に保存したいので、親で拾う
@@ -251,18 +254,6 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
   };
   const human = (n) => (n < 1024 * 1024 ? (n / 1024).toFixed(0) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB");
 
-  // 共通フォント: 作ったもののファイル名（書体・大きさ・書き方 → 名前）と、送った（ダウンロードした）もの
-  // （送り先 → [名前]。送り先は端末の id か "download"）を覚えておく
-  const SHARED_KEY = "m5convert.shared";
-  let sharedMemo = { names: {}, done: {} };
-  try { sharedMemo = { ...sharedMemo, ...JSON.parse(localStorage.getItem(SHARED_KEY)) }; } catch {}
-  const saveShared = () => { try { localStorage.setItem(SHARED_KEY, JSON.stringify(sharedMemo)); } catch {} };
-  $("sharedReset").addEventListener("click", () => {
-    sharedMemo = { names: {}, done: {} };
-    saveShared();
-    log("共通フォントを忘れました。次に変換するとき、もう一度作って送り（ダウンロードし）ます");
-  });
-
   async function run(files) {
     const [maxW, maxH] = document.querySelector("input[name=dev]:checked").value.split("x").map(Number);
     const opt = {
@@ -274,12 +265,7 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
       sizes: [...document.querySelectorAll("#sizes input:checked")].map((e) => Number(e.value)),
       shared: $("shared").checked,
     };
-    const dest = () => $("sendTo").value || "download";
-    // 送り先にもう入れた共通フォントだけ、作り直さずに名前を使う
-    opt.sharedKnown = (key) => {
-      const name = sharedMemo.names[key];
-      return name && (sharedMemo.done[dest()] || []).includes(name) ? name : null;
-    };
+
     for (const file of files) {
       log(`--- ${file.name}`);
       try {
@@ -295,46 +281,17 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
         meta.className = "meta";
         meta.textContent = `${human(r.blob.size)}・章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種${r.info.rubies ? `・ふりがな ${r.info.rubies} 個` : ""}・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}`;
         div.append(a, meta);
-        // まだ入れていない共通フォント
-        const fresh = r.shared.filter((f) => f.data);
-        for (const f of fresh) {
-          sharedMemo.names[f.key] = f.name;
-          const fa = document.createElement("a");
-          fa.href = URL.createObjectURL(new Blob([f.data], { type: "application/octet-stream" }));
-          fa.download = f.name;
-          fa.textContent = f.name;
-          fa.className = "shared";
-          const fm = document.createElement("span");
-          fm.className = "meta";
-          fm.textContent = `共通フォント ${human(f.data.length)}（microSD の /fonts へ）`;
-          div.append(document.createElement("br"), fa, fm);
-          f.link = fa;
-        }
         $("results").appendChild(div);
         log(`できました（${((performance.now() - t0) / 1000).toFixed(1)} 秒）`);
+        if (r.shared.length) log(`共通フォント ${r.shared.join("・")} を使います（端末ではアプリ同期で取ってきます）`);
         const dev = devices.find((d) => d.id === $("sendTo").value);
-        const done = (sharedMemo.done[dest()] ||= []);
         if (dev) {
-          for (const f of fresh) {
-            if (done.includes(f.name)) continue;
-            log(`共通フォント ${f.name} を ${dev.name || "端末"} へ送っています…`);
-            await sendFile(dev, new Blob([f.data]), f.name, "fonts");
-            done.push(f.name);
-            saveShared();
-          }
           log(`${dev.name || "端末"} へ送っています…`);
           await sendFile(dev, r.blob, r.name);
           log("送りました。端末で受け取り箱アプリを起動すると入ります");
         } else {
           a.click();
-          for (const f of fresh) {
-            if (done.includes(f.name)) continue;
-            f.link.click();
-            done.push(f.name);
-          }
-          if (fresh.length) log("共通フォント（.vlw）は、microSD の /fonts フォルダに入れてください");
         }
-        saveShared();
       } catch (e) {
         console.error(e);
         log("エラー: " + (e.message || e));

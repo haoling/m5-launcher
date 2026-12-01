@@ -7,7 +7,7 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   本文   UTF-8。\\x01 画像番号 \\x02 は画像のページ、\\x0c は改ページ、
          \\x03 親文字 \\x04 ふりがな \\x05 はふりがな（ルビ）
   画像   端末の画面に収まる大きさのベースライン JPEG
-  フォント VLW 形式（本で使う字だけ。8 ビットの濃淡つき）。JIS 第1水準の字は共通フォント（下を参照）
+  フォント VLW 形式（本で使う字だけ。8 ビットの濃淡つき）。JIS 第1水準の字は共通フォント（下を参照）にあるので入れない
 
 いるもの:
   Python 3.8 以上と Pillow（pip install pillow）
@@ -19,26 +19,26 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   python3 m5book-convert.py --vertical novel.txt          # 縦書き
   python3 m5book-convert.py --sizes 16,24 book.epub       # フォントの大きさ
   python3 m5book-convert.py --family mincho book.epub     # 明朝だけ入れる（ゴシックだけなら gothic）
-  python3 m5book-convert.py --font Mincho=/path/to/mincho.ttf --font Gothic=gothic.ttc#1 book.txt
+  python3 m5book-convert.py --font 游明朝=/path/to/yumin.ttf --font Gothic=gothic.ttc#1 book.txt
   python3 m5book-convert.py --no-fonts book.txt           # フォントを入れない（端末の内蔵フォントだけ）
   python3 m5book-convert.py --ruby off book.txt           # ふりがなを出さない
   python3 m5book-convert.py --no-shared book.txt          # 共通フォントを使わず、本で使う字を全部入れる
 
 フォント:
-  --font 名前=ファイル を何度でも指定できる（名前は端末のメニューに出る）。ファイルは TTF / OTF / TTC。
-  TTC の中の何番目かは「ファイル#番号」。「名前=ファイル1,ファイル2」のように並べると、
-  前のファイルに無い字を後ろのファイルから取る。
-  指定しなければ、明朝とゴシックを OS のフォント（Windows・macOS の標準フォントか、fontconfig）から探す。
-  --family mincho（明朝）/ --family gothic（ゴシック）で、探して入れるものをどちらかに絞れる。
-  端末のメニューには「明朝」「ゴシック」と出る。--font と一緒に使うと両方入れる。
+  明朝・ゴシックは Noto Serif JP・Noto Sans JP（SIL Open Font License 1.1）。配信元（--site。既定は
+  m5-launcher の GitHub Pages）から取ってきて、~/.cache/m5book-convert/ に置いておく。
+  --family mincho（明朝）/ --family gothic（ゴシック）で、どちらかに絞れる。
+  --font 名前=ファイル で、手持ちのフォントも入れられる（何度でも。名前は端末のメニューに出る）。
+  ファイルは TTF / OTF / TTC。TTC の中の何番目かは「ファイル#番号」。「名前=ファイル1,ファイル2」の
+  ように並べると、前のファイルに無い字を後ろのファイルから取る。--font だけなら Noto は入れない
+  （一緒に入れるなら --family も付ける）。
 
 共通フォント:
-  JIS 第1水準の字（ASCII・かな・記号と第1水準の漢字、約 3500 字）は、本には入れず、共通フォント
-  （出力先の fonts/jis1-大きさh-xxxxxxxx.vlw。縦書きは v）にまとめて出す。本には、それ以外の字だけを入れる。
-  共通フォントは microSD の /fonts か、本のあるフォルダ（か、その上のフォルダ）の fonts/ に入れておく
-  （受け取り箱の既定なら /books/fonts でもよい）。同じフォント・大きさ・書き方なら、どの本でも同じものを使う
-  （名前の xxxxxxxx は中身から決まるので、作り直して中身が変わると別の名前になる）。
-  --no-shared を付けると、今までどおり本で使う字を全部本に入れる（共通フォントは要らない）。
+  明朝・ゴシックの、JIS 第1水準の字（ASCII・かな・記号と第1水準の漢字）は、本には入れない。
+  端末は、配信元に置いてある共通フォント（jis1-mincho-24h.vlw など）をアプリ同期で microSD の /fonts に
+  取ってきて、本の字と合わせて使う。本には、それ以外の字だけを入れる。
+  共通フォントは大きさ 12・16・20・24・28・32 にある。ほかの大きさと --font のフォントは、今までどおり
+  本で使う字を全部入れる。--no-shared なら、明朝・ゴシックも全部入れる（共通フォントは要らない）。
 
 ふりがな:
   青空文庫の《》（｜親文字《ふりがな》・漢字《ふりがな》）、小説投稿サイトの |親文字《ふりがな》、
@@ -57,11 +57,10 @@ import io
 import json
 import os
 import re
-import shutil
 import struct
-import subprocess
 import sys
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -76,34 +75,10 @@ MAGIC2 = b"M5BOOK\x00\x02"  # 共通フォントを使う本（古いリーダ�
 DEVICES = {"paper": (540, 960), "core2": (320, 240)}
 DEFAULT_SIZES = {"paper": [20, 24, 28], "core2": [12, 16, 20]}
 
-# 明朝・ゴシックとして探すフォント（前にあるものほど優先）。「パス#番号」は TTC の何番目か
-FONT_CANDIDATES = {
-    "明朝": [
-        "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc",
-        "/System/Library/Fonts/Supplemental/ヒラギノ明朝 ProN.ttc",
-        "C:/Windows/Fonts/yumin.ttf",
-        "C:/Windows/Fonts/BIZ-UDMinchoM.ttc#1",
-        "C:/Windows/Fonts/msmincho.ttc#1",
-        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc#0",
-        "/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc#0",
-        "/usr/share/fonts/opentype/ipaexfont-mincho/ipaexm.ttf",
-        "/usr/share/fonts/opentype/ipafont-mincho/ipam.ttf",
-    ],
-    "ゴシック": [
-        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-        "C:/Windows/Fonts/YuGothR.ttc",
-        "C:/Windows/Fonts/meiryo.ttc",
-        "C:/Windows/Fonts/BIZ-UDGothicR.ttc#1",
-        "C:/Windows/Fonts/msgothic.ttc#1",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc#0",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc#0",
-        "/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",
-        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
-    ],
-}
-FC_PATTERNS = {"明朝": "serif:lang=ja", "ゴシック": "sans-serif:lang=ja"}
 # --family に書く名前 → 端末のメニューに出る名前
 FAMILIES = {"mincho": "明朝", "gothic": "ゴシック"}
+DEFAULT_SITE = "https://haoling.github.io/m5-launcher/"
+CACHE = Path.home() / ".cache" / "m5book-convert"
 
 
 def log(msg):
@@ -492,8 +467,9 @@ def chars_of(sections):
 
 def jis1_codes():
     """共通フォントに入れる字: ASCII と、JIS X 0208 の 1〜47 区（記号・英数字・かな・ギリシャ・キリル・
-    罫線・第1水準の漢字）。Shift_JIS（CP932）の 0x8140〜0x9872 を 1 字ずつ読んで決める
-    （ブラウザ版の jis1Codes() と同じ手順）。〜 などは読み方で字が変わるので、両方入れる。"""
+    罫線・第1水準の漢字）。Shift_JIS（CP932）の 0x8140〜0x9872 を 1 字ずつ読んで決める。
+    〜 などは読み方で字が変わるので、両方入れる。共通フォントを作るとき（tools/make_shared_fonts.py）に使い、
+    変換するときは、配信元の fonts/index.json に書いてある字を使う。"""
     s = set(range(0x20, 0x7F))
     for hi in range(0x81, 0x99):
         for lo in range(0x40, 0xFD):
@@ -509,12 +485,39 @@ def jis1_codes():
     return s
 
 
-JIS1 = jis1_codes()
+class Site:
+    """配信元（GitHub Pages か、tools/build_site.py で作ったフォルダ）の、共通フォントと Noto"""
 
+    def __init__(self, base):
+        self.base = base if base.endswith("/") else base + "/"
+        self.index = json.loads(self.get("fonts/index.json"))
+        self.codes = {ord(c) for c in self.index["chars"]}
+        self.fonts = {(f["family"], f["size"], f["writing"]): f["file"] for f in self.index["fonts"]}
 
-def shared_name(size, vertical, data):
-    """共通フォントのファイル名（中身のハッシュ入り。違う中身を取り違えないように）"""
-    return "jis1-%d%s-%s.vlw" % (size, "v" if vertical else "h", hashlib.sha1(data).hexdigest()[:8])
+    def get(self, rel):
+        if self.base.startswith(("http://", "https://")):
+            with urllib.request.urlopen(self.base + rel, timeout=60) as r:
+                return r.read()
+        return Path(self.base, rel).read_bytes()
+
+    def ttf(self, fid):
+        """Noto のフォントファイルを取ってきて、そのパスを返す（中身のハッシュで覚えておく）"""
+        fam = next(f for f in self.index["families"] if f["id"] == fid)
+        path = CACHE / f"{fam['ttf_sha256'][:12]}-{fam['ttf']}"
+        if not path.exists():
+            log(f"{fam['ttf']} を取ってきています…")
+            data = self.get("fonts/" + fam["ttf"])
+            if hashlib.sha256(data).hexdigest() != fam["ttf_sha256"]:
+                raise ValueError(f"{fam['ttf']} の中身が違います")
+            CACHE.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".part")
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        return str(path)
+
+    def shared(self, fid, size, vertical):
+        """共通フォントのファイル名（無ければ None）"""
+        return self.fonts.get((fid, size, "vertical" if vertical else "horizontal"))
 
 
 # 縦書きで横に寝かせて置く字（英数字・長音・ダッシュ・リーダー・かっこなど）
@@ -630,31 +633,6 @@ def make_vlw(codes, specs, size, vertical=False):
     return bytes(out)
 
 
-def find_fonts(names=None):
-    """明朝・ゴシック（names を渡せばそのうちのもの）を OS のフォントから探す"""
-    found = {}
-    for name, cands in FONT_CANDIDATES.items():
-        if names is not None and name not in names:
-            continue
-        for c in cands:
-            if os.path.exists(c.partition("#")[0]):
-                found[name] = [c]
-                break
-        if name in found or not shutil.which("fc-match"):
-            continue
-        try:
-            r = subprocess.run(
-                ["fc-match", "-f", "%{file}#%{index}\n%{lang}", FC_PATTERNS[name]],
-                capture_output=True, text=True, timeout=10,
-            )
-            spec, _, langs = r.stdout.partition("\n")
-            if r.returncode == 0 and spec and "ja" in langs.split("|"):
-                found[name] = [spec]
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return found
-
-
 # ---------------------------------------------------------------- まとめる
 
 
@@ -711,20 +689,16 @@ def convert(path, opt):
     codes = chars_of([drop_ruby(s) for s in book["sections"]])
     rcodes = ruby_chars(book["sections"]) if mode == "font" else []
     fonts = []
-    shared = {}  # この本で使う共通フォント（ファイル名 → 中身）
-    cache = opt.setdefault("shared_cache", {})  # 何冊も変換するとき、共通フォントは 1 度だけ作る
-    own = [c for c in codes if c not in JIS1] if opt.get("shared") else codes
-    for name, specs in opt["fonts"]:
+    site = opt.get("site")
+    for name, specs, fid in opt["fonts"]:
         for size in opt["sizes"]:
             f = {"name": name, "size": size}
-            if opt.get("shared"):
-                key = (tuple(specs), size, opt["vertical"])
-                if key not in cache:
-                    log(f"共通フォント {name} {size}（{len(JIS1)} 字）")
-                    data = make_vlw(sorted(JIS1), specs, size, opt["vertical"])
-                    cache[key] = (shared_name(size, opt["vertical"], data), data)
-                f["base"], shared[f["base"]] = cache[key]
-            log(f"フォント {name} {size}（{len(own)} 字）")
+            base = site.shared(fid, size, opt["vertical"]) if (site and fid and opt.get("shared")) else None
+            own = codes
+            if base:
+                f["base"] = base  # 共通フォントにある字は入れない
+                own = [c for c in codes if c not in site.codes]
+            log(f"フォント {name} {size}（{len(own)} 字" + (f"。ほかは共通フォント {base}）" if base else "）"))
             f["data"] = make_vlw(own, specs, size, opt["vertical"])
             fonts.append(f)
         # ふりがな用のフォント（本文の半分の大きさ。ふりがなに使う字だけ）
@@ -738,7 +712,7 @@ def convert(path, opt):
         "rubies": sum(len(RUBY_RE.findall(s)) for s in book["sections"]),
         "fonts": len(fonts),
         "font_bytes": sum(len(f["data"]) for f in fonts),
-        "shared": shared,
+        "shared": sorted({f["base"] for f in fonts if f.get("base")}),
     }
     return pack(book, fonts), info
 
@@ -782,10 +756,10 @@ def main():
     ap.add_argument("-o", "--out", type=Path, help="出力先のフォルダ（既定は元のファイルと同じ所）")
     ap.add_argument("--vertical", action="store_true", help="縦書きにする")
     ap.add_argument("--sizes", help="フォントの大きさ（カンマ区切り。既定 paper 20,24,28 / core2 12,16,20）")
-    ap.add_argument("--font", action="append", type=parse_font, metavar="名前=ファイル", help="同梱するフォント（何度でも）")
+    ap.add_argument("--font", action="append", type=parse_font, metavar="名前=ファイル", help="手持ちのフォントも入れる（何度でも）")
     ap.add_argument(
         "--family", action="append", type=parse_family, metavar="mincho|gothic",
-        help="OS から探して入れるフォント（mincho＝明朝・gothic＝ゴシック。カンマ区切りでも。既定は両方）",
+        help="入れる Noto フォント（mincho＝明朝・gothic＝ゴシック。カンマ区切りでも。既定は両方）",
     )
     ap.add_argument("--no-fonts", action="store_true", help="フォントを同梱しない（端末の内蔵フォントだけで読む）")
     ap.add_argument(
@@ -796,6 +770,7 @@ def main():
         "--no-shared", action="store_true",
         help="共通フォント（JIS 第1水準の字）を使わず、本で使う字を全部本に入れる",
     )
+    ap.add_argument("--site", default=DEFAULT_SITE, help=f"Noto と共通フォントの配信元（URL かフォルダ。既定 {DEFAULT_SITE}）")
     ap.add_argument("--pdf-images", action="store_true", help="PDF はすべてのページを画像にする（図や表が多いとき）")
     args = ap.parse_args()
 
@@ -811,29 +786,27 @@ def main():
         families = []
         for names in args.family:
             families += [n for n in names if n not in families]
+    site = None
+    fonts = []
     if args.no_fonts:
         if args.font or families:
             ap.error("--no-fonts と --font・--family は一緒に使えません")
-        fonts = []
-    elif args.font and not families:
-        fonts = args.font
     else:
-        found = find_fonts(families)
-        missing = [n for n in (families or []) if n not in found]
-        if missing:
-            ap.error(
-                f"{'・'.join(missing)}のフォントが見つかりません。--font 名前=ファイル で指定してください"
-                "（Ubuntu などは sudo apt install fonts-noto-cjk で入ります）"
-            )
-        if not found:
-            ap.error(
-                "日本語のフォントが見つかりません。--font 名前=ファイル で指定するか、--no-fonts を付けてください"
-                "（Ubuntu などは sudo apt install fonts-noto-cjk で入ります）"
-            )
+        if families or not args.font:
+            try:
+                site = Site(args.site)
+                for fid, name in FAMILIES.items():
+                    if name in (families or FAMILIES.values()):
+                        fonts.append((name, [site.ttf(fid)], fid))
+            except (OSError, ValueError, KeyError, StopIteration) as e:
+                ap.error(
+                    f"Noto フォントを {args.site} から取ってこられませんでした（{e}）。"
+                    "--font 名前=ファイル で手持ちのフォントを指定するか、--no-fonts を付けてください"
+                )
         # 同じ名前を --font でも指定したら、そちらを使う
         mine = {name for name, _ in args.font or []}
-        fonts = [(n, found[n]) for n in (families or found) if n not in mine] + (args.font or [])
-    for name, specs in fonts:
+        fonts = [f for f in fonts if f[0] not in mine] + [(n, specs, None) for n, specs in args.font or []]
+    for name, specs, _ in fonts:
         try:
             for s in specs:
                 load_font(s, 16)
@@ -842,11 +815,11 @@ def main():
         log(f"フォント {name}: {', '.join(specs)}")
 
     w, h = DEVICES[args.device]
-    opt = {"max_w": w, "max_h": h, "sizes": sizes, "fonts": fonts, "vertical": args.vertical, "pdf_images": args.pdf_images, "ruby": args.ruby, "shared": not args.no_shared}
+    opt = {"max_w": w, "max_h": h, "sizes": sizes, "fonts": fonts, "vertical": args.vertical, "pdf_images": args.pdf_images, "ruby": args.ruby, "shared": not args.no_shared, "site": site}
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
     failed = 0
-    new_shared = 0
+    shared = set()
     for path in args.files:
         log(f"--- {path}")
         try:
@@ -855,13 +828,7 @@ def main():
             if dest.resolve() == path.resolve():
                 raise ValueError("元のファイルと同じ名前になるので、-o で別のフォルダを指定してください")
             dest.write_bytes(data)
-            for fname, fdata in info["shared"].items():
-                fdest = dest.parent / "fonts" / fname
-                if not fdest.exists():
-                    fdest.parent.mkdir(parents=True, exist_ok=True)
-                    fdest.write_bytes(fdata)
-                    log(f"共通フォント: {fdest}（{human(len(fdata))}）")
-                    new_shared += 1
+            shared |= set(info["shared"])
             log(
                 f"できました: {dest}（{human(len(data))}。章 {info['sections']}・画像 {info['images']}・"
                 f"字 {info['chars']} 種・" + (f"ふりがな {info['rubies']} 個・" if info["rubies"] else "") + f"フォント {info['fonts']} 個 {human(info['font_bytes'])}）"
@@ -869,8 +836,8 @@ def main():
         except Exception as e:
             failed += 1
             log(f"エラー: {e}")
-    if new_shared:
-        log("共通フォント（fonts/ の .vlw）は、microSD の /fonts か、本を入れるフォルダの fonts/ に入れてください")
+    if shared:
+        log(f"共通フォント {'・'.join(sorted(shared))} を使います。端末ではアプリ同期で取ってきます")
     sys.exit(1 if failed else 0)
 
 

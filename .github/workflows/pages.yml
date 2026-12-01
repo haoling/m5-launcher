@@ -107,6 +107,25 @@ jobs:
       - name: Install mpy-cross
         run: pip install "mpy-cross==$(cat tools/mpy-cross-version.txt)"
 
+      # リーダーの共通フォント（Noto から作る。作り方か Pillow の版が変わったときだけ作り直す）。
+      # Pillow の版を変えると中身が変わり、端末が全部取り直すので、上げるときはまとめて上げる
+      - name: Cache shared fonts
+        id: fonts-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/shared-fonts
+            build/fonts-cache
+          key: shared-fonts-pillow13.0.0-${{ hashFiles('tools/make_shared_fonts.py', 'tools/m5book-convert.py') }}
+          restore-keys: |
+            shared-fonts-pillow13.0.0-
+
+      - name: Make shared fonts
+        if: steps.fonts-cache.outputs.cache-hit != 'true'
+        run: |
+          pip install "pillow==13.0.0" "fonttools[woff]==4.69.1"
+          python3 tools/make_shared_fonts.py --out build/shared-fonts
+
       - uses: actions/download-artifact@v4
         with:
           pattern: firmware-*
@@ -117,6 +136,7 @@ jobs:
         run: |
           python3 tools/build_site.py \
             --firmware-dir build/firmware \
+            --fonts-dir build/shared-fonts \
             --version "uiflow-$(cat firmware/uiflow-version.txt)+$(git rev-parse --short HEAD)" \
             --out _site
 

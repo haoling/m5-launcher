@@ -9,12 +9,14 @@
   apps/<id>/...             アプリのファイル（.py と、それをコンパイルした .mpy の両方。下を参照）
   firmware/<device>/        ファーム（firmware.bin、0x0 から書く）
   firmware/info.json        ファームの有無と版（ページ表示用）
+  fonts/                    リーダーの共通フォントと Noto（--fonts-dir の中身。tools/make_shared_fonts.py で作る。
+                            端末はアプリ同期で共通フォントを取ってきて、変換ページとコマンド版は Noto を使う）
   device/files.json         ランチャー（/flash に入るファイル）の一覧（端末の初回起動・アプリ同期・
                             書き込みページの「ランチャーを更新」が使う）
   device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス。.py と .mpy の両方）
 
 使い方:
-  python3 tools/build_site.py --firmware-dir build/firmware --out _site
+  python3 tools/build_site.py --firmware-dir build/firmware --fonts-dir build/shared-fonts --out _site
 
 .py は mpy-cross で .mpy にコンパイルし、.py と .mpy の両方を置く（端末で import するときの
 コンパイルの時間とメモリを省くため）。一覧（apps/index.json の各アプリと device/files.json）の
@@ -226,10 +228,20 @@ def build_firmware(out, fw_dir, version):
     (out / "firmware" / "info.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
 
 
+def build_fonts(out, fonts_dir):
+    if not fonts_dir or not (fonts_dir / "index.json").exists():
+        print("fonts: なし（tools/make_shared_fonts.py で作って --fonts-dir に渡す）")
+        return
+    shutil.copytree(fonts_dir, out / "fonts")
+    n = len(json.loads((fonts_dir / "index.json").read_text(encoding="utf-8"))["fonts"])
+    print(f"fonts: 共通フォント {n} 個")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site")
     ap.add_argument("--firmware-dir", help="core2.bin / paper.bin を置いたディレクトリ")
+    ap.add_argument("--fonts-dir", help="tools/make_shared_fonts.py の出力（共通フォントと Noto）")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--mpy-cross", default="mpy-cross", help="mpy-cross のコマンド")
     ap.add_argument("--no-mpy", action="store_true", help=".mpy を作らず .py だけを配る")
@@ -246,6 +258,7 @@ def main():
     build_apps(out, mpy_cross)
     build_device(out, args.version, mpy_cross)
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
+    build_fonts(out, Path(args.fonts_dir) if args.fonts_dir else None)
 
 
 if __name__ == "__main__":

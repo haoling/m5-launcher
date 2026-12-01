@@ -8,7 +8,8 @@
 //          \x03 親文字 \x04 ふりがな \x05 はふりがな（ルビ）
 //   画像   端末の画面に収まる大きさのベースライン JPEG（端末はプログレッシブ JPEG を描けない）
 //   フォント VLW 形式（M5GFX の loadFont() で読める、8 ビットの濃淡つき）
-//          JIS 第1水準の字は、本に入れずに共通フォント（fonts/jis1-…vlw）にまとめられる
+//          明朝・ゴシック（Noto）の JIS 第1水準の字は本に入れず、サイトの共通フォント（fonts/jis1-…vlw）を使う。
+//          端末はアプリ同期で共通フォントを取ってくる
 
 const JSZIP_URL = "https://unpkg.com/jszip@3.10.1/dist/jszip.min.js";
 const PDFJS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.min.mjs";
@@ -17,10 +18,38 @@ const PDFJS_WORKER_URL = "https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.worker.
 const PDFJS_CMAPS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/cmaps/";
 const PDFJS_FONTS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/standard_fonts/";
 
+// 明朝・ゴシックは、サイトに置いた Noto（太さ 400 にしたもの。tools/make_shared_fonts.py）を使う。
+// 共通フォントも同じフォントから作っているので、本に入れる字と形がそろう
 export const FAMILIES = {
-  明朝: '"Hiragino Mincho ProN", "Yu Mincho", YuMincho, "BIZ UDPMincho", "Noto Serif JP", "Noto Serif CJK JP", "IPAexMincho", "IPAMincho", "MS PMincho", serif',
-  ゴシック: '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", YuGothic, "BIZ UDPGothic", Meiryo, "Noto Sans JP", "Noto Sans CJK JP", "IPAexGothic", "IPAGothic", sans-serif',
+  明朝: '"m5-noto-mincho"',
+  ゴシック: '"m5-noto-gothic"',
 };
+const NOTO_IDS = { 明朝: "mincho", ゴシック: "gothic" };
+
+let siteFonts = null;
+/**
+ * サイトの fonts/index.json を読み、Noto を使えるようにする（FontFace に足す）。
+ * 戻り値: { chars: Set, shared(id, size, vertical) → 共通フォントのファイル名か null }
+ */
+export function loadSiteFonts() {
+  siteFonts ||= (async () => {
+    const r = await fetch(new URL("fonts/index.json", location.href));
+    if (!r.ok) throw new Error(`fonts/index.json を読めません（${r.status}）`);
+    const index = await r.json();
+    for (const f of index.families) {
+      const face = new FontFace(`m5-noto-${f.id}`, `url(${new URL("fonts/" + f.woff2, location.href)})`);
+      document.fonts.add(face);
+      await face.load();
+    }
+    const files = new Map(index.fonts.map((f) => [`${f.family}|${f.size}|${f.writing}`, f.file]));
+    return {
+      chars: new Set([...index.chars].map((c) => c.charCodeAt(0))),
+      shared: (id, size, vertical) => files.get(`${id}|${size}|${vertical ? "vertical" : "horizontal"}`) || null,
+    };
+  })();
+  siteFonts.catch(() => { siteFonts = null; }); // 次に呼んだときにもう一度試す
+  return siteFonts;
+}
 
 const MAGIC = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x01]); // "M5BOOK" 00 01
 const MAGIC2 = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x02]); // 共通フォントを使う本
@@ -407,34 +436,6 @@ function charsOf(sections) {
   return [...set].sort((a, b) => a - b);
 }
 
-// 共通フォントに入れる字: ASCII と、JIS X 0208 の 1〜47 区（記号・英数字・かな・ギリシャ・キリル・罫線・
-// 第1水準の漢字）。Shift_JIS の 0x8140〜0x9872 を 1 字ずつ読んで決める（コマンド版の jis1_codes() と同じ手順）。
-// 〜 などは読み方で字が変わるので、両方入れる。
-let jis1 = null;
-export function jis1Codes() {
-  if (jis1) return jis1;
-  const set = new Set();
-  for (let c = 0x20; c < 0x7f; c++) set.add(c);
-  const dec = new TextDecoder("shift_jis");
-  for (let hi = 0x81; hi <= 0x98; hi++) {
-    for (let lo = 0x40; lo <= 0xfc; lo++) {
-      if (lo === 0x7f || ((hi << 8) | lo) > 0x9872) continue;
-      const ch = dec.decode(new Uint8Array([hi, lo]));
-      if (ch.length === 1 && ch !== "\ufffd") set.add(ch.charCodeAt(0));
-    }
-  }
-  for (const ch of "〜～‖∥－−￢¬—―") set.add(ch.charCodeAt(0));
-  jis1 = set;
-  return set;
-}
-
-// 共通フォントのファイル名（中身のハッシュ入り。違う中身を取り違えないように）
-async function sharedName(size, vertical, data) {
-  const h = new Uint8Array(await crypto.subtle.digest("SHA-1", data));
-  const hex = [...h.slice(0, 4)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `jis1-${size}${vertical ? "v" : "h"}-${hex}.vlw`;
-}
-
 // 縦書きで横に寝かせて置く字（英数字・長音・ダッシュ・リーダー・かっこなど）。
 // これ以外の字（漢字・かななど）は立てて置く。
 const SIDEWAYS = new Set([..."ー―—‐－─…‥～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←⇒"]);
@@ -642,11 +643,8 @@ function rubySizes(sizes, nchars) {
  *        ruby: "font"（ふりがなを出し、本文の半分の大きさのフォントも入れる。既定）
  *            | "builtin"（ふりがなを出す。フォントは入れず、端末の内蔵 12 ドットで描く。横書きだけ）
  *            | "off"（ふりがなを出さない）,
- *        shared: true なら JIS 第1水準の字は共通フォントにして、本には残りの字だけ入れる,
- *        sharedKnown(key): 前に作った共通フォントのファイル名（作り直さなくてよいもの）か null。
- *                          key は書体・大きさ・書き方で決まる }
- * 戻り値: { blob, name, info, shared: [{ key, name, data }]（この本で使う共通フォント。
- *          sharedKnown で分かったものは data が null） }
+ *        shared: true なら、明朝・ゴシックの JIS 第1水準の字は本に入れず、サイトの共通フォントを使う }
+ * 戻り値: { blob, name, info, shared: [この本が使う共通フォントのファイル名] }
  */
 export async function convert(file, opt, log = () => {}) {
   const ext = (file.name.match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
@@ -662,27 +660,21 @@ export async function convert(file, opt, log = () => {}) {
   const rcodes = rubyMode === "font" ? rubyChars(book.sections) : [];
   const vertical = book.writing === "vertical";
   const fonts = [];
-  const shared = new Map(); // ファイル名 → { key, name, data }
-  const base = opt.shared ? jis1Codes() : null;
-  const own = base ? codes.filter((c) => !base.has(c)) : codes;
+  const shared = new Set();
+  const site = opt.fonts.some((f) => NOTO_IDS[f.name] && FAMILIES[f.name] === f.family) ? await loadSiteFonts() : null;
   for (const f of opt.fonts) {
     await document.fonts.load(`24px ${f.family}`, "あ漢A").catch(() => {});
+    const id = FAMILIES[f.name] === f.family ? NOTO_IDS[f.name] : null; // 足したフォントファイルは共通フォントを使わない
     for (const size of opt.sizes) {
       const e = { name: f.name, size };
+      const base = site && id && opt.shared ? site.shared(id, size, vertical) : null;
+      let own = codes;
       if (base) {
-        const key = `${f.family}|${size}|${vertical ? "v" : "h"}`;
-        let name = opt.sharedKnown?.(key) || null;
-        let data = null;
-        if (!name) {
-          log(`共通フォント ${f.name} ${size}（${base.size} 字）`);
-          await new Promise((r) => setTimeout(r));
-          data = makeVlw([...base].sort((a, b) => a - b), f.family, size, vertical);
-          name = await sharedName(size, vertical, data);
-        }
-        e.base = name;
-        if (!shared.has(name)) shared.set(name, { key, name, data });
+        e.base = base; // 共通フォントにある字は入れない
+        shared.add(base);
+        own = codes.filter((c) => !site.chars.has(c));
       }
-      log(`フォント ${f.name} ${size}（${own.length} 字）`);
+      log(`フォント ${f.name} ${size}（${own.length} 字${base ? `。ほかは共通フォント ${base}` : ""}）`);
       await new Promise((r) => setTimeout(r)); // 画面の更新を挟む
       e.data = makeVlw(own, f.family, size, vertical);
       fonts.push(e);
@@ -699,7 +691,7 @@ export async function convert(file, opt, log = () => {}) {
   return {
     blob,
     name: file.name.replace(/\.[^.]+$/, "") + ".m5b",
-    shared: [...shared.values()],
+    shared: [...shared],
     info: {
       title: book.title,
       sections: book.sections.length,
