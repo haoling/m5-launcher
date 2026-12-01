@@ -154,11 +154,12 @@ def lines(cache, today, two_lines=False):
     nums = []
     hi, lo = d.get("hi"), d.get("lo")
     if isinstance(hi, (int, float)) and isinstance(lo, (int, float)):
-        nums.append("%d/%d℃" % (hi, lo))
+        # 「℃」は日本語フォント（EFont）に無いので「度」にする
+        nums.append("%d/%d度" % (hi, lo))
     elif isinstance(hi, (int, float)):
-        nums.append("最高%d℃" % hi)
+        nums.append("最高%d度" % hi)
     elif isinstance(lo, (int, float)):
-        nums.append("最低%d℃" % lo)
+        nums.append("最低%d度" % lo)
     if isinstance(d.get("pop"), (int, float)):
         nums.append("降水%d%%" % d["pop"])
     tail = " ".join(nums)
