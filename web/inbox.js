@@ -173,8 +173,8 @@ export async function sha256Hex(blob) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** 分けた本の中身（.m5b1, .m5b2, …）か */
-export const isPart = (name) => /\.m5b\d+$/i.test(name);
+/** 分けた本の中身（.m5b1, .m5b2, …）かフォント（.m5bf）か。目次より先に送る */
+export const isPart = (name) => /\.m5b(\d+|f)$/i.test(name);
 
 /**
  * 本のファイル（[{ name, blob }]。分けた本なら目次と中身）を送る。中身を先に、目次を最後に送る。

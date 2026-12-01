@@ -637,7 +637,8 @@ export function makeVlw(codes, family, size, vertical = false) {
 
 // ---------------------------------------------------------------- まとめる
 
-const MAGIC_INDEX = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x05]); // 分けた本の目次（.m5b。中身の本文を圧縮したもの）
+const MAGIC_INDEX = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x07]); // 分けた本の目次（.m5b。フォントは .m5bf にまとめたもの）
+const MAGIC_FONTS = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x06]); // 分けた本のフォント（.m5bf）
 const MAGIC_PART = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x04]); // 分けた本の中身（.m5b1, .m5b2, …）
 export const SPLIT_KB = 250; // 分けるときの 1 ファイルの目安
 const IMAGE_RE = /\x01(\d+)\x02/g;
@@ -754,6 +755,17 @@ async function packPart(sections, images, fonts) {
   return { blob: blobOf(MAGIC_PART, meta, p.parts), images: imgs.length };
 }
 
+// 分けた本のフォント（.m5bf）。フォントごとに生の deflate で圧縮する。並びは目次の "fonts" と同じ
+async function packFonts(fonts) {
+  const p = packer();
+  const meta = { z: 1, fonts: [] };
+  for (const f of fonts) {
+    const z = await deflateRaw(f.data);
+    meta.fonts.push({ ...fontEntry(f), off: p.add(z), len: z.length });
+  }
+  return blobOf(MAGIC_FONTS, meta, p.parts);
+}
+
 // ふりがな用のフォントの大きさ（本文の大きさの半分。小さすぎると読めないので 8 から）
 function rubySizes(sizes, nchars) {
   return nchars ? [...new Set(sizes.map((s) => Math.max(8, Math.round(s / 2))))] : [];
@@ -762,21 +774,12 @@ function rubySizes(sizes, nchars) {
 /**
  * sections で使う字のフォントを作る。allRuby なら、ふりがなが無くても、ふりがな用のフォントを
  * （字の無いものでも）入れる（分けた本は、どのファイルにも同じ並びでフォントを入れるため）。
- * done（分けた本で、前のファイルまでに入れた字: { body: Set, ruby: Set }）があれば、その字は入れず、入れた字を書き足す。
  * 戻り値の codes は、sections で使う字すべて。
  */
-async function makeFonts(sections, opt, site, log, allRuby = false, done = null) {
+async function makeFonts(sections, opt, site, log, allRuby = false) {
   const rubyMode = opt.ruby || "font";
-  const allCodes = charsOf(sections.map(dropRuby));
-  let codes = allCodes;
-  let rcodes = rubyMode === "font" ? rubyChars(sections) : [];
-  if (done) {
-    // 分けた本: 前のファイルまでに入れた字は入れない（端末はすべてのファイルの字を合わせて使う）
-    codes = codes.filter((c) => !done.body.has(c));
-    rcodes = rcodes.filter((c) => !done.ruby.has(c));
-    codes.forEach((c) => done.body.add(c));
-    rcodes.forEach((c) => done.ruby.add(c));
-  }
+  const codes = charsOf(sections.map(dropRuby));
+  const rcodes = rubyMode === "font" ? rubyChars(sections) : [];
   const vertical = opt.writing === "vertical";
   const fonts = [];
   for (const f of opt.fonts) {
@@ -801,7 +804,7 @@ async function makeFonts(sections, opt, site, log, allRuby = false, done = null)
       fonts.push({ name: f.name, size, ruby: true, data: makeVlw(rcodes, f.family, size, vertical) });
     }
   }
-  return { fonts, codes: allCodes };
+  return { fonts, codes };
 }
 
 /**
@@ -813,7 +816,7 @@ async function makeFonts(sections, opt, site, log, allRuby = false, done = null)
  *        shared: true なら、明朝・ゴシックの JIS 第1水準の字は本に入れず、サイトの共通フォントを使う,
  *        split: バイト数（0 以外なら、章をその大きさほどずつのファイルに分ける。連載中の小説向け） }
  * 戻り値: { files: [{ name, blob }], blob, name（files[0] のもの）, info, shared: [この本が使う共通フォントのファイル名] }
- * 分けたときは files が 目次（.m5b）・中身（.m5b1, .m5b2, …）の順に並ぶ。1 つに収まるときは .m5b だけ。
+ * 分けたときは files が 目次（.m5b）・中身（.m5b1, .m5b2, …）・フォント（.m5bf）の順に並ぶ。1 つに収まるときは .m5b だけ。
  */
 export async function convert(file, opt, log = () => {}) {
   const ext = (file.name.match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
@@ -850,15 +853,19 @@ export async function convert(file, opt, log = () => {}) {
     files = [];
     const parts = [];
     const chars = new Set();
-    let fontBytes = 0;
-    const done = { body: new Set(), ruby: new Set() }; // 前のファイルまでに入れた字（後ろのファイルには入れない）
+    // フォントは本全体の字で作り、.m5bf に 1 つにまとめる（中身のファイルには入れない）。
+    // 新しい字が増えなければ同じものになるので、送り直さずに済む
+    const { fonts, codes } = await makeFonts(book.sections, opt, site, log, true);
+    codes.forEach((c) => chars.add(c));
+    entries = fonts.map(fontEntry);
+    const fontBytes = fonts.reduce((n, f) => n + f.data.length, 0);
+    const fblob = await packFonts(fonts);
+    const fdata = new Uint8Array(await fblob.arrayBuffer());
+    const fsha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", fdata))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    log(`フォント: ${Math.round(fdata.length / 1024)} KB（.m5bf）`);
     for (const [k, [a, b]] of ranges.entries()) {
       const secs = book.sections.slice(a, b);
-      const { fonts, codes } = await makeFonts(secs, opt, site, null, true, done);
-      codes.forEach((c) => chars.add(c));
-      entries ||= fonts.map(fontEntry);
-      const part = await packPart(secs, book.images, fonts);
-      fontBytes += fonts.reduce((n, f) => n + f.data.length, 0);
+      const part = await packPart(secs, book.images, []);
       const data = new Uint8Array(await part.blob.arrayBuffer());
       const sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((x) => x.toString(16).padStart(2, "0")).join("");
       files.push({ name: `${stem}.m5b${k + 1}`, blob: part.blob });
@@ -872,9 +879,11 @@ export async function convert(file, opt, log = () => {}) {
       writing: book.writing,
       ruby: book.sections.some((s) => s.includes("\x03")),
       fonts: entries,
+      fontfile: [fdata.length, fsha],
       parts,
     };
     files.unshift({ name: stem + ".m5b", blob: blobOf(MAGIC_INDEX, meta, []) });
+    files.push({ name: stem + ".m5bf", blob: fblob });
     Object.assign(info, { chars: chars.size, fonts: entries.length, fontBytes, parts: ranges.length });
   }
   return {

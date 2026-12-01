@@ -283,7 +283,7 @@ def m5b_bases(path):
     try:
         with open(path, "rb") as f:
             head = f.read(12)
-            if head[:8] not in (b"M5BOOK\x00\x02", b"M5BOOK\x00\x03", b"M5BOOK\x00\x05"):  # 共通フォントを使う本と、分けた本の目次
+            if head[:8] not in (b"M5BOOK\x00\x02", b"M5BOOK\x00\x03", b"M5BOOK\x00\x05", b"M5BOOK\x00\x07"):  # 共通フォントを使う本と、分けた本の目次
                 return ()
             (n,) = struct.unpack("<I", head[8:12])
             meta = json.loads(f.read(n))

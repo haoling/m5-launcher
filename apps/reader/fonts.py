@@ -9,7 +9,8 @@
 # 共通フォントを使う本（"base" のあるフォント）は、microSD の /fonts にある共通フォント
 # （Noto の JIS 第1水準の字）と、本に入っている残りの字を、読むときに 1 つの VLW に合わせる。
 # 共通フォントはアプリ同期が配信元から取ってくる。無ければ /fonts/wanted.json に名前を書いておくと、
-# 次のアプリ同期で取ってくる。
+# 次のアプリ同期で取ってくる。合わせるのには M5Paper で 10 秒ほどかかるので、合わせたものは
+# /fonts/cache/m….vlw に残しておき、次からはそれを読む（本のフォントか共通フォントが変われば合わせ直す）。
 # 本文は ui.page_gfx()（キャンバス）に描くので、フォントもそこに設定する。
 # microSD と画面は同じ SPI バスなので、描いている途中にファイルから字を読ませないため。
 #
@@ -81,7 +82,11 @@ class Vlw:
             self.error = None
             t0 = time.ticks_ms()
             _log("font load %s base=%s free=%d" % (self.label, self.base, _free()))
-            own = self.book.font_data(self.index)
+            try:
+                own = self.book.font_data(self.index)
+            except OSError as e:
+                self.error = [str(e)]  # 分けた本の .m5bf が届いていないときなど
+                raise
             _log("font own %d bytes %dms" % (len(own), time.ticks_diff(time.ticks_ms(), t0)))
             if self.base:
                 path = find_base(self.base)
@@ -90,9 +95,19 @@ class Vlw:
                     self.error = ["共通フォントがありません", self.base, "アプリ同期で取ってきてください"]
                     raise OSError("no shared font " + self.base)
                 gc.collect()
+                key = _merged_key(self.base, path, own)
+                cpath = _merged_path(self.book, self)
+                self.data = _load_merged(cpath, key)
+                if self.data is not None:
+                    _log("font merged (cache) %d bytes %dms" % (len(self.data), time.ticks_diff(time.ticks_ms(), t0)))
+                    return
                 _log("font merge %s free=%d" % (path, _free()))
+                own = memoryview(own)
                 self.data = merge(path, own)
+                own = None
                 _log("font merged %d bytes %dms free=%d" % (len(self.data), time.ticks_diff(time.ticks_ms(), t0), _free()))
+                _save_merged(cpath, key, self.data)
+                _log("font cache saved %dms" % time.ticks_diff(time.ticks_ms(), t0))
             else:
                 self.data = own
 
@@ -136,6 +151,73 @@ def _log(msg):
 
 
 FONTS_DIR = "/sd/fonts"
+MERGED_DIR = FONTS_DIR + "/cache"
+
+
+def _hex(b):
+    import binascii
+
+    return binascii.hexlify(b).decode()
+
+
+def _merged_key(base, path, own):
+    """合わせたフォントの目印: 共通フォントの名前と大きさ・本のフォントの SHA-256"""
+    import hashlib
+
+    try:
+        size = os.stat(path)[6]
+    except OSError:
+        size = -1
+    return ("%s|%d|%s" % (base, size, _hex(hashlib.sha256(own).digest()))).encode()
+
+
+def _merged_path(book, font):
+    """合わせたフォントを残しておく所（本とフォントごとに 1 つ。新しくなったら上書きする）"""
+    import hashlib
+
+    name = "%s|%s|%d|%s" % (getattr(book, "path", ""), font.family, font.size, getattr(book, "writing", ""))
+    return MERGED_DIR + "/m" + _hex(hashlib.sha256(name.encode()).digest())[:20] + ".vlw"
+
+
+def _load_merged(cpath, key):
+    """残しておいた合わせたフォントを 1 回の f.read() で読む。目印が違えば None。"""
+    try:
+        with open(cpath, "rb") as f:
+            head = f.read(8)
+            if len(head) != 8 or head[:4] != b"M5MF":
+                return None
+            (n,) = struct.unpack("<I", head[4:8])
+            if f.read(n) != key:
+                return None
+            gc.collect()
+            return f.read()
+    except (OSError, ValueError):
+        return None
+    except MemoryError:
+        gc.collect()
+        return None
+
+
+def _save_merged(cpath, key, data):
+    """合わせたフォントを残しておく（書けなくても、合わせたものは使える）"""
+    try:
+        for d in (FONTS_DIR, MERGED_DIR):
+            try:
+                os.mkdir(d)
+            except OSError:
+                pass
+        tmp = cpath + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(b"M5MF" + struct.pack("<I", len(key)))
+            f.write(key)
+            f.write(data)
+        try:
+            os.remove(cpath)
+        except OSError:
+            pass
+        os.rename(tmp, cpath)
+    except OSError as e:
+        print("reader: font cache", e)
 WANTED = FONTS_DIR + "/wanted.json"
 
 
@@ -181,9 +263,9 @@ def merge(path, own):
     VLW: 頭 24 バイト（字の数・版・大きさ・0・ascent・descent）、字ごとの 28 バイト（字コード・高さ・幅・
     送り幅・dy・dx・0）を字コードの順に、その後に字の絵（幅 × 高さ バイト）を同じ順に。
     同じ字が両方にあれば共通フォントの方を使う。
-    字の絵は f.read() で 256 KB ずつ読んで写す。M5Paper では readinto() が遅く（32 KB ずつで
-    80 KB/秒、出来上がりの場所へ 256 KB ずつ直に読んでも 160 KB/秒）、f.read() で 1 回に大きく読むと
-    800 KB/秒ほど出るため。
+    字の絵は、出来上がりの場所へ 256 KB ずつ readinto() で直に読む。M5Paper では 160 KB/秒ほどで、
+    1.6 MB を読むのに 10 秒かかる（f.read() で 256 KB ずつ読んで写すと、読むたびに 256 KB を取るので
+    GC が走り、20 秒かかった）。合わせたものは Vlw.load() が microSD に残し、次からはそれを読む。
 
     共通フォントの字はすべて使い、ファイルの中でも字コードの順に並んでいるので、本の字が入る所で
     区切り、そのあいだはまとめて写す（字ごとの処理は、字の大きさを足していく 1 回だけ）。
@@ -263,12 +345,9 @@ def merge(path, own):
                     ho += (b - a) * 28
                 while ln:
                     t = time.ticks_ms()
-                    chunk = f.read(min(CHUNK, ln))
-                    k = len(chunk)
+                    k = f.readinto(mv[po : po + min(CHUNK, ln)])
                     if not k:
                         raise ValueError("共通フォントが壊れています")
-                    mv[po : po + k] = chunk
-                    chunk = None  # 次を読む前に手放す
                     po += k
                     ln -= k
                     if k >= 65536:
