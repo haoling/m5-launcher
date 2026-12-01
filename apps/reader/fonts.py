@@ -180,8 +180,13 @@ def _merged_path(book, font):
 
 
 def _load_merged(cpath, key):
-    """残しておいた合わせたフォントを 1 回の f.read() で読む。目印が違えば None。"""
+    """残しておいた合わせたフォントを 1 回の f.read() で読む。目印が違えば None。
+
+    長さを決めずに f.read() すると、MicroPython は少しずつ読みながらバッファを広げるので、
+    1.8 MB で 30 秒以上かかり、広げる途中でメモリが足りなくなることもあった。
+    ファイルの大きさから長さを決めて、1 回で読む。"""
     try:
+        size = os.stat(cpath)[6]
         with open(cpath, "rb") as f:
             head = f.read(8)
             if len(head) != 8 or head[:4] != b"M5MF":
@@ -189,8 +194,10 @@ def _load_merged(cpath, key):
             (n,) = struct.unpack("<I", head[4:8])
             if f.read(n) != key:
                 return None
+            rest = size - 8 - n
             gc.collect()
-            return f.read()
+            data = f.read(rest)
+            return data if len(data) == rest else None
     except (OSError, ValueError):
         return None
     except MemoryError:
