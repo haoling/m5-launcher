@@ -346,6 +346,104 @@ def menu(title, items, marked=None, disabled=()):
                     return i
 
 
+def _hit(r, x, y):
+    return r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]
+
+
+def choose(title, rows, marked=None):
+    """長い一覧（目次など）から 1 つ選ばせる。選んだ番号か、戻るなら None を返す。
+
+    rows は [(深さ, 文字), …]。深さの分だけ字下げする。marked の行は塗って出し、
+    はじめはその行のあるページを出す。
+    Core2 のボタン: A 前のページ / B 戻る / C 次のページ。Paper のダイヤルも同じ並び。
+    """
+    s = screen()
+    lcd = M5.Lcd
+    per = max(1, (s.h - s.header_h - s.footer_h) // s.row_h)
+    pages = max(1, (len(rows) + per - 1) // per)
+    page = (marked // per) if marked is not None else 0
+    bw = 180 if PAPER else 56
+    bh = s.header_h - (16 if PAPER else 6)
+    back = (s.margin // 2, (s.header_h - bh) // 2, bw, bh)
+    fh_ = s.footer_h - (24 if PAPER else 6)
+    fy = s.h - s.footer_h + (s.footer_h - fh_) // 2
+    fbw = 180 if PAPER else 80
+    prev_btn = (s.margin, fy, fbw, fh_)
+    next_btn = (s.w - s.margin - fbw, fy, fbw, fh_)
+    indent = 24 if PAPER else 12
+    while True:
+        begin("quality")
+        lcd.fillScreen(s.bg)
+        button(back[0], back[1], back[2], back[3], "戻る")
+        f = font(s.list_font)
+        lcd.setTextColor(s.fg, s.bg)
+        left = back[0] + back[2] + 6
+        width = s.w - s.margin // 2 - left
+        lcd.drawCenterString(gfx.fit(title, width), left + width // 2, (s.header_h - gfx.font_h(f)) // 2)
+        lcd.fillRect(0, s.header_h - 2, s.w, 2, s.fg)
+        fh = gfx.font_h(f)
+        if not rows:
+            lcd.setTextColor(s.sub, s.bg)
+            lcd.drawCenterString("目次がありません", s.w // 2, s.header_h + s.row_h)
+        for k in range(per):
+            i = page * per + k
+            if i >= len(rows):
+                break
+            level, text = rows[i]
+            y = s.header_h + k * s.row_h
+            bg = s.light if i == marked else s.bg
+            if bg != s.bg:
+                lcd.fillRect(0, y, s.w, s.row_h, bg)
+            x = s.margin + min(level, 4) * indent
+            lcd.setTextColor(s.fg, bg)
+            lcd.drawString(gfx.fit(text, s.w - s.margin - x), x, y + (s.row_h - fh) // 2)
+            lcd.fillRect(s.margin, y + s.row_h - 1, s.w - s.margin * 2, 1, s.light)
+        lcd.fillRect(0, s.h - s.footer_h, s.w, 2, s.fg)
+        button(prev_btn[0], prev_btn[1], prev_btn[2], prev_btn[3], "前へ", page > 0)
+        button(next_btn[0], next_btn[1], next_btn[2], next_btn[3], "次へ", page < pages - 1)
+        f = font(s.list_font)
+        lcd.setTextColor(s.fg, s.bg)
+        lcd.drawCenterString("%d / %d" % (page + 1, pages), s.w // 2, fy + (fh_ - gfx.font_h(f)) // 2)
+        end()
+        wait_release()
+        while True:
+            ev = event()
+            k = ev[0]
+            move = 0
+            if k == "B":
+                return None
+            if k == "A":
+                move = -1
+            elif k == "C":
+                move = 1
+            elif k in ("tap", "long"):
+                x, y = ev[1], ev[2]
+                if _hit(back, x, y):
+                    return None
+                if _hit(prev_btn, x, y):
+                    move = -1
+                elif _hit(next_btn, x, y):
+                    move = 1
+                elif s.header_h <= y < s.header_h + per * s.row_h:
+                    i = page * per + (y - s.header_h) // s.row_h
+                    if i < len(rows):
+                        # 触った行を反転して、押したことが分かるようにする
+                        gfx.epd_mode("fastest")
+                        ry = s.header_h + (i - page * per) * s.row_h
+                        lcd.fillRect(0, ry, s.w, s.row_h, s.fg)
+                        f = font(s.list_font)
+                        lcd.setTextColor(s.bg, s.fg)
+                        lcd.drawString(
+                            gfx.fit(rows[i][1], s.w - s.margin * 2), s.margin, ry + (s.row_h - gfx.font_h(f)) // 2
+                        )
+                        if k == "long":
+                            wait_release()
+                        return i
+            if move and 0 <= page + move < pages:
+                page += move
+                break
+
+
 # ---------------------------------------------------------------- 電源
 
 
