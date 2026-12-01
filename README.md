@@ -371,6 +371,18 @@ Grove ケーブルは 4 本ともそのままつなぎます。
 - どちらも見出しの右端の「終了」を触るとランチャーへ戻ります。戻る前に「ケーブルを抜いてから終了してください」と確認を出し、「抜いた・終了する」で戻ります（ランチャーに戻ると再起動し、この端末の Port A に 5V が出るため。受ける側の 5V は受信アプリの中だけで止めています）。確認している間も受信と記録は続けます。
 - 壊れたバイト（雑音など）だけを `?` にし、同じ行のほかの字（日本語も）はそのまま出します。
 
+## Gadgetbridge 試験（`apps/gbprobe`、試作）
+
+外でも Wi-Fi（テザリング）を使わずにスマホから情報を受け取れるよう、Android の [Gadgetbridge](https://gadgetbridge.org/) と BLE でつなぐ試作です。Bangle.js（Espruino の腕時計）のふりをして Nordic UART Service を出し、Gadgetbridge から届くもの（時刻・天気・予定・通知など）を調べます。iPhone では使えません。
+
+- 「アドバタイズ → つながる → `listen_sec` 秒受ける → 切って BLE を止める → `cycle_sec` 秒待つ」を繰り返し、M5Paper のように「ときどき起きて受け取る」使い方ができるかを確かめます。
+- 画面には、つながるまでの秒数と、届いたものの種類ごとに最初の 1 件の要約を出します。届いた行はそのまま microSD の `/gbprobe.log` に残します。
+- つないで 3 秒後に、電池の残り（`{"t":"status"}`）、予定の催促（`{"t":"force_calendar_sync"}`）、URL の取得の依頼（`{"t":"http"}`）を送ります。http は「Bangle.js Gadgetbridge」で、端末の設定の「インターネットを許可」をオンにしたときだけ答えが返ります。
+- ボタンか画面を触ると終わります。
+- 設定は `/config/gbprobe.json`（無くてもよい）: `{"cycle_sec": 300, "listen_sec": 20, "calendar_sync": true, "http_url": "https://..."}`。`cycle_sec` を 0 にすると切らずにつなぎっぱなしにします。`http_url` を `""` にすると http は試しません。
+
+スマホ側は、Gadgetbridge（F-Droid）か Bangle.js Gadgetbridge を入れ、このアプリを起動してから「端末を追加」で `Bangle.js xxxx` を選びます。
+
 ## microSD の中身
 
 ```
@@ -389,6 +401,8 @@ Grove ケーブルは 4 本ともそのままつなぎます。
 /launcher_error.txt      最後に起きたアプリのエラー
 /grovelog.txt            Grove ログアプリが受けたログ（受けた時刻つき）
 /config/grovelog.json    Grove ログアプリの設定（記録する / しない）
+/gbprobe.log             Gadgetbridge 試験の記録
+/config/gbprobe.json     Gadgetbridge 試験の設定
 ```
 
 同じ id のアプリが `/flash/apps` と `/sd/apps` の両方にある場合は、microSD 側が優先されます。
