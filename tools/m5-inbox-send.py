@@ -187,25 +187,29 @@ def device_have(dev):
 
 
 def is_part(name):
+    """分けた本の中身（.m5b1, .m5b2, …）とフォント（.m5bf）。目次より先に送る"""
     n = name.lower()
     i = n.rfind(".m5b")
-    return i >= 0 and i + 4 < len(n) and n[i + 4 :].isdigit()
+    return i >= 0 and i + 4 < len(n) and (n[i + 4 :].isdigit() or n[i + 4 :] == "f")
 
 
 def split_parts(path):
-    """分けた本の目次（.m5b）なら、中身のファイルのパスの並び。そうでなければ None"""
+    """分けた本の目次（.m5b）なら、中身のファイル（とフォントの .m5bf）のパスの並び。そうでなければ None"""
     if not path.lower().endswith(".m5b"):
         return None
     try:
         with open(path, "rb") as f:
             head = f.read(12)
-            if head[:8] not in (b"M5BOOK\x00\x03", b"M5BOOK\x00\x05"):
+            if head[:8] not in (b"M5BOOK\x00\x03", b"M5BOOK\x00\x05", b"M5BOOK\x00\x07"):
                 return None
             (n,) = struct.unpack("<I", head[8:12])
             meta = json.loads(f.read(n).decode("utf-8"))
     except (OSError, ValueError):
         return None
-    return [path + str(k + 1) for k in range(len(meta.get("parts") or []))]
+    out = [path + str(k + 1) for k in range(len(meta.get("parts") or []))]
+    if meta.get("fontfile"):
+        out.append(path + "f")
+    return out
 
 
 def list_files(dev):

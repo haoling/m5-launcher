@@ -208,16 +208,17 @@ def download(url, key, path, size=None, progress=None):
 
 
 def is_book(name):
-    """.m5b と、分けた本の中身（.m5b1, .m5b2, …）"""
+    """.m5b と、分けた本の中身（.m5b1, .m5b2, …）・フォント（.m5bf）"""
     n = name.lower()
     i = n.rfind(".m5b")
-    return i >= 0 and (i + 4 == len(n) or n[i + 4 :].isdigit())
+    return i >= 0 and (i + 4 == len(n) or n[i + 4 :].isdigit() or n[i + 4 :] == "f")
 
 
 def is_part(name):
+    """分けた本の中身とフォント（目次より先に取り込む）"""
     n = name.lower()
     i = n.rfind(".m5b")
-    return i >= 0 and i + 4 < len(n) and n[i + 4 :].isdigit()
+    return i >= 0 and i + 4 < len(n) and (n[i + 4 :].isdigit() or n[i + 4 :] == "f")
 
 
 def file_size(path):

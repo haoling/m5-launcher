@@ -34,11 +34,12 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
 分ける（--split）:
   章を頭から順に詰めていき、目安の大きさ（既定 250 KB）を超えたら次のファイルにする（章の途中では切らない）。
   novel.m5b（目次）と novel.m5b1, novel.m5b2, … （中身）ができる。リーダーのファイル一覧には .m5b だけが出て、
-  読むと .m5b1 → .m5b2 … と続けて読める。中身のファイルには、そのファイルで使う字のうち、前のファイルに
-  無い字のフォントだけを入れる（端末はすべてのファイルの字を合わせて使う）。中身のファイルの本文は 1 章ずつ
-  deflate で圧縮する（日本語の文章は 3 分の 1 ほどになる。分ける大きさは、圧縮する前の本文で数える）。
+  読むと .m5b1 → .m5b2 … と続けて読める。フォント（本全体で使う字のうち、共通フォントに無い字）は
+  novel.m5bf に 1 つにまとめ（フォントごとに deflate で圧縮）、中身のファイルには入れない。
+  novel.m5bf は、新しい字が増えたときだけ変わる。中身のファイルの本文は 1 章ずつ deflate で圧縮する
+  （日本語の文章は 3 分の 1 ほどになる。分ける大きさは、圧縮する前の本文で数える）。
   前の章が変わらなければ、何度変換しても前のファイルは同じものになるので、話が増えたときに送り直すのは
-  目次と最後のファイル（と新しくできたファイル）だけで済む（m5-inbox-send.py send novel.m5b が、端末に
+  目次と最後のファイル（と新しくできたファイル、新しい字が増えたら .m5bf）だけで済む（m5-inbox-send.py send novel.m5b が、端末に
   同じものがあるファイルは送らない）。テキストファイルは、改ページ（［＃改ページ］など）で章に区切る。
   1 つのファイルに収まるときは、ふつうの .m5b になる。
 
@@ -707,7 +708,8 @@ def _glyph(chain, code, size, vertical, S, ox, base, bl, ascent):
 
 # ---------------------------------------------------------------- まとめる
 
-MAGIC_INDEX = b"M5BOOK\x00\x05"  # 分けた本の目次（.m5b。中身の本文を圧縮したもの）
+MAGIC_INDEX = b"M5BOOK\x00\x07"  # 分けた本の目次（.m5b。フォントは .m5bf にまとめたもの）
+MAGIC_FONTS = b"M5BOOK\x00\x06"  # 分けた本のフォント（.m5bf）
 MAGIC_PART = b"M5BOOK\x00\x04"  # 分けた本の中身（.m5b1, .m5b2, …）
 SPLIT_KB = 250  # 分けるときの 1 ファイルの目安
 IMAGE_RE = re.compile(r"\x01(\d+)\x02")
@@ -825,22 +827,27 @@ def pack_part(sections, images, fonts):
     return blob(MAGIC_PART, meta, p.parts), len(imgs)
 
 
-def make_fonts(sections, opt, all_ruby=False, done=None):
-    """sections で使う字のフォントを作る。all_ruby なら、ふりがなが無くても、ふりがな用のフォントを
-    （字の無いものでも）入れる（分けた本は、どのファイルにも同じ並びでフォントを入れるため）。
+def pack_fonts(fonts):
+    """分けた本のフォント（.m5bf）。フォントごとに生の deflate で圧縮する。
+    {"z": 1, "fonts": [{"name", "size", "base"?, "ruby"?, "off", "len"}, …]}（並びは目次の "fonts" と同じ）"""
+    p = Packer()
+    meta = {"z": 1, "fonts": []}
+    for f in fonts:
+        z = deflate_raw(f["data"])
+        e = font_entry(f)
+        e["off"] = p.add(z)
+        e["len"] = len(z)
+        meta["fonts"].append(e)
+    return blob(MAGIC_FONTS, meta, p.parts)
 
-    done（分けた本で、前のファイルまでに入れた字: {"body": set, "ruby": set}）があれば、その字は入れず、
-    入れた字を書き足す（端末はすべてのファイルの字を合わせて使うので、前のファイルにある字は要らない）。
+
+def make_fonts(sections, opt, all_ruby=False):
+    """sections で使う字のフォントを作る。all_ruby なら、ふりがなが無くても、ふりがな用のフォントを
+    （字の無いものでも）入れる（分けた本の目次には、いつも同じ並びでフォントを書くため）。
     戻り値の codes は、sections で使う字すべて。"""
     mode = opt.get("ruby") or "font"
     codes = chars_of([drop_ruby(s) for s in sections])
     rcodes = ruby_chars(sections) if mode == "font" else []
-    all_codes = codes
-    if done is not None:
-        codes = [c for c in codes if c not in done["body"]]
-        rcodes = [c for c in rcodes if c not in done["ruby"]]
-        done["body"].update(codes)
-        done["ruby"].update(rcodes)
     fonts = []
     site = opt.get("site")
     quiet = opt.get("quiet")
@@ -862,7 +869,7 @@ def make_fonts(sections, opt, all_ruby=False, done=None):
             if not quiet:
                 log(f"ふりがな用のフォント {name} {size}（{len(rcodes)} 字）")
             fonts.append({"name": name, "size": size, "ruby": True, "data": make_vlw(rcodes, specs, size, opt["vertical"])})
-    return fonts, all_codes
+    return fonts, codes
 
 
 def convert(path, opt):
@@ -907,16 +914,16 @@ def convert(path, opt):
     entries = None
     font_bytes = 0
     chars = set()
-    q = dict(opt, quiet=True)
-    done = {"body": set(), "ruby": set()}  # 前のファイルまでに入れた字（後ろのファイルには入れない）
+    # フォントは本全体の字で作り、.m5bf に 1 つにまとめる（中身のファイルには入れない）。
+    # 新しい字が増えなければ同じものになるので、送り直さずに済む
+    fonts, codes = make_fonts(book["sections"], opt, all_ruby=True)
+    chars.update(codes)
+    entries = [font_entry(f) for f in fonts]
+    font_bytes = sum(len(f["data"]) for f in fonts)
+    fdata = pack_fonts(fonts)
     for k, (a, b) in enumerate(ranges):
         secs = book["sections"][a:b]
-        fonts, codes = make_fonts(secs, q, all_ruby=True, done=done)
-        chars.update(codes)
-        if entries is None:
-            entries = [font_entry(f) for f in fonts]
-        data, nimg = pack_part(secs, book["images"], fonts)
-        font_bytes += sum(len(f["data"]) for f in fonts)
+        data, nimg = pack_part(secs, book["images"], [])
         files.append((str(k + 1), data))
         parts.append([b - a, nimg, len(data), hashlib.sha256(data).hexdigest()])
         log(f"{k + 1} / {len(ranges)}: 章 {a + 1}〜{b}（{human(len(data))}）")
@@ -927,9 +934,12 @@ def convert(path, opt):
         "writing": book["writing"],
         "ruby": any("\x03" in s for s in book["sections"]),
         "fonts": entries,
+        "fontfile": [len(fdata), hashlib.sha256(fdata).hexdigest()],
         "parts": parts,
     }
+    log(f"フォント: {human(len(fdata))}（.m5bf）")
     files.insert(0, ("", blob(MAGIC_INDEX, meta, [])))
+    files.append(("f", fdata))
     info.update(
         chars=len(chars),
         fonts=len(entries),
@@ -1058,16 +1068,18 @@ def main():
                 raise ValueError("元のファイルと同じ名前になるので、-o で別のフォルダを指定してください")
             for suffix, data in files:
                 Path(str(dest) + suffix).write_bytes(data)
-            # 前に作ったときの、もう要らない中身（.m5b<番号>）を消す
-            k = len(files)
+            # 前に作ったときの、もう要らない中身（.m5b<番号>）と、分けなかったときの .m5bf を消す
+            k = info["parts"] + 1
             while Path(f"{dest}{k}").exists():
                 Path(f"{dest}{k}").unlink()
                 k += 1
+            if not info["parts"] and Path(f"{dest}f").exists():
+                Path(f"{dest}f").unlink()
             shared |= set(info["shared"])
             total = sum(len(d) for _, d in files)
             log(
                 f"できました: {dest}"
-                + (f" と {dest.name}1〜{info['parts']}（{info['parts']} 個に分けました。合わせて " if info["parts"] else "（")
+                + (f" と {dest.name}1〜{info['parts']}・{dest.name}f（{info['parts']} 個に分けました。合わせて " if info["parts"] else "（")
                 + f"{human(total)}。章 {info['sections']}・画像 {info['images']}・"
                 f"字 {info['chars']} 種・" + (f"ふりがな {info['rubies']} 個・" if info["rubies"] else "") + f"フォント {info['fonts']} 個 {human(info['font_bytes'])}）"
             )
