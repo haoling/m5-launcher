@@ -3,6 +3,8 @@
 # GitHub Pages に置いた device/files.json を読み、ランチャー本体（/flash の launcher/ と
 # 内蔵アプリ）を最新にする（/flash/installer.py を使う）。続けて apps/index.json を読み、
 # この端末で動くアプリを microSD の /apps に入れる・更新する・消す。
+# 最後に、リーダーの共通フォント（fonts/index.json）のうち、要るもの（/sd/books の下の .m5b が使うものと、
+# リーダーが /sd/fonts/wanted.json に書いたもの）と、もう入っているものを、microSD の /fonts に取ってくる。
 # ランチャーを更新したときは、終わった後の再起動から新しいランチャーになる。
 #
 # 設定ファイル（microSD）:
@@ -20,6 +22,7 @@
 import hashlib
 import json
 import os
+import struct
 import time
 
 import binascii
@@ -28,6 +31,8 @@ from launcher.console import Console
 
 DEFAULT_REPO = "https://haoling.github.io/m5-launcher/"
 SD_APPS = "/sd/apps"
+SD_FONTS = "/sd/fonts"
+SD_BOOKS = "/sd/books"
 STATE = ".sync.json"  # 同期で入れたアプリの目印（中身は各ファイルのハッシュ）
 
 con = Console(title="アプリ同期")
@@ -273,6 +278,77 @@ def update_launcher(base):
         con.print("ランチャーは最新です (%s)" % version)
 
 
+def m5b_bases(path):
+    """.m5b が使う共通フォントの名前"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+            if head[:8] != b"M5BOOK\x00\x02":
+                return ()
+            (n,) = struct.unpack("<I", head[8:12])
+            meta = json.loads(f.read(n))
+        return [e["base"] for e in meta.get("fonts") or () if e.get("base")]
+    except (OSError, ValueError, KeyError) as e:
+        print("sync: m5b", path, e)
+        return ()
+
+
+def scan_books(d, out, depth=0):
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for name in names:
+        p = d + "/" + name
+        if name.lower().endswith(".m5b"):
+            out.update(m5b_bases(p))
+        elif depth < 4 and not name.startswith(".") and is_dir(p):
+            scan_books(p, out, depth + 1)
+
+
+def sync_fonts(base):
+    """リーダーの共通フォントを /sd/fonts に取ってくる・更新する。"""
+    wanted = set(load_json(SD_FONTS + "/wanted.json", []) or [])
+    need = set(wanted)
+    scan_books(SD_BOOKS, need)
+    state = load_json(SD_FONTS + "/" + STATE, {}) or {}  # ファイル名 → sha256
+    if is_dir(SD_FONTS):
+        need.update(n for n in os.listdir(SD_FONTS) if n.endswith(".vlw"))
+    if not need:
+        return
+    con.print("共通フォントを確認中…")
+    index = fetch_json(base + "fonts/index.json")
+    files = {f["file"]: f for f in index["fonts"]}
+    makedirs(SD_FONTS)
+    got = 0
+    for name in sorted(need):
+        f = files.get(name)
+        if f is None:
+            if name in wanted:
+                con.print("配信元にありません: " + name)
+            continue
+        local = SD_FONTS + "/" + name
+        if state.get(name) == f["sha256"] and exists(local):
+            continue
+        con.print("フォント %s (%d KB)" % (name, f["bytes"] // 1024))
+        try:
+            download(base + "fonts/" + name, local, f["sha256"])
+        except Exception as e:  # noqa: BLE001  1 つ失敗しても残りは続ける
+            con.print("失敗 " + name + ": " + str(e))
+            continue
+        state[name] = f["sha256"]
+        save_json(SD_FONTS + "/" + STATE, state)
+        got += 1
+    # 取れたものと、配信元に無いもの（待っても取れない）は、もう書いておかない
+    left = [n for n in wanted if n in files and not exists(SD_FONTS + "/" + n)]
+    if left != list(wanted):
+        if left:
+            save_json(SD_FONTS + "/wanted.json", left)
+        elif exists(SD_FONTS + "/wanted.json"):
+            os.remove(SD_FONTS + "/wanted.json")
+    con.print("共通フォント: 取得 %d" % got if got else "共通フォントは最新です")
+
+
 def main():
     sd = is_dir("/sd")
     conf = load_json("/sd/config/launcher.json", {}) or {}
@@ -320,6 +396,11 @@ def main():
             rmtree(SD_APPS + "/" + name)
             removed += 1
             con.print("削除 " + name)
+
+    try:
+        sync_fonts(base)
+    except Exception as e:  # noqa: BLE001
+        con.print("共通フォントの同期に失敗: " + str(e))
 
     con.print("")
     con.print("完了: 更新 %d / 削除 %d / 全 %d" % (updated, removed, len(apps)))

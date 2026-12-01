@@ -6,8 +6,10 @@
 # ふりがなは、変換するときに入れたふりがな用のフォント（本文の半分の大きさ）で描く。
 # 無ければ内蔵の 12 ドット（横書きだけ。内蔵フォントは縦書きにできない）。
 # VLW フォントは microSD から読んでメモリに置き、loadFont() に渡す。
-# 共通フォントを使う本（"base" のあるフォント）は、microSD の fonts/ にある共通フォント
-# （JIS 第1水準の字）と、本に入っている残りの字を、読むときに 1 つの VLW に合わせる。
+# 共通フォントを使う本（"base" のあるフォント）は、microSD の /fonts にある共通フォント
+# （Noto の JIS 第1水準の字）と、本に入っている残りの字を、読むときに 1 つの VLW に合わせる。
+# 共通フォントはアプリ同期が配信元から取ってくる。無ければ /fonts/wanted.json に名前を書いておくと、
+# 次のアプリ同期で取ってくる。
 # 本文は ui.page_gfx()（キャンバス）に描くので、フォントもそこに設定する。
 # microSD と画面は同じ SPI バスなので、描いている途中にファイルから字を読ませないため。
 #
@@ -78,9 +80,10 @@ class Vlw:
             self.error = None
             own = self.book.font_data(self.index)
             if self.base:
-                path = find_base(self.book, self.base)
+                path = find_base(self.base)
                 if path is None:
-                    self.error = ["共通フォントがありません", self.base, "（microSD の /fonts に入れてください）"]
+                    want(self.base)
+                    self.error = ["共通フォントがありません", self.base, "アプリ同期で取ってきてください"]
                     raise OSError("no shared font " + self.base)
                 gc.collect()
                 self.data = merge(path, own)
@@ -109,26 +112,41 @@ class Vlw:
             gc.collect()
 
 
-def find_base(book, name):
-    """共通フォントのファイルを探す。本のあるフォルダから順に上へ、fonts/ の中を見る
-    （/sd/books/fonts、/sd/fonts …）。無ければ None。"""
-    d = (getattr(book, "path", "") or "").rsplit("/", 1)[0]
-    while d.startswith("/sd"):
-        p = d + "/fonts/" + name
-        try:
-            os.stat(p)
-            return p
-        except OSError:
-            pass
-        if d == "/sd":
-            break
-        d = d.rsplit("/", 1)[0]
-    p = "/sd/fonts/" + name
+FONTS_DIR = "/sd/fonts"
+WANTED = FONTS_DIR + "/wanted.json"
+
+
+def find_base(name):
+    """共通フォントのパス。無ければ None。"""
+    p = FONTS_DIR + "/" + name
     try:
         os.stat(p)
         return p
     except OSError:
         return None
+
+
+def want(name):
+    """アプリ同期で取ってきてほしい共通フォントとして書いておく。"""
+    import json
+
+    try:
+        with open(WANTED) as f:
+            names = json.load(f)
+    except (OSError, ValueError):
+        names = []
+    if name in names:
+        return
+    names.append(name)
+    try:
+        try:
+            os.mkdir(FONTS_DIR)
+        except OSError:
+            pass
+        with open(WANTED, "w") as f:
+            json.dump(names, f)
+    except OSError as e:
+        print("reader: want font", e)
 
 
 def merge(path, own):
