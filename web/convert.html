@@ -109,8 +109,9 @@
 <pre>pip install pillow pymupdf
 python3 m5book-convert.py book.epub                 # book.m5b ができる（M5Paper 向け）
 python3 m5book-convert.py -d core2 *.txt -o out/    # M5Core2 向けに out/ へ
-python3 m5book-convert.py --vertical --sizes 20,24 novel.txt</pre>
-        <p class="muted">フォントは、指定しなければ OS の明朝・ゴシック（Windows の游明朝・游ゴシック、macOS のヒラギノなど）を探して使います。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
+python3 m5book-convert.py --vertical --sizes 20,24 novel.txt
+python3 m5book-convert.py --family mincho book.epub    # 明朝だけ入れる</pre>
+        <p class="muted">フォントは、指定しなければ OS の明朝・ゴシック（Windows の游明朝・游ゴシック、macOS のヒラギノなど）を探して使います。どちらかだけなら <code>--family mincho</code>（明朝）か <code>--family gothic</code>（ゴシック）。Ubuntu などで見つからないときは <code>sudo apt install fonts-noto-cjk</code> で入ります。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
       </div>
     </details>
   </section>

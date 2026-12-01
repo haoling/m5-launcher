@@ -17,7 +17,8 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   python3 m5book-convert.py -d core2 a.txt b.pdf -o out/  # M5Core2 向けに、out/ へ
   python3 m5book-convert.py --vertical novel.txt          # 縦書き
   python3 m5book-convert.py --sizes 16,24 book.epub       # フォントの大きさ
-  python3 m5book-convert.py --font 明朝=/path/to/mincho.ttf --font ゴシック=gothic.ttc#1 book.txt
+  python3 m5book-convert.py --family mincho book.epub     # 明朝だけ入れる（ゴシックだけなら gothic）
+  python3 m5book-convert.py --font Mincho=/path/to/mincho.ttf --font Gothic=gothic.ttc#1 book.txt
   python3 m5book-convert.py --no-fonts book.txt           # フォントを入れない（端末の内蔵フォントだけ）
 
 フォント:
@@ -25,6 +26,8 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   TTC の中の何番目かは「ファイル#番号」。「名前=ファイル1,ファイル2」のように並べると、
   前のファイルに無い字を後ろのファイルから取る。
   指定しなければ、明朝とゴシックを OS のフォント（Windows・macOS の標準フォントか、fontconfig）から探す。
+  --family mincho（明朝）/ --family gothic（ゴシック）で、探して入れるものをどちらかに絞れる。
+  端末のメニューには「明朝」「ゴシック」と出る。--font と一緒に使うと両方入れる。
 
 できた .m5b を端末へ送るには、送信ページのコマンド版（m5-inbox-send.py send book.m5b）が使える。
 """
@@ -79,6 +82,8 @@ FONT_CANDIDATES = {
     ],
 }
 FC_PATTERNS = {"明朝": "serif:lang=ja", "ゴシック": "sans-serif:lang=ja"}
+# --family に書く名前 → 端末のメニューに出る名前
+FAMILIES = {"mincho": "明朝", "gothic": "ゴシック"}
 
 
 def log(msg):
@@ -508,10 +513,12 @@ def make_vlw(codes, specs, size, vertical=False):
     return bytes(out)
 
 
-def find_fonts():
-    """明朝・ゴシックを OS のフォントから探す"""
+def find_fonts(names=None):
+    """明朝・ゴシック（names を渡せばそのうちのもの）を OS のフォントから探す"""
     found = {}
     for name, cands in FONT_CANDIDATES.items():
+        if names is not None and name not in names:
+            continue
         for c in cands:
             if os.path.exists(c.partition("#")[0]):
                 found[name] = [c]
@@ -605,6 +612,19 @@ def parse_font(arg):
     return name, specs
 
 
+def parse_family(arg):
+    names = []
+    for a in arg.split(","):
+        a = a.strip()
+        if not a:
+            continue
+        name = FAMILIES.get(a.lower())
+        if not name:
+            raise argparse.ArgumentTypeError(f"知らない種類です: {a}（mincho か gothic）")
+        names.append(name)
+    return names
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="テキスト・EPUB・PDF を、リーダーアプリ用の .m5b に変換する",
@@ -617,6 +637,10 @@ def main():
     ap.add_argument("--vertical", action="store_true", help="縦書きにする")
     ap.add_argument("--sizes", help="フォントの大きさ（カンマ区切り。既定 paper 20,24,28 / core2 12,16,20）")
     ap.add_argument("--font", action="append", type=parse_font, metavar="名前=ファイル", help="同梱するフォント（何度でも）")
+    ap.add_argument(
+        "--family", action="append", type=parse_family, metavar="mincho|gothic",
+        help="OS から探して入れるフォント（mincho＝明朝・gothic＝ゴシック。カンマ区切りでも。既定は両方）",
+    )
     ap.add_argument("--no-fonts", action="store_true", help="フォントを同梱しない（端末の内蔵フォントだけで読む）")
     ap.add_argument("--pdf-images", action="store_true", help="PDF はすべてのページを画像にする（図や表が多いとき）")
     args = ap.parse_args()
@@ -628,15 +652,33 @@ def main():
     if any(not 8 <= s <= 64 for s in sizes):
         ap.error("フォントの大きさは 8〜64 にしてください")
 
+    families = None
+    if args.family:
+        families = []
+        for names in args.family:
+            families += [n for n in names if n not in families]
     if args.no_fonts:
+        if args.font or families:
+            ap.error("--no-fonts と --font・--family は一緒に使えません")
         fonts = []
-    elif args.font:
+    elif args.font and not families:
         fonts = args.font
     else:
-        found = find_fonts()
+        found = find_fonts(families)
+        missing = [n for n in (families or []) if n not in found]
+        if missing:
+            ap.error(
+                f"{'・'.join(missing)}のフォントが見つかりません。--font 名前=ファイル で指定してください"
+                "（Ubuntu などは sudo apt install fonts-noto-cjk で入ります）"
+            )
         if not found:
-            ap.error("日本語のフォントが見つかりません。--font 名前=ファイル で指定するか、--no-fonts を付けてください")
-        fonts = list(found.items())
+            ap.error(
+                "日本語のフォントが見つかりません。--font 名前=ファイル で指定するか、--no-fonts を付けてください"
+                "（Ubuntu などは sudo apt install fonts-noto-cjk で入ります）"
+            )
+        # 同じ名前を --font でも指定したら、そちらを使う
+        mine = {name for name, _ in args.font or []}
+        fonts = [(n, found[n]) for n in (families or found) if n not in mine] + (args.font or [])
     for name, specs in fonts:
         try:
             for s in specs:
