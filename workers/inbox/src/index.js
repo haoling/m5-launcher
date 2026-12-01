@@ -14,15 +14,24 @@
 // API（CORS はどこからでも可。クッキーは使わない）:
 //   POST   /api/devices                     {"id", "key", "name", "dest"} 端末を登録する（同じ id と key なら名前・取り込み先の更新）
 //   GET    /api/devices/<id>                {"name", "dest"} 端末の名前と取り込み先（送信ページの表示用）
-//   GET    /api/devices/<id>/files          {"files": [{fid, name, dir, size, t}]} 箱の中身
-//   PUT    /api/devices/<id>/files?name=&dir=  本文をそのままファイルにする → {"fid", "name", "dir", "size", "t", "replaced"}
+//   GET    /api/devices/<id>/files          {"files": [{fid, name, dir, size, t, h}]} 箱の中身（h は中身の SHA-256）
+//   PUT    /api/devices/<id>/files?name=&dir=  本文をそのままファイルにする → {"fid", "name", "dir", "size", "t", "h", "replaced"}
 //                                           同じフォルダ・同じ名前でまだ受け取られていないものは消す（あとから送ったものだけ残す）
+//                                           端末が同じもの（名前と SHA-256 が同じ）を持っているとき（下の have）は、
+//                                           入れずに {"skipped": "device", …}。同じものが箱にあるときは {"skipped": "pending", …}
 //   GET    /api/devices/<id>/files/<fid>    中身（Authorization: Bearer <key> が要る）
 //   DELETE /api/devices/<id>/files/<fid>    消す（送った人の取り消し・端末の受け取り済み）
+//   GET    /api/devices/<id>/have           {"files": {"フォルダ/名前": SHA-256, …}, "t"} 端末が持っているファイル
+//   PUT    /api/devices/<id>/have           {"files": {…}} 端末が知らせる（Authorization: Bearer <key> が要る）
+//                                           分けた本（.m5b と .m5b1, .m5b2, …）だけ。送る側は、同じものを送らずに済む
 //
 // KV のキー:
 //   dev:<id>          {"k": sha256(key), "name", "d": 取り込み先（"books" など。先頭の / なし）, "t"}
-//   f:<id>:<fid>      ファイルの中身。メタデータに {n: 名前, d: フォルダ, s: 大きさ, t: 時刻}
+//   f:<id>:<fid>      ファイルの中身。メタデータに {n: 名前, d: フォルダ, s: 大きさ, t: 時刻, h: SHA-256}
+//   have:<id>         端末が持っているファイル {"files": {"フォルダ/名前": SHA-256}, "t"}（パスは取り込み先から）
+//
+// 分けた本の中身（名前が .m5b1, .m5b2, … で終わるもの）は、箱の件数（MAX_FILES）に数えない
+// （連載中の小説を初めて送ると、数十個になるため）。
 //
 // KV は結果整合なので、入れたファイルが一覧に出るまで・消したファイルが一覧から消えるまで
 // 最大 1 分ほどかかることがある。端末側は受け取った fid を覚えておき、二重に取り込まない。
@@ -31,6 +40,8 @@ const MAX_SIZE = 25 * 1024 * 1024; // KV の値の上限
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; // Crockford の base32
 const ID_RE = /^[0-9A-HJKMNP-TV-Z]{12}$/;
 const FID_RE = /^[a-z0-9]{8,40}$/;
+const PART_RE = /\.m5b\d+$/i; // 分けた本の中身
+const MAX_HAVE = 4000; // 端末が知らせるファイルの数の上限
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -75,10 +86,13 @@ function error(status, message) {
   return json({ error: message }, status);
 }
 
-async function sha256(text) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+async function sha256(data) {
+  if (typeof data === "string") data = new TextEncoder().encode(data);
+  const buf = await crypto.subtle.digest("SHA-256", data);
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+const relPath = (dir, name) => (dir ? dir + "/" + name : name);
 
 function newFid() {
   // 時刻順に並ぶよう、先頭を時刻（36 進数）にする
@@ -121,7 +135,7 @@ async function listFiles(env, id) {
     const r = await env.INBOX.list({ prefix: `f:${id}:`, cursor });
     for (const k of r.keys) {
       const m = k.metadata || {};
-      files.push({ fid: k.name.slice(id.length + 3), name: m.n, dir: m.d || "", size: m.s, t: m.t });
+      files.push({ fid: k.name.slice(id.length + 3), name: m.n, dir: m.d || "", size: m.s, t: m.t, h: m.h });
     }
     cursor = r.list_complete ? null : r.cursor;
   } while (cursor);
@@ -161,18 +175,60 @@ async function upload(request, env, id, dev, url) {
   const files = await listFiles(env, id);
   // 同じフォルダ・同じ名前のものは、新しいほうで置き換えるので数に入れない
   const older = files.filter((f) => f.name === name && f.dir === dir);
-  if (files.length - older.length >= maxFiles) {
+  const isPart = PART_RE.test(name);
+  const counted = files.filter((f) => !PART_RE.test(f.name || ""));
+  // 分けた本の中身は別に数える（多すぎるときだけ断る）
+  if (isPart ? files.length - older.length >= maxFiles * 20 : counted.length - older.length >= maxFiles) {
     return error(429, `箱がいっぱいです（${maxFiles} 件まで）。端末で受け取ってから送ってください`);
+  }
+  const body = await request.arrayBuffer();
+  const h = await sha256(body);
+  // 端末が同じものを持っていれば入れない（箱に残っている、同じ名前の古いものは消す）
+  const have = await env.INBOX.get("have:" + id, { type: "json" });
+  if (have && have.files && have.files[relPath(dir, name)] === h) {
+    await Promise.all(older.map((f) => env.INBOX.delete(`f:${id}:${f.fid}`)));
+    return json({ skipped: "device", name, dir, size, h, replaced: older.length });
+  }
+  // 同じものがもう箱にあれば、それを残す
+  const same = older.find((f) => f.h === h);
+  if (same) {
+    const rest = older.filter((f) => f !== same);
+    await Promise.all(rest.map((f) => env.INBOX.delete(`f:${id}:${f.fid}`)));
+    return json({ skipped: "pending", fid: same.fid, name, dir, size, t: same.t, h, replaced: rest.length });
   }
   const fid = newFid();
   const t = Date.now();
   const ttl = Math.max(1, Number(env.TTL_DAYS || 3)) * 86400;
-  await env.INBOX.put(`f:${id}:${fid}`, await request.arrayBuffer(), {
+  await env.INBOX.put(`f:${id}:${fid}`, body, {
     expirationTtl: ttl,
-    metadata: { n: name, d: dir, s: size, t },
+    metadata: { n: name, d: dir, s: size, t, h },
   });
   await Promise.all(older.map((f) => env.INBOX.delete(`f:${id}:${f.fid}`)));
-  return json({ fid, name, dir, size, t, replaced: older.length }, 201);
+  return json({ fid, name, dir, size, t, h, replaced: older.length }, 201);
+}
+
+// 端末が持っているファイル（分けた本）を覚える。送る側が同じものを送らずに済むように
+async function putHave(request, env, id, dev) {
+  if (!(await authorized(env, request, dev))) return error(403, "受け取り鍵が違います");
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return error(400, "JSON で送ってください");
+  }
+  const files = {};
+  let n = 0;
+  for (const [path, h] of Object.entries((body && body.files) || {})) {
+    if (typeof h !== "string" || !/^[0-9a-f]{64}$/.test(h)) continue;
+    const parts = path.split("/");
+    const name = cleanName(parts.pop());
+    if (!name) continue;
+    if (++n > MAX_HAVE) return error(413, `${MAX_HAVE} 件までです`);
+    files[relPath(cleanDir(parts.join("/")), name)] = h;
+  }
+  const t = Date.now();
+  await env.INBOX.put("have:" + id, JSON.stringify({ files, t }));
+  return json({ ok: true, files: n, t });
 }
 
 async function download(request, env, id, dev, fid) {
@@ -216,6 +272,11 @@ async function handle(request, env) {
 
   if (parts.length === 3) {
     if (method === "GET") return json({ id, name: dev.name, dest: "/" + (dev.d || "books") });
+    return error(405, "使えないメソッドです");
+  }
+  if (parts[3] === "have" && parts.length === 4) {
+    if (method === "GET") return json((await env.INBOX.get("have:" + id, { type: "json" })) || { files: {}, t: 0 });
+    if (method === "PUT") return putHave(request, env, id, dev);
     return error(405, "使えないメソッドです");
   }
   if (parts[3] !== "files") return error(404, "ありません");

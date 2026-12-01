@@ -152,9 +152,69 @@ export function sendFile(dev, blob, name, dir = "", onProgress = () => {}) {
         /* 本文が JSON でないとき */
       }
       if (x.status >= 200 && x.status < 300) resolve(data);
-      else reject(new Error((data && data.error) || `HTTP ${x.status}`));
+      else reject(Object.assign(new Error((data && data.error) || `HTTP ${x.status}`), { status: x.status }));
     };
     x.onerror = () => reject(new Error("送れませんでした（ネットワークのエラー）"));
     x.send(blob);
   });
+}
+
+/** 端末が持っている本（取り込み先からのパス → SHA-256）。古い受け取り箱なら空。 */
+export async function deviceHave(dev) {
+  try {
+    return (await call("GET", base(dev) + "/have")).files || {};
+  } catch {
+    return {};
+  }
+}
+
+export async function sha256Hex(blob) {
+  const buf = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** 分けた本の中身（.m5b1, .m5b2, …）か */
+export const isPart = (name) => /\.m5b\d+$/i.test(name);
+
+/**
+ * 本のファイル（[{ name, blob }]。分けた本なら目次と中身）を送る。中身を先に、目次を最後に送る。
+ * 端末が同じもの（名前と SHA-256 が同じ）を持っているファイルと、同じものが箱にあるファイルは送らない。
+ * 回数制限（429）にかかったら、少し待ってやり直す。log(文) で進み具合を知らせる。
+ * 戻り値: { sent, skipped }
+ */
+export async function sendBook(dev, files, dir = "", log = () => {}) {
+  const have = await deviceHave(dev);
+  const pending = new Map();
+  try {
+    for (const f of await listFiles(dev)) pending.set(`${f.dir || ""}|${f.name}`, f.h);
+  } catch {
+    /* 一覧が取れなくても送れる */
+  }
+  const order = [...files].sort((a, b) => Number(!isPart(a.name)) - Number(!isPart(b.name)));
+  let sent = 0;
+  let skipped = 0;
+  for (const f of order) {
+    const h = await sha256Hex(f.blob);
+    if (have[(dir ? dir + "/" : "") + f.name] === h || pending.get(`${dir}|${f.name}`) === h) {
+      skipped++;
+      continue;
+    }
+    for (let tries = 0; ; tries++) {
+      try {
+        const r = await sendFile(dev, f.blob, f.name, dir);
+        if (r && r.skipped) skipped++;
+        else {
+          sent++;
+          log(`${f.name}（${Math.round(f.blob.size / 1024)} KB）を送りました`);
+          if (!isPart(f.name)) await dropOlder(dev, r).catch(() => {});
+        }
+        break;
+      } catch (e) {
+        if (e.status !== 429 || tries >= 6) throw e;
+        log("回数制限にかかったので、少し待ちます…");
+        await new Promise((r) => setTimeout(r, 15000));
+      }
+    }
+  }
+  return { sent, skipped };
 }

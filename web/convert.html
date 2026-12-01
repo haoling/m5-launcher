@@ -87,6 +87,12 @@
         <div class="label">PDF</div>
         <div class="ctrl"><label class="check" style="padding-top:6px"><input type="checkbox" id="pdfimages"> すべてのページを画像にする（図や表が多いとき）</label></div>
 
+        <div class="label">分ける</div>
+        <div class="ctrl">
+          <label class="check" style="padding-top:6px"><input type="checkbox" id="split"> 250 KB ほどずつのファイルに分ける <small>連載中の小説向け</small></label>
+          <p class="muted">章を頭から順に詰めて、<code>本.m5b</code>（目次）と <code>本.m5b1</code>・<code>本.m5b2</code> …（中身）にします。端末のファイル一覧には <code>.m5b</code> だけが出て、続けて読めます。話が増えても前のファイルは同じものになるので、端末へ送り直すのは目次と後ろのファイルだけで済みます（送るときに、端末と同じものは送りません）。テキストファイルは改ページ（［＃改ページ］など）で章に区切ります。ダウンロードするときは zip にまとめます。</p>
+        </div>
+
         <div class="label">できたら</div>
         <div class="ctrl">
           <select id="sendTo"><option value="">ダウンロードする</option></select>
@@ -126,7 +132,8 @@ python3 m5book-convert.py book.epub                 # book.m5b ができる（M5
 python3 m5book-convert.py -d core2 *.txt -o out/    # M5Core2 向けに out/ へ
 python3 m5book-convert.py --vertical --sizes 20,24 novel.txt
 python3 m5book-convert.py --family mincho book.epub    # 明朝だけ入れる
-python3 m5book-convert.py --no-shared book.txt         # 共通フォントを使わない</pre>
+python3 m5book-convert.py --no-shared book.txt         # 共通フォントを使わない
+python3 m5book-convert.py --split novel.epub           # 250 KB ほどずつに分ける（連載中の小説向け）</pre>
         <p class="muted">フォントは、このページと同じ Noto の明朝・ゴシックを、このサイトから取ってきて使います（<code>~/.cache/m5book-convert/</code> に置いておきます）。どちらかだけなら <code>--family mincho</code>（明朝）か <code>--family gothic</code>（ゴシック）。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。共通フォントを使わないなら <code>--no-shared</code>。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
       </div>
     </details>
@@ -139,8 +146,8 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
 </div></footer>
 
 <script type="module">
-  import { convert, FAMILIES, makeVlw, loadSiteFonts } from "./convert.js";
-  import { loadDevices, sendFile } from "./inbox.js";
+  import { convert, FAMILIES, makeVlw, loadSiteFonts, SPLIT_KB, jszip } from "./convert.js";
+  import { loadDevices, sendBook } from "./inbox.js";
 
   const SIZES = [12, 16, 20, 24, 28, 32];
   const DEFAULT_SIZES = { "540x960": [20, 24, 28], "320x240": [12, 16, 20] };
@@ -164,6 +171,7 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
       ruby: document.querySelector("input[name=ruby]:checked").value,
       pdfImages: $("pdfimages").checked,
       shared: $("shared").checked,
+      split: $("split").checked,
       sendTo: $("sendTo").value,
     };
     try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch {}
@@ -221,6 +229,7 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
   if (prefs.ruby) setRadio("ruby", prefs.ruby);
   if (typeof prefs.pdfImages === "boolean") $("pdfimages").checked = prefs.pdfImages;
   if (typeof prefs.shared === "boolean") $("shared").checked = prefs.shared;
+  if (typeof prefs.split === "boolean") $("split").checked = prefs.split;
   if (prefs.sendTo && devices.some((d) => d.id === prefs.sendTo)) $("sendTo").value = prefs.sendTo;
   const savedFamilies = (prefs.families || []).filter((n) => n in families);
   renderFamilies(savedFamilies.length ? savedFamilies : undefined);
@@ -264,6 +273,7 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
       fonts: [...document.querySelectorAll("#families input:checked")].map((e) => ({ name: e.value, family: families[e.value] })),
       sizes: [...document.querySelectorAll("#sizes input:checked")].map((e) => Number(e.value)),
       shared: $("shared").checked,
+      split: $("split").checked ? SPLIT_KB * 1024 : 0,
     };
 
     for (const file of files) {
@@ -271,15 +281,26 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
       try {
         const t0 = performance.now();
         const r = await convert(file, opt, log);
+        // 分けたときは、ダウンロードは zip にまとめる
+        let dl = r.blob;
+        let dlName = r.name;
+        if (r.files.length > 1) {
+          const JSZip = await jszip();
+          const zip = new JSZip();
+          for (const f of r.files) zip.file(f.name, f.blob);
+          dl = await zip.generateAsync({ type: "blob" });
+          dlName = r.name.replace(/\.m5b$/, "") + ".zip";
+        }
+        const total = r.files.reduce((n, f) => n + f.blob.size, 0);
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(r.blob);
-        a.download = r.name;
-        a.textContent = r.name;
+        a.href = URL.createObjectURL(dl);
+        a.download = dlName;
+        a.textContent = dlName;
         const div = document.createElement("div");
         div.className = "result";
         const meta = document.createElement("span");
         meta.className = "meta";
-        meta.textContent = `${human(r.blob.size)}・章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種${r.info.rubies ? `・ふりがな ${r.info.rubies} 個` : ""}・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}`;
+        meta.textContent = `${r.info.parts ? `${r.info.parts} 個に分けました・合わせて ` : ""}${human(total)}・章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種${r.info.rubies ? `・ふりがな ${r.info.rubies} 個` : ""}・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}`;
         div.append(a, meta);
         $("results").appendChild(div);
         log(`できました（${((performance.now() - t0) / 1000).toFixed(1)} 秒）`);
@@ -287,8 +308,11 @@ python3 m5book-convert.py --no-shared book.txt         # 共通フォントを�
         const dev = devices.find((d) => d.id === $("sendTo").value);
         if (dev) {
           log(`${dev.name || "端末"} へ送っています…`);
-          await sendFile(dev, r.blob, r.name);
-          log("送りました。端末で受け取り箱アプリを起動すると入ります");
+          const { sent, skipped } = await sendBook(dev, r.files, "", log);
+          log(
+            (sent ? "送りました。端末で受け取り箱アプリを起動すると入ります" : "送るものはありませんでした") +
+              (skipped ? `（端末か箱に同じものがあった ${skipped} 個は送りませんでした）` : ""),
+          );
         } else {
           a.click();
         }
