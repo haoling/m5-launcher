@@ -57,7 +57,8 @@ MAGIC_FONTS = b"M5BOOK\x00\x06"  # 分けた本のフォント（.m5bf）
 MAGIC_PART = b"M5BOOK\x00\x04"  # 分けた本の中身
 
 FONT_CACHE = "/sd/fonts/cache"
-MISSING = "（ここから先は、まだ受け取っていません。受け取り箱で受け取ってください）\x0c"
+MISSING = "（ここから先は、%s をまだ受け取っていません。受け取り箱で受け取ってください）\x0c"
+MISSING_SIZE = "（ここから先の %s は、大きさが目次と合いません。受け取り箱で受け取り直してください）\x0c"
 
 
 def _head(f):
@@ -221,6 +222,24 @@ class SplitBook:
             self._ok[k] = ok
         return ok
 
+    def _missing_names(self, k):
+        """k 番目から後ろで、届いていない中身のファイルの名前（.m5b3 など）を並べたもの"""
+        names = [".m5b%d" % (j + 1) for j in range(k, len(self.parts)) if not self.has_part(j)]
+        if len(names) > 4:
+            names = names[:4] + ["ほか %d 個" % (len(names) - 4)]
+        return "・".join(names)
+
+    def missing_page(self, k):
+        """k 番目の中身のファイルが無いときのページ。何番目のファイルが足りないかを書く"""
+        try:
+            os.stat(self.part_path(k))
+            size_bad = True
+        except OSError:
+            size_bad = False
+        if size_bad:
+            return (MISSING_SIZE % (".m5b%d" % (k + 1))).encode()
+        return (MISSING % self._missing_names(k)).encode()
+
     def _part(self, k):
         if self._cur is not None and self._cur[0] == k:
             return self._cur[1]
@@ -247,7 +266,7 @@ class SplitBook:
         k = self._find(self.starts, i)
         p = self._part(k)
         if p is None:
-            return MISSING.encode()
+            return self.missing_page(k)
         data = p.section(i - self.starts[k])
         base = self.img_starts[k]
         if base and b"\x01" in data:
@@ -275,7 +294,7 @@ class SplitBook:
         k = self._find(self.starts, i)
         p = self._part(k)
         if p is None:
-            return "（まだ受け取っていません）".encode()
+            return ("（.m5b%d をまだ受け取っていません）" % (k + 1)).encode()
         return p.section(i - self.starts[k], n)
 
     def image(self, ref):
