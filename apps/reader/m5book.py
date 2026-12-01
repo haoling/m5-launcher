@@ -25,12 +25,14 @@
 # 分けた本（連載中の小説など。変換するときに「分ける」を選んだもの）
 #   本.m5b（目次）と、本.m5b1・本.m5b2 …（中身）に分かれている。ファイル一覧には .m5b だけが出る。
 #   話が増えても前のファイルは同じままなので、端末へ送り直すのは目次と後ろのファイルだけで済む。
-#   目次: "M5BOOK" 00 03、見出しの長さ、見出し（JSON）。中身は無い
+#   目次: "M5BOOK" 00 05（中身の本文が圧縮してあるもの。00 03 は圧縮していない前の版）、見出しの長さ、
+#         見出し（JSON）。中身は無い
 #     {"title", "rtl", "source", "writing", "ruby"（上と同じ）,
 #      "fonts": [{"name", "size", "base"?, "ruby"?}, …]  フォントの並び（中身のファイルにも同じ並びで入っている）
 #      "parts": [[章の数, 画像の数, ファイルの大きさ, SHA-256], …]}  中身のファイル（1 つ目が 本.m5b1）
 #   中身: "M5BOOK" 00 04、見出しの長さ、見出し（JSON）、中身
-#     {"sections": [[位置, 長さ], …], "images": [[位置, 長さ, 幅, 高さ], …],
+#     {"z": 1（章の本文を 1 章ずつ生の deflate（窓 32 KB）で圧縮してある。無ければ圧縮していない）,
+#      "sections": [[位置, 長さ], …], "images": [[位置, 長さ, 幅, 高さ], …],
 #      "fonts": [[位置, 長さ], …]}   このファイルの章で使う字のうち、前のファイルに無い字だけのフォント
 #                                     （目次の "fonts" の並び。読むときは、すべてのファイルの字を合わせて使う）
 #     本文の中の画像番号は、このファイルの中での番号
@@ -45,7 +47,8 @@ import struct
 
 MAGIC = b"M5BOOK\x00\x01"
 MAGIC2 = b"M5BOOK\x00\x02"  # 共通フォントを使う本
-MAGIC_INDEX = b"M5BOOK\x00\x03"  # 分けた本の目次
+MAGIC_INDEX = b"M5BOOK\x00\x03"  # 分けた本の目次（中身の本文を圧縮していない、前の版）
+MAGIC_INDEX_Z = b"M5BOOK\x00\x05"  # 分けた本の目次（中身の本文を圧縮してある）
 MAGIC_PART = b"M5BOOK\x00\x04"  # 分けた本の中身
 
 FONT_CACHE = "/sd/fonts/cache"
@@ -65,7 +68,7 @@ def open_book(path):
     f = open(path, "rb")
     try:
         magic, meta, base = _head(f)
-        if magic == MAGIC_INDEX:
+        if magic in (MAGIC_INDEX, MAGIC_INDEX_Z):
             f.close()
             return SplitBook(path, meta)
         if magic == MAGIC_PART:
@@ -134,6 +137,7 @@ class Part:
         self.sections = meta.get("sections") or []
         self.images = meta.get("images") or []
         self.fonts = meta.get("fonts") or []
+        self.z = bool(meta.get("z"))  # 章の本文が圧縮してあるか
 
     def _read(self, off, length):
         self.f.seek(self.base + off)
@@ -141,7 +145,12 @@ class Part:
 
     def section(self, i):
         e = self.sections[i]
-        return self._read(e[0], e[1])
+        data = self._read(e[0], e[1])
+        if self.z:
+            import zipr
+
+            data = zipr.inflate(data, True)
+        return data
 
     def image(self, i):
         e = self.images[i]

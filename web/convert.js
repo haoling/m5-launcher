@@ -637,7 +637,7 @@ export function makeVlw(codes, family, size, vertical = false) {
 
 // ---------------------------------------------------------------- まとめる
 
-const MAGIC_INDEX = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x03]); // 分けた本の目次（.m5b）
+const MAGIC_INDEX = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x05]); // 分けた本の目次（.m5b。中身の本文を圧縮したもの）
 const MAGIC_PART = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x04]); // 分けた本の中身（.m5b1, .m5b2, …）
 export const SPLIT_KB = 250; // 分けるときの 1 ファイルの目安
 const IMAGE_RE = /\x01(\d+)\x02/g;
@@ -724,12 +724,19 @@ function splitRanges(book, target) {
   return out;
 }
 
-// 分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す
-function packPart(sections, images, fonts) {
+// 生の deflate（端末は 1 章ずつ戻す）
+async function deflateRaw(bytes) {
+  const s = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+
+// 分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す。
+// 章の本文は 1 章ずつ圧縮する（日本語の文章は 3 分の 1 ほどになる）
+async function packPart(sections, images, fonts) {
   const p = packer();
   const local = new Map();
   const imgs = [];
-  const meta = { sections: [], images: [], fonts: [] };
+  const meta = { z: 1, sections: [], images: [], fonts: [] };
   for (const s of sections) {
     const t = s.replace(IMAGE_RE, (m, n) => {
       const g = Number(n);
@@ -739,7 +746,7 @@ function packPart(sections, images, fonts) {
       }
       return "\x01" + local.get(g) + "\x02";
     });
-    const b = enc.encode(t);
+    const b = await deflateRaw(enc.encode(t));
     meta.sections.push([p.add(b), b.length]);
   }
   for (const im of imgs) meta.images.push([p.add(im.data), im.data.length, im.w, im.h]);
@@ -850,7 +857,7 @@ export async function convert(file, opt, log = () => {}) {
       const { fonts, codes } = await makeFonts(secs, opt, site, null, true, done);
       codes.forEach((c) => chars.add(c));
       entries ||= fonts.map(fontEntry);
-      const part = packPart(secs, book.images, fonts);
+      const part = await packPart(secs, book.images, fonts);
       fontBytes += fonts.reduce((n, f) => n + f.data.length, 0);
       const data = new Uint8Array(await part.blob.arrayBuffer());
       const sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((x) => x.toString(16).padStart(2, "0")).join("");

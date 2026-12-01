@@ -35,7 +35,8 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   章を頭から順に詰めていき、目安の大きさ（既定 250 KB）を超えたら次のファイルにする（章の途中では切らない）。
   novel.m5b（目次）と novel.m5b1, novel.m5b2, … （中身）ができる。リーダーのファイル一覧には .m5b だけが出て、
   読むと .m5b1 → .m5b2 … と続けて読める。中身のファイルには、そのファイルで使う字のうち、前のファイルに
-  無い字のフォントだけを入れる（端末はすべてのファイルの字を合わせて使う）。
+  無い字のフォントだけを入れる（端末はすべてのファイルの字を合わせて使う）。中身のファイルの本文は 1 章ずつ
+  deflate で圧縮する（日本語の文章は 3 分の 1 ほどになる。分ける大きさは、圧縮する前の本文で数える）。
   前の章が変わらなければ、何度変換しても前のファイルは同じものになるので、話が増えたときに送り直すのは
   目次と最後のファイル（と新しくできたファイル）だけで済む（m5-inbox-send.py send novel.m5b が、端末に
   同じものがあるファイルは送らない）。テキストファイルは、改ページ（［＃改ページ］など）で章に区切る。
@@ -80,6 +81,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 
 try:
@@ -705,7 +707,7 @@ def _glyph(chain, code, size, vertical, S, ox, base, bl, ascent):
 
 # ---------------------------------------------------------------- まとめる
 
-MAGIC_INDEX = b"M5BOOK\x00\x03"  # 分けた本の目次（.m5b）
+MAGIC_INDEX = b"M5BOOK\x00\x05"  # 分けた本の目次（.m5b。中身の本文を圧縮したもの）
 MAGIC_PART = b"M5BOOK\x00\x04"  # 分けた本の中身（.m5b1, .m5b2, …）
 SPLIT_KB = 250  # 分けるときの 1 ファイルの目安
 IMAGE_RE = re.compile(r"\x01(\d+)\x02")
@@ -792,8 +794,15 @@ def split_ranges(book, target):
     return out
 
 
+def deflate_raw(data):
+    """生の deflate（窓 32 KB）。端末は 1 章ずつ戻す"""
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return c.compress(data) + c.flush()
+
+
 def pack_part(sections, images, fonts):
-    """分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す"""
+    """分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す。
+    章の本文は 1 章ずつ圧縮する（日本語の文章は 3 分の 1 ほどになる）"""
     p = Packer()
     local = {}
     imgs = []
@@ -805,9 +814,9 @@ def pack_part(sections, images, fonts):
             imgs.append(images[g])
         return "\x01%d\x02" % local[g]
 
-    meta = {"sections": [], "images": [], "fonts": []}
+    meta = {"z": 1, "sections": [], "images": [], "fonts": []}
     for s in sections:
-        b = IMAGE_RE.sub(renum, s).encode("utf-8")
+        b = deflate_raw(IMAGE_RE.sub(renum, s).encode("utf-8"))
         meta["sections"].append([p.add(b), len(b)])
     for im in imgs:
         meta["images"].append([p.add(im["data"]), len(im["data"]), im["w"], im["h"]])

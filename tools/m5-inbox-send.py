@@ -194,7 +194,7 @@ def split_parts(path):
     try:
         with open(path, "rb") as f:
             head = f.read(12)
-            if head[:8] != b"M5BOOK\x00\x03":
+            if head[:8] not in (b"M5BOOK\x00\x03", b"M5BOOK\x00\x05"):
                 return None
             (n,) = struct.unpack("<I", head[8:12])
             meta = json.loads(f.read(n).decode("utf-8"))

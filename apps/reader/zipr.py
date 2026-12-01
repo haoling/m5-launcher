@@ -11,8 +11,10 @@ try:
 
     def inflate(data, raw=False):
         """deflate を戻す。raw=True なら生の deflate、False なら zlib 形式。"""
-        fmt = _deflate.RAW if raw else _deflate.AUTO
-        return _deflate.DeflateIO(io.BytesIO(data), fmt).read()
+        # 生の deflate は窓の大きさが分からないので、いちばん大きい 32 KB にしておく
+        if raw:
+            return _deflate.DeflateIO(io.BytesIO(data), _deflate.RAW, 15).read()
+        return _deflate.DeflateIO(io.BytesIO(data), _deflate.AUTO).read()
 
 except ImportError:  # CPython（テスト用）
     import zlib
