@@ -237,6 +237,14 @@ def sync_app(base, app):
         if path not in new and exists(d + "/" + path):
             os.remove(d + "/" + path)
             changed += 1
+    # .mpy で配られているモジュールの .py が残っていると、import でそちらが先に使われるので消す
+    # （開発中に tools/push.sh で .py を入れた後など）
+    for path in new:
+        if path.endswith(".mpy"):
+            py = path[:-4] + ".py"
+            if py not in new and exists(d + "/" + py):
+                os.remove(d + "/" + py)
+                changed += 1
     save_json(d + "/" + STATE, {"version": app.get("version"), "files": new})
     return changed
 

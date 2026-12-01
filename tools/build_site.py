@@ -6,7 +6,7 @@
   m5-inbox-send.py          受け取り箱へ送るコマンド（tools/ から。送信ページからダウンロードする）
   m5book-convert.py         本を .m5b に変換するコマンド（tools/ から。変換ページからダウンロードする）
   apps/index.json           配信するアプリの一覧（同期アプリが読む）
-  apps/<id>/...             アプリのファイル
+  apps/<id>/...             アプリのファイル（大きいモジュールは .mpy にコンパイルしたもの。下を参照）
   firmware/<device>/        ファーム（firmware.bin、0x0 から書く）
   firmware/info.json        ファームの有無と版（ページ表示用）
   device/files.json         ランチャー（/flash に入るファイル）の一覧（端末の初回起動・アプリ同期・
@@ -15,6 +15,12 @@
 
 使い方:
   python3 tools/build_site.py --firmware-dir build/firmware --out _site
+
+配信するアプリ（builtin でないもの）の .py のうち、MPY_MIN_SIZE 以上で起動ファイルでないものは、
+mpy-cross で .mpy にコンパイルして配る（端末で import するときのコンパイルの時間とメモリを省く）。
+mpy-cross はファームの MicroPython と同じ版が要る（tools/mpy-cross-version.txt。pip の mpy-cross。
+firmware/uiflow-version.txt を上げたら、UIFlow2 の micropython サブモジュールの版に合わせて上げる）。
+--no-mpy なら .py のまま配る。
 """
 
 import argparse
@@ -23,6 +29,7 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -34,6 +41,11 @@ DEVICES = {
 # 端末側でそのまま URL やパスに使うので、ファイル名は ASCII に限る
 SAFE_PATH = re.compile(r"^[A-Za-z0-9._\-/]+$")
 SKIP = {"__pycache__", ".DS_Store"}
+# これ以上の大きさの .py を .mpy にする（バイト）
+MPY_MIN_SIZE = 12 * 1024
+# ネイティブコード（@micropython.native など）は -march が要り、端末の CPU に縛られるので .py のまま
+NATIVE = re.compile(r"micropython\.(native|viper|asm_)|@native\b|@viper\b")
+MPY_CROSS_VERSION = (ROOT / "tools" / "mpy-cross-version.txt").read_text().strip()
 
 
 def fail(msg):
@@ -76,7 +88,36 @@ def load_app(app_dir):
     return app_id, meta, files
 
 
-def build_apps(out):
+def find_mpy_cross(cmd):
+    """mpy-cross を探し、ファームの MicroPython と同じ版かを確かめる。"""
+    exe = shutil.which(cmd)
+    if not exe:
+        fail(
+            f"mpy-cross が見つかりません（pip install mpy-cross=={MPY_CROSS_VERSION}、"
+            "または --no-mpy で .py のまま配る）"
+        )
+    out = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True).stdout
+    want = "v" + MPY_CROSS_VERSION.split(".post")[0] + " "
+    if want not in out:
+        fail(f"mpy-cross の版がファームと違います（{MPY_CROSS_VERSION} が要る）: {out.strip()}")
+    return exe
+
+
+def should_compile(app_dir, meta, path):
+    if not path.endswith(".py") or path == meta.get("entry", "main.py"):
+        return False
+    src = app_dir / path
+    if src.stat().st_size < MPY_MIN_SIZE:
+        return False
+    return not NATIVE.search(src.read_text(encoding="utf-8"))
+
+
+def compile_mpy(mpy_cross, src, rel, dest):
+    # -s はトレースバックに出るファイル名（.py の名前のままにしておく）
+    subprocess.run([mpy_cross, "-s", rel, "-o", str(dest), str(src)], check=True)
+
+
+def build_apps(out, mpy_cross):
     apps = []
     for app_dir in sorted((ROOT / "apps").iterdir()):
         if not (app_dir / "app.json").exists():
@@ -85,9 +126,15 @@ def build_apps(out):
         if meta.get("builtin"):
             continue  # ファームに同梱するアプリは配信しない
         dest = out / "apps" / app_id
-        for f in files:
+        for i, f in enumerate(files):
             (dest / f["path"]).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(app_dir / f["path"], dest / f["path"])
+            if mpy_cross and should_compile(app_dir, meta, f["path"]):
+                rel = f["path"][:-3] + ".mpy"
+                compile_mpy(mpy_cross, app_dir / f["path"], f["path"], dest / rel)
+                files[i] = {"path": rel, "sha256": sha256(dest / rel), "size": (dest / rel).stat().st_size}
+                print(f"  mpy: {app_id}/{f['path']} {f['size']} -> {files[i]['size']} bytes")
+            else:
+                shutil.copy2(app_dir / f["path"], dest / f["path"])
         entry = {"id": app_id}
         for key in ("name", "description", "version", "devices", "order", "icon"):
             if key in meta:
@@ -164,8 +211,11 @@ def main():
     ap.add_argument("--out", default="_site")
     ap.add_argument("--firmware-dir", help="core2.bin / paper.bin を置いたディレクトリ")
     ap.add_argument("--version", default="dev")
+    ap.add_argument("--mpy-cross", default="mpy-cross", help="mpy-cross のコマンド")
+    ap.add_argument("--no-mpy", action="store_true", help=".mpy にコンパイルせず .py のまま配る")
     args = ap.parse_args()
 
+    mpy_cross = None if args.no_mpy else find_mpy_cross(args.mpy_cross)
     out = Path(args.out)
     if out.exists():
         shutil.rmtree(out)
@@ -173,7 +223,7 @@ def main():
     (out / ".nojekyll").write_text("")
     for name in ("m5-inbox-send.py", "m5book-convert.py"):
         shutil.copy2(ROOT / "tools" / name, out / name)
-    build_apps(out)
+    build_apps(out, mpy_cross)
     build_device(out, args.version)
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
 
