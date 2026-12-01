@@ -35,9 +35,8 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   章を頭から順に詰めていき、目安の大きさ（既定 250 KB）を超えたら次のファイルにする（章の途中では切らない）。
   novel.m5b（目次）と novel.m5b1, novel.m5b2, … （中身）ができる。リーダーのファイル一覧には .m5b だけが出て、
   読むと .m5b1 → .m5b2 … と続けて読める。フォント（本全体で使う字のうち、共通フォントに無い字）は
-  novel.m5bf に 1 つにまとめ（フォントごとに deflate で圧縮）、中身のファイルには入れない。
-  novel.m5bf は、新しい字が増えたときだけ変わる。中身のファイルの本文は 1 章ずつ deflate で圧縮する
-  （日本語の文章は 3 分の 1 ほどになる。分ける大きさは、圧縮する前の本文で数える）。
+  novel.m5bf に 1 つにまとめ、中身のファイルには入れない。novel.m5bf は、新しい字が増えたときだけ変わる。
+  ファイルは圧縮しない（送るときに圧縮する）。
   前の章が変わらなければ、何度変換しても前のファイルは同じものになるので、話が増えたときに送り直すのは
   目次と最後のファイル（と新しくできたファイル、新しい字が増えたら .m5bf）だけで済む（m5-inbox-send.py send novel.m5b が、端末に
   同じものがあるファイルは送らない）。テキストファイルは、改ページ（［＃改ページ］など）で章に区切る。
@@ -82,7 +81,6 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
-import zlib
 from pathlib import Path
 
 try:
@@ -708,7 +706,7 @@ def _glyph(chain, code, size, vertical, S, ox, base, bl, ascent):
 
 # ---------------------------------------------------------------- まとめる
 
-MAGIC_INDEX = b"M5BOOK\x00\x07"  # 分けた本の目次（.m5b。フォントは .m5bf にまとめたもの）
+MAGIC_INDEX = b"M5BOOK\x00\x08"  # 分けた本の目次（.m5b。フォントは .m5bf にまとめたもの。圧縮しない）
 MAGIC_FONTS = b"M5BOOK\x00\x06"  # 分けた本のフォント（.m5bf）
 MAGIC_PART = b"M5BOOK\x00\x04"  # 分けた本の中身（.m5b1, .m5b2, …）
 SPLIT_KB = 250  # 分けるときの 1 ファイルの目安
@@ -796,15 +794,8 @@ def split_ranges(book, target):
     return out
 
 
-def deflate_raw(data):
-    """生の deflate（窓 32 KB）。端末は 1 章ずつ戻す"""
-    c = zlib.compressobj(9, zlib.DEFLATED, -15)
-    return c.compress(data) + c.flush()
-
-
 def pack_part(sections, images, fonts):
-    """分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す。
-    章の本文は 1 章ずつ圧縮する（日本語の文章は 3 分の 1 ほどになる）"""
+    """分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す"""
     p = Packer()
     local = {}
     imgs = []
@@ -816,9 +807,9 @@ def pack_part(sections, images, fonts):
             imgs.append(images[g])
         return "\x01%d\x02" % local[g]
 
-    meta = {"z": 1, "sections": [], "images": [], "fonts": []}
+    meta = {"sections": [], "images": [], "fonts": []}
     for s in sections:
-        b = deflate_raw(IMAGE_RE.sub(renum, s).encode("utf-8"))
+        b = IMAGE_RE.sub(renum, s).encode("utf-8")
         meta["sections"].append([p.add(b), len(b)])
     for im in imgs:
         meta["images"].append([p.add(im["data"]), len(im["data"]), im["w"], im["h"]])
@@ -828,17 +819,14 @@ def pack_part(sections, images, fonts):
 
 
 def pack_fonts(fonts):
-    """分けた本のフォント（.m5bf）。フォントごとに生の deflate で圧縮する。
-    {"z": 1, "fonts": [{"name", "size", "base"?, "ruby"?, "off", "len", "raw"}, …]}（並びは目次の "fonts" と同じ）
-    "raw" は戻した後の大きさ（端末は、戻したものが合っているかを確かめる）"""
+    """分けた本のフォント（.m5bf）。
+    {"fonts": [{"name", "size", "base"?, "ruby"?, "off", "len"}, …]}（並びは目次の "fonts" と同じ）"""
     p = Packer()
-    meta = {"z": 1, "fonts": []}
+    meta = {"fonts": []}
     for f in fonts:
-        z = deflate_raw(f["data"])
         e = font_entry(f)
-        e["off"] = p.add(z)
-        e["len"] = len(z)
-        e["raw"] = len(f["data"])
+        e["off"] = p.add(f["data"])
+        e["len"] = len(f["data"])
         meta["fonts"].append(e)
     return blob(MAGIC_FONTS, meta, p.parts)
 

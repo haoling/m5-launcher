@@ -637,7 +637,7 @@ export function makeVlw(codes, family, size, vertical = false) {
 
 // ---------------------------------------------------------------- まとめる
 
-const MAGIC_INDEX = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x07]); // 分けた本の目次（.m5b。フォントは .m5bf にまとめたもの）
+const MAGIC_INDEX = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x08]); // 分けた本の目次（.m5b。フォントは .m5bf にまとめたもの。圧縮しない）
 const MAGIC_FONTS = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x06]); // 分けた本のフォント（.m5bf）
 const MAGIC_PART = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x04]); // 分けた本の中身（.m5b1, .m5b2, …）
 export const SPLIT_KB = 250; // 分けるときの 1 ファイルの目安
@@ -725,19 +725,12 @@ function splitRanges(book, target) {
   return out;
 }
 
-// 生の deflate（端末は 1 章ずつ戻す）
-async function deflateRaw(bytes) {
-  const s = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(s).arrayBuffer());
-}
-
-// 分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す。
-// 章の本文は 1 章ずつ圧縮する（日本語の文章は 3 分の 1 ほどになる）
+// 分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す
 async function packPart(sections, images, fonts) {
   const p = packer();
   const local = new Map();
   const imgs = [];
-  const meta = { z: 1, sections: [], images: [], fonts: [] };
+  const meta = { sections: [], images: [], fonts: [] };
   for (const s of sections) {
     const t = s.replace(IMAGE_RE, (m, n) => {
       const g = Number(n);
@@ -747,7 +740,7 @@ async function packPart(sections, images, fonts) {
       }
       return "\x01" + local.get(g) + "\x02";
     });
-    const b = await deflateRaw(enc.encode(t));
+    const b = enc.encode(t);
     meta.sections.push([p.add(b), b.length]);
   }
   for (const im of imgs) meta.images.push([p.add(im.data), im.data.length, im.w, im.h]);
@@ -755,15 +748,11 @@ async function packPart(sections, images, fonts) {
   return { blob: blobOf(MAGIC_PART, meta, p.parts), images: imgs.length };
 }
 
-// 分けた本のフォント（.m5bf）。フォントごとに生の deflate で圧縮する。並びは目次の "fonts" と同じ
+// 分けた本のフォント（.m5bf）。並びは目次の "fonts" と同じ
 async function packFonts(fonts) {
   const p = packer();
-  const meta = { z: 1, fonts: [] };
-  for (const f of fonts) {
-    const z = await deflateRaw(f.data);
-    // raw は戻した後の大きさ（端末は、戻したものが合っているかを確かめる）
-    meta.fonts.push({ ...fontEntry(f), off: p.add(z), len: z.length, raw: f.data.length });
-  }
+  const meta = { fonts: [] };
+  for (const f of fonts) meta.fonts.push({ ...fontEntry(f), off: p.add(f.data), len: f.data.length });
   return blobOf(MAGIC_FONTS, meta, p.parts);
 }
 

@@ -25,23 +25,21 @@
 # 分けた本（連載中の小説など。変換するときに「分ける」を選んだもの）
 #   本.m5b（目次）と、本.m5b1・本.m5b2 …（中身）に分かれている。ファイル一覧には .m5b だけが出る。
 #   話が増えても前のファイルは同じままなので、端末へ送り直すのは目次と後ろのファイルだけで済む。
-#   目次: "M5BOOK" 00 05（中身の本文が圧縮してあるもの。00 03 は圧縮していない前の版）、見出しの長さ、
-#         見出し（JSON）。中身は無い
+#   目次: "M5BOOK" 00 08（フォントを 本.m5bf にまとめたもの。00 03 はフォントが中身のファイルに
+#         分かれている前の版）、見出しの長さ、見出し（JSON）。中身は無い。ファイルは圧縮しない（送るときに圧縮する）。
+#         圧縮していた版（00 05・00 07）は読まない（変換し直してもらう）
 #     {"title", "rtl", "source", "writing", "ruby"（上と同じ）,
-#      "fonts": [{"name", "size", "base"?, "ruby"?}, …]  フォントの並び（中身のファイルにも同じ並びで入っている）
+#      "fonts": [{"name", "size", "base"?, "ruby"?}, …]  フォントの並び（本.m5bf・前の版は中身のファイルに同じ並びで入っている）
+#      "fontfile": [大きさ, SHA-256]                    本.m5bf（00 08 だけ）
 #      "parts": [[章の数, 画像の数, ファイルの大きさ, SHA-256], …]}  中身のファイル（1 つ目が 本.m5b1）
 #   中身: "M5BOOK" 00 04、見出しの長さ、見出し（JSON）、中身
-#     {"z": 1（章の本文を 1 章ずつ生の deflate（窓 32 KB）で圧縮してある。無ければ圧縮していない）,
-#      "sections": [[位置, 長さ], …], "images": [[位置, 長さ, 幅, 高さ], …],
-#      "fonts": [[位置, 長さ], …]}   このファイルの章で使う字のうち、前のファイルに無い字だけのフォント
+#     {"sections": [[位置, 長さ], …], "images": [[位置, 長さ, 幅, 高さ], …],
+#      "fonts": [[位置, 長さ], …]}   前の版（00 03）だけ: このファイルの章で使う字のフォント
 #                                     （目次の "fonts" の並び。読むときは、すべてのファイルの字を合わせて使う）
 #     本文の中の画像番号は、このファイルの中での番号
-#   目次 00 07 の本は、フォントを 本.m5bf に 1 つにまとめてある（中身のファイルにはフォントが無い）。
-#     目次の "fontfile": [大きさ, SHA-256]。本.m5bf: "M5BOOK" 00 06、見出しの長さ、
-#     見出し {"z": 1（フォントごとに生の deflate で圧縮）, "fonts": [{"name", "size", …, "off", "len", "raw"}, …]}、中身
-#     "raw" は戻した後の大きさ（戻したものが合っているかを確かめる）。戻したものは FONT_CACHE に残し、
-#     フォントとしてはいつも（初めても）そこから 1 回で読む（.m5bf の SHA-256 が変われば戻し直す）
-#   読むときは、目次の章の通し番号で中身のファイルを渡り歩く。前の版（目次 00 03・00 05）の本は、
+#   本.m5bf: "M5BOOK" 00 06、見出しの長さ、見出し {"fonts": [{"name", "size", …, "off", "len"}, …]}、中身。
+#     フォントは、使うものだけを長さを決めて 1 回で読む（分けていない本と同じ）
+#   読むときは、目次の章の通し番号で中身のファイルを渡り歩く。前の版（目次 00 03）の本は、
 #   フォントが中身のファイルに分かれているので、すべての中身のファイルの字を合わせたものを microSD に
 #   残しておき（FONT_CACHE）、次からはそれを読む。中身のファイルが増えたり変わったりしたら、その字だけを足す。
 #   まだ届いていない・大きさの合わない中身のファイルの章は、そのことを書いたページにする。
@@ -52,9 +50,9 @@ import struct
 
 MAGIC = b"M5BOOK\x00\x01"
 MAGIC2 = b"M5BOOK\x00\x02"  # 共通フォントを使う本
-MAGIC_INDEX = b"M5BOOK\x00\x03"  # 分けた本の目次（中身の本文を圧縮していない、前の版）
-MAGIC_INDEX_Z = b"M5BOOK\x00\x05"  # 分けた本の目次（中身の本文を圧縮してある）
-MAGIC_INDEX_F = b"M5BOOK\x00\x07"  # 分けた本の目次（フォントを .m5bf にまとめてある）
+MAGIC_INDEX = b"M5BOOK\x00\x03"  # 分けた本の目次（フォントが中身のファイルに分かれている、前の版）
+MAGIC_INDEX_F = b"M5BOOK\x00\x08"  # 分けた本の目次（フォントを .m5bf にまとめてある）
+OLD_COMPRESSED = (b"M5BOOK\x00\x05", b"M5BOOK\x00\x07")  # 中身を圧縮していた版（読まない）
 MAGIC_FONTS = b"M5BOOK\x00\x06"  # 分けた本のフォント（.m5bf）
 MAGIC_PART = b"M5BOOK\x00\x04"  # 分けた本の中身
 
@@ -75,7 +73,9 @@ def open_book(path):
     f = open(path, "rb")
     try:
         magic, meta, base = _head(f)
-        if magic in (MAGIC_INDEX, MAGIC_INDEX_Z, MAGIC_INDEX_F):
+        if magic in OLD_COMPRESSED:
+            raise ValueError("前の版の変換で作った本です（変換し直してください）")
+        if magic in (MAGIC_INDEX, MAGIC_INDEX_F):
             f.close()
             return SplitBook(path, meta)
         if magic == MAGIC_PART:
@@ -144,7 +144,6 @@ class Part:
         self.sections = meta.get("sections") or []
         self.images = meta.get("images") or []
         self.fonts = meta.get("fonts") or []
-        self.z = bool(meta.get("z"))  # 章の本文が圧縮してあるか
 
     def _read(self, off, length):
         self.f.seek(self.base + off)
@@ -152,12 +151,7 @@ class Part:
 
     def section(self, i):
         e = self.sections[i]
-        data = self._read(e[0], e[1])
-        if self.z:
-            import zipr
-
-            data = zipr.inflate(data, True)
-        return data
+        return self._read(e[0], e[1])
 
     def image(self, i):
         e = self.images[i]
@@ -294,7 +288,7 @@ class SplitBook:
         return self._union_data(i)
 
     def _fontfile_data(self, i):
-        """i 番目のフォントを .m5bf から読む（圧縮してあれば戻す）。"""
+        """i 番目のフォントを .m5bf から、長さを決めて 1 回で読む。"""
         path = self.path + "f"
         try:
             size = os.stat(path)[6]
@@ -308,62 +302,7 @@ class SplitBook:
                 raise ValueError("この本のフォント（.m5bf）が壊れています")
             e = meta["fonts"][i]
             f.seek(base + e["off"])
-            if meta.get("z"):
-                # 戻したものは microSD に残し、フォントとしてはいつも（初めても）そこから読む。
-                # 戻すときは 32 KB ずつ書くだけなので、大きなメモリを取るのは、残したものを
-                # 長さを決めて 1 回で読むときだけ（分けていない本と同じ）
-                import fonts
-
-                key = ("%s|%d" % (self.fontfile[1], i)).encode()
-                cpath = self._raw_cache_path(i)
-                data = fonts._load_merged(cpath, key)
-                if data is not None:
-                    return data
-                self._inflate_cache(f, cpath, key, e.get("raw"))
-                f.close()
-                import gc
-
-                gc.collect()
-                data = fonts._load_merged(cpath, key)
-                if data is None:
-                    raise OSError("この本のフォントを microSD に書けませんでした")
-                return data
             return f.read(e["len"])
-
-    @staticmethod
-    def _inflate_cache(f, cpath, key, raw):
-        """.m5bf の f の今の位置から、生の deflate を戻して cpath に書く（fonts._load_merged() の形）。"""
-        import struct as _st
-
-        import fonts
-        import zipr
-
-        for d in (fonts.FONTS_DIR, FONT_CACHE):
-            try:
-                os.mkdir(d)
-            except OSError:
-                pass
-        tmp = cpath + ".tmp"
-        with open(tmp, "wb") as out:
-            out.write(b"M5MF" + _st.pack("<I", len(key)))
-            out.write(key)
-            n = zipr.inflate_to(f, out)
-        if raw and n != raw:
-            os.remove(tmp)
-            raise ValueError("この本のフォント（.m5bf）が壊れています")
-        try:
-            os.remove(cpath)
-        except OSError:
-            pass
-        os.rename(tmp, cpath)
-
-    def _raw_cache_path(self, i):
-        """.m5bf から戻したフォントを残しておく所（本とフォントごとに 1 つ。.m5bf が変われば上書きする）"""
-        import hashlib
-
-        e = self.fonts[i]
-        key = "%s|%s|%s|%s|%s" % (self.path, e.get("name"), e.get("size"), "r" if e.get("ruby") else "", self.writing)
-        return FONT_CACHE + "/r" + _hex(hashlib.sha256(key.encode()).digest())[:20] + ".vlw"
 
     def _union_data(self, i):
         """i 番目のフォント（すべての中身のファイルの字を合わせた VLW）。前の版の分けた本用。
