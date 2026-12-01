@@ -4,7 +4,8 @@
 // 「本文のテキスト」「JPEG にした画像」「本で使う字だけのフォント」に分けておく。
 // 形式は apps/reader/m5book.py の説明を参照。
 //
-//   本文   UTF-8。\x01 画像番号 \x02 は画像のページ、\x0c は改ページ
+//   本文   UTF-8。\x01 画像番号 \x02 は画像のページ、\x0c は改ページ、
+//          \x03 親文字 \x04 ふりがな \x05 はふりがな（ルビ）
 //   画像   端末の画面に収まる大きさのベースライン JPEG（端末はプログレッシブ JPEG を描けない）
 //   フォント VLW 形式（M5GFX の loadFont() で読める、8 ビットの濃淡つき）
 
@@ -49,6 +50,31 @@ async function pdfjsLib() {
   return pdfjs;
 }
 
+// ---------------------------------------------------------------- ふりがな
+
+// 本文の中のふりがなの印: \x03 親文字 \x04 ふりがな \x05
+const RUBY_RE = /\x03([^\x03-\x05]*)\x04([^\x03-\x05]*)\x05/g;
+const ruby = (base, reading) => (base && reading ? "\x03" + base + "\x04" + reading + "\x05" : base);
+
+// ふりがなを外して、親文字だけにする
+function dropRuby(s) {
+  return s.replace(RUBY_RE, "$1");
+}
+
+// ふりがなに使っている字
+function rubyChars(sections) {
+  const set = new Set();
+  for (const s of sections) {
+    for (const m of s.matchAll(RUBY_RE)) {
+      for (const ch of m[2]) {
+        const c = ch.codePointAt(0);
+        if (c >= 0x20 && c <= 0xffff) set.add(c);
+      }
+    }
+  }
+  return [...set].sort((a, b) => a - b);
+}
+
 // ---------------------------------------------------------------- テキスト
 
 function decodeText(buf) {
@@ -69,8 +95,12 @@ function clean(s) {
 }
 
 // 青空文庫の書式を、読むのに邪魔にならない形にする。
-// ルビ《》・ルビの始まり｜・注記［＃…］は外し、改ページの注記は改ページ（\x0c）にする。
+// ルビ（｜親文字《ふりがな》、漢字《ふりがな》）はふりがなの印にし、注記［＃…］は外し、
+// 改ページの注記は改ページ（\x0c）にする。小説投稿サイトの書き方の、半角 | で始まる
+// ルビ（|親文字《ふりがな》）と、傍点の《《…》》（字だけ残す）も読む。
 // 冒頭の「【テキスト中に現れる記号について】」の説明（----- の行で囲まれた所）も外す。
+const RUBY_BAR_RE = /[｜|]([^｜|《》\n]{1,50})《([^《》\n]{1,60})》/g;
+const RUBY_KANJI_RE = /([㐀-䶿一-鿿豈-﫿々〆〇ヶ]+)《([^《》\n]{1,60})》/g;
 function aozora(s) {
   if (s.slice(0, 8192).includes("記号について")) {
     const a = s.indexOf("\n-----");
@@ -82,6 +112,9 @@ function aozora(s) {
   }
   return s
     .replace(/［＃(改ページ|改丁|改見開き|改段)］/g, "\x0c")
+    .replace(/《《([^《》\n]{1,60})》》/g, "$1")
+    .replace(RUBY_BAR_RE, (m, base, reading) => ruby(base, reading))
+    .replace(RUBY_KANJI_RE, (m, base, reading) => ruby(base, reading))
     .replace(/《[^》\n]{0,60}》/g, "")
     .replace(/［＃[^］\n]{0,150}］/g, "")
     .replace(/｜/g, "");
@@ -98,9 +131,10 @@ function tidy(s) {
 
 async function fromText(file) {
   let s = decodeText(await file.arrayBuffer()).replace(/\r\n?/g, "\n");
+  // 改ページ（\x0c）だけは残して、ほかの制御文字を消す（ふりがなの印を付ける前に）
+  s = clean(s.replace(/\x0c/g, "\uE000")).replace(/\uE000/g, "\x0c");
   if (/\.(txt|text)$/i.test(file.name)) s = aozora(s);
-  // 改ページ（\x0c）だけは残して、ほかの制御文字を消す
-  return { title: file.name.replace(/\.[^.]+$/, ""), source: "txt", sections: [clean(s.replace(/\x0c/g, "\uE000")).replace(/\uE000/g, "\x0c")], images: [] };
+  return { title: file.name.replace(/\.[^.]+$/, ""), source: "txt", sections: [s], images: [] };
 }
 
 // ---------------------------------------------------------------- 画像
@@ -145,7 +179,28 @@ async function canvasToJpeg(src, w, h, quality = 0.85) {
 const BLOCK = new Set(
   "p div br h1 h2 h3 h4 h5 h6 li tr blockquote section article dt dd hr pre figure figcaption table ul ol aside header footer nav".split(" "),
 );
-const SKIP = new Set(["head", "script", "style", "rt", "rp", "title"]);
+const SKIP = new Set(["head", "script", "style", "rt", "rp", "rtc", "title"]);
+
+// <ruby>親文字<rt>ふりがな</rt>…</ruby> を、ふりがなの印にする
+// （親文字とふりがなの組が続くもの、<rb> で囲んだものも読む）
+function rubyOf(node) {
+  const text = (t) => t.replace(/[\x00-\x1f]/g, " ").replace(/\s+/g, " ");
+  let out = "";
+  let base = "";
+  for (const c of node.childNodes) {
+    const name = c.nodeType === 1 ? (c.localName || "").toLowerCase() : "";
+    if (name === "rp" || name === "rtc") continue;
+    if (name === "rt") {
+      out += ruby(base.trim(), text(c.textContent).trim());
+      base = "";
+    } else if (c.nodeType === 3) {
+      base += text(c.nodeValue);
+    } else if (c.nodeType === 1) {
+      base += text(c.textContent);
+    }
+  }
+  return out + base;
+}
 
 function joinPath(base, href) {
   href = href.split("#")[0];
@@ -198,7 +253,8 @@ async function fromEpub(file, opt, log) {
     };
     const walk = (node, pre) => {
       if (node.nodeType === 3) {
-        let t = node.nodeValue;
+        // 端末で印に使う制御文字は消しておく（改行・タブは残す）
+        let t = node.nodeValue.replace(/[\x00-\x08\x0b-\x1f]/g, "");
         if (!pre) t = t.replace(/\s+/g, " ");
         out.push(t);
         return;
@@ -206,6 +262,10 @@ async function fromEpub(file, opt, log) {
       if (node.nodeType !== 1) return;
       const name = (node.localName || "").toLowerCase();
       if (SKIP.has(name)) return;
+      if (name === "ruby") {
+        out.push(rubyOf(node));
+        return;
+      }
       if (name === "img" || name === "image") {
         const src = node.getAttribute("src") || node.getAttribute("href") || node.getAttributeNS("http://www.w3.org/1999/xlink", "href");
         if (src) {
@@ -240,8 +300,8 @@ async function fromEpub(file, opt, log) {
         images[imageIndex[p]] = await canvasToJpeg(null, 8, 8);
       }
     }
-    // 印の \x01 \x02 は残し、それ以外の制御文字を消す
-    const text = tidy(out.join("").replace(/[\x00\x03-\x08\x0b\x0c\x0e-\x1f]/g, ""));
+    // 印（画像の \x01 \x02、ふりがなの \x03〜\x05）は残し、それ以外の制御文字を消す
+    const text = tidy(out.join("").replace(/[\x00\x06-\x08\x0b\x0c\x0e-\x1f]/g, ""));
     sections.push(text + "\x0c");
   }
   if (!sections.length) throw new Error("EPUB に本文がありません");
@@ -519,6 +579,7 @@ function pack(book, fonts) {
     rtl: !!book.rtl,
     source: book.source,
     writing: book.writing || "horizontal",
+    ruby: book.sections.some((s) => s.includes("\x03")),
     sections: [],
     images: [],
     fonts: [],
@@ -528,16 +589,28 @@ function pack(book, fonts) {
     meta.sections.push([add(b), b.length]);
   }
   for (const im of book.images) meta.images.push([add(im.data), im.data.length, im.w, im.h]);
-  for (const f of fonts) meta.fonts.push({ name: f.name, size: f.size, off: add(f.data), len: f.data.length });
+  for (const f of fonts) {
+    const e = { name: f.name, size: f.size, off: add(f.data), len: f.data.length };
+    if (f.ruby) e.ruby = true; // ふりがな用（本文のフォントには選ばない）
+    meta.fonts.push(e);
+  }
   const head = enc.encode(JSON.stringify(meta));
   const len = new Uint8Array(4);
   new DataView(len.buffer).setUint32(0, head.length, true);
   return new Blob([MAGIC, len, head, ...parts], { type: "application/octet-stream" });
 }
 
+// ふりがな用のフォントの大きさ（本文の大きさの半分。小さすぎると読めないので 8 から）
+function rubySizes(sizes, nchars) {
+  return nchars ? [...new Set(sizes.map((s) => Math.max(8, Math.round(s / 2))))] : [];
+}
+
 /**
  * 本を変換する。
- * opt: { maxW, maxH, pdfImages, writing: "horizontal" | "vertical", fonts: [{ name, family }], sizes: [16, 24, …] }
+ * opt: { maxW, maxH, pdfImages, writing: "horizontal" | "vertical", fonts: [{ name, family }], sizes: [16, 24, …],
+ *        ruby: "font"（ふりがなを出し、本文の半分の大きさのフォントも入れる。既定）
+ *            | "builtin"（ふりがなを出す。フォントは入れず、端末の内蔵 12 ドットで描く。横書きだけ）
+ *            | "off"（ふりがなを出さない） }
  * 戻り値: { blob, name, info }
  */
 export async function convert(file, opt, log = () => {}) {
@@ -547,15 +620,25 @@ export async function convert(file, opt, log = () => {}) {
   else if (ext === "pdf") book = await fromPdf(file, opt, log);
   else book = await fromText(file);
   book.writing = opt.writing === "vertical" ? "vertical" : "horizontal";
+  const rubyMode = opt.ruby || "font";
+  if (rubyMode === "off") book.sections = book.sections.map(dropRuby);
 
-  const codes = charsOf(book.sections);
+  const codes = charsOf(book.sections.map(dropRuby));
+  const rcodes = rubyMode === "font" ? rubyChars(book.sections) : [];
+  const vertical = book.writing === "vertical";
   const fonts = [];
   for (const f of opt.fonts) {
     await document.fonts.load(`24px ${f.family}`, "あ漢A").catch(() => {});
     for (const size of opt.sizes) {
       log(`フォント ${f.name} ${size}（${codes.length} 字）`);
       await new Promise((r) => setTimeout(r)); // 画面の更新を挟む
-      fonts.push({ name: f.name, size, data: makeVlw(codes, f.family, size, opt.writing === "vertical") });
+      fonts.push({ name: f.name, size, data: makeVlw(codes, f.family, size, vertical) });
+    }
+    // ふりがな用のフォント（本文の半分の大きさ。ふりがなに使う字だけ）
+    for (const size of rubySizes(opt.sizes, rcodes.length)) {
+      log(`ふりがな用のフォント ${f.name} ${size}（${rcodes.length} 字）`);
+      await new Promise((r) => setTimeout(r));
+      fonts.push({ name: f.name, size, ruby: true, data: makeVlw(rcodes, f.family, size, vertical) });
     }
   }
   const blob = pack(book, fonts);
@@ -563,6 +646,14 @@ export async function convert(file, opt, log = () => {}) {
   return {
     blob,
     name: file.name.replace(/\.[^.]+$/, "") + ".m5b",
-    info: { title: book.title, sections: book.sections.length, images: book.images.length, chars: codes.length, fonts: fonts.length, fontBytes },
+    info: {
+      title: book.title,
+      sections: book.sections.length,
+      images: book.images.length,
+      chars: codes.length,
+      rubies: book.sections.reduce((n, s) => n + (s.match(RUBY_RE) || []).length, 0),
+      fonts: fonts.length,
+      fontBytes,
+    },
   };
 }

@@ -11,7 +11,11 @@
 #      "writing": "horizontal" / "vertical"（縦書きか。変換するときに決める）,
 #      "fonts": [{"name": 名前, "size": 大きさ, "off": 位置, "len": 長さ}, …]}
 #                                              本で使う字だけを入れた VLW フォント。縦書きの本は、
-#                                              縦書き用（漢字などを左に 90 度回した字形）
+#                                              縦書き用（漢字などを左に 90 度回した字形）。
+#                                              "ruby": true のものは、ふりがな用（本文の半分の
+#                                              大きさで、ふりがなに使う字だけ。本文には使わない）
+#      "ruby": true / false（本文にふりがながあるか）
+#   本文の中の \x03 親文字 \x04 ふりがな \x05 はふりがな（ルビ）
 #   中身（位置は見出しの後ろからのバイト数）
 
 import json
@@ -38,6 +42,7 @@ class M5Book:
         self.images = meta.get("images") or []
         self.fonts = meta.get("fonts") or []
         self.writing = meta.get("writing") or "horizontal"
+        self.ruby = bool(meta.get("ruby"))
         self.count = len(self.sections)
         if not self.count:
             raise ValueError("本文がありません")
