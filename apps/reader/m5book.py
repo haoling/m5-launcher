@@ -117,6 +117,11 @@ class M5Book:
         off, length = self.sections[i][0], self.sections[i][1]
         return self._read(off, length)
 
+    def head(self, i, n):
+        """i 番目の章の頭の n バイト（目次を作るのに使う）。"""
+        off, length = self.sections[i][0], self.sections[i][1]
+        return self._read(off, min(n, length))
+
     def image(self, ref):
         e = self.images[int(ref)]
         return self._read(e[0], e[1])
@@ -149,9 +154,9 @@ class Part:
         self.f.seek(self.base + off)
         return self.f.read(length)
 
-    def section(self, i):
+    def section(self, i, n=None):
         e = self.sections[i]
-        return self._read(e[0], e[1])
+        return self._read(e[0], e[1] if n is None else min(n, e[1]))
 
     def image(self, i):
         e = self.images[i]
@@ -264,6 +269,14 @@ class SplitBook:
                 j = b
             data = b"".join(out)
         return data
+
+    def head(self, i, n):
+        """i 番目の章の頭の n バイト（目次を作るのに使う。画像の番号は直さない）。"""
+        k = self._find(self.starts, i)
+        p = self._part(k)
+        if p is None:
+            return "（まだ受け取っていません）".encode()
+        return p.section(i - self.starts[k], n)
 
     def image(self, ref):
         g = int(ref)

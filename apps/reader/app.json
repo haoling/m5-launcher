@@ -1,7 +1,7 @@
 {
   "name": "リーダー",
   "description": "テキスト・EPUB・PDF・画像を読む",
-  "version": 3,
+  "version": 4,
   "devices": ["core2", "paper"],
   "order": 40
 }

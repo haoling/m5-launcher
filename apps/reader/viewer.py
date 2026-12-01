@@ -1,6 +1,7 @@
 # リーダー: 本を読む画面と、画像を見る画面
 #
 # 画面の右 1/3 を触ると前のページ、左 2/3 を触ると次のページ。長押しでメニュー。
+# メニューの「目次」で目次（toc.py）を出し、選んだ所へ飛ぶ。
 # Core2 のボタン: A 次のページ / B メニュー / C 前のページ
 # Paper のダイヤル: 上 前のページ / 押し込み メニュー / 下 次のページ
 
@@ -16,6 +17,7 @@ import fonts
 import images
 import layout
 import state
+import toc
 import ui
 
 FULL_REFRESH = 10  # 電子ペーパーは、このページ数ごとにきれいに描き直す（残像を消す）
@@ -204,6 +206,7 @@ class Reader:
         if isinstance(prev, int) and sig == self.sig() and 0 <= prev < self.off:
             self.chain(self.sec)[self.off] = prev
         self.turns = 0
+        self._toc = None  # 目次（初めて開いたときに作る）
 
     def _setup(self):
         s = self.s
@@ -643,7 +646,7 @@ class Reader:
             ("文字を小さく", "文字を大きく"),
             "フォント: " + self.font.label,
             ("向き: %d°" % (ui.turn() * 90), "太字をやめる" if self.bold else "太字にする"),
-            "先頭へ",
+            ("目次", "先頭へ"),
             ("10% 戻る", "10% 進む"),
             "ファイル一覧へ",
             ("ランチャーへ", "電源を切る"),
@@ -651,6 +654,8 @@ class Reader:
         smaller = fonts.step(self.opts, self.font, -1)
         bigger = fonts.step(self.opts, self.font, 1)
         disabled = [i for i, f in ((1, smaller), (2, bigger)) if f is None]
+        if not toc.supported(self.book):
+            disabled.append(6)  # 目次は EPUB と .m5b だけ
         title = self.book.title or self.path.rsplit("/", 1)[-1]
         i = ui.menu(title, items, disabled=disabled)
         self.full = True  # メニューを閉じたら、画面全体をきれいに描き直す（電子ペーパー）
@@ -671,19 +676,49 @@ class Reader:
             state.put("bold", self.bold)
             self._setup()
         elif i == 6:
-            self.sec, self.off = 0, 0
+            self.contents()
         elif i == 7:
-            self.jump(-0.1)
+            self.sec, self.off = 0, 0
         elif i == 8:
-            self.jump(0.1)
+            self.jump(-0.1)
         elif i == 9:
-            return "list"
+            self.jump(0.1)
         elif i == 10:
-            return "home"
+            return "list"
         elif i == 11:
+            return "home"
+        elif i == 12:
             self.save()
             ui.power_off()
         return None
+
+    def contents(self):
+        """目次を出し、選んだ所へ飛ぶ（EPUB と .m5b だけ）。"""
+        if self._toc is None:
+            ui.message(["目次を作っています…"], self.book.title or self.path.rsplit("/", 1)[-1])
+            gc.collect()
+            try:
+                self._toc = toc.build(self.book, self.buf)
+            except MemoryError:
+                self._toc = []
+            gc.collect()
+        entries = self._toc
+        if not entries:
+            ui.message(["この本には目次がありません", "", "触ると読書に戻ります"])
+            ui.wait_release()
+            ui.event()
+            return
+        mark = toc.current(entries, self.sec, self.off)
+        i = ui.choose("目次", [(e[0], e[1]) for e in entries], mark)
+        if i is None:
+            return
+        _, _, sec, off = entries[i]
+        if 0 <= sec < self.book.count:
+            self.sec = sec
+            self.off = off if 0 <= off <= len(self.buf(sec)) else 0
+            self._next = None
+            self._pre = None
+            self._pre_prev = None
 
     def choose_font(self):
         """フォントを一覧から選ばせる（2 つずつ横に並べる）。"""
