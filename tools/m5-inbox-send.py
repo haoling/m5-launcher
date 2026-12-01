@@ -31,6 +31,7 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。送信ペー�
   目次（.m5b）を指定すると、中身（.m5b1, .m5b2, …）も一緒に送る（中身を先に、目次を最後に）。
   --last-parts N を付けると、一緒に送る中身は目次ごとに後ろの N 個だけになる（0 なら目次だけ。
   中身の数より大きければ全部）。連載の更新で変わるのはふつう後ろのほうだけなので、そのとき向け。
+  フォント（.m5bf）は --last-parts によらず送る（新しい字が増えていなければ、端末と同じなので送られない）。
   どの中身かは、フォルダにあるファイルではなく目次に書かれた中身の数で決める（変換し直したあとに
   古い番号のファイルが残っていても送らない）。無いと困るのは選んだ中身だけで、ほかは無くてもよい。
   端末が同じもの（名前と中身が同じ）を持っているファイルと、同じものが箱に入っているファイルは送らない
@@ -194,7 +195,8 @@ def is_part(name):
 
 
 def split_parts(path):
-    """分けた本の目次（.m5b）なら、中身のファイル（とフォントの .m5bf）のパスの並び。そうでなければ None"""
+    """分けた本の目次（.m5b）なら (中身のファイルのパスの並び, フォントの .m5bf のパスの並び)。
+    そうでなければ None"""
     if not path.lower().endswith(".m5b"):
         return None
     try:
@@ -206,10 +208,8 @@ def split_parts(path):
             meta = json.loads(f.read(n).decode("utf-8"))
     except (OSError, ValueError):
         return None
-    out = [path + str(k + 1) for k in range(len(meta.get("parts") or []))]
-    if meta.get("fontfile"):
-        out.append(path + "f")
-    return out
+    parts = [path + str(k + 1) for k in range(len(meta.get("parts") or []))]
+    return parts, [path + "f"] if meta.get("fontfile") else []
 
 
 def list_files(dev):
@@ -301,8 +301,11 @@ def cmd_send(a):
             if a.name:
                 raise Fail("分けた本には -n を使えません（中身のファイルの名前が合わなくなるため）")
             split = True
+            parts, fontfiles = parts
             if a.last_parts is not None:
                 parts = parts[-a.last_parts :] if a.last_parts else []
+            # フォント（.m5bf）は --last-parts によらず送る（変わっていなければ、端末と同じなので送られない）
+            parts += fontfiles
             missing = [p for p in parts if not os.path.exists(p)]
             if missing:
                 raise Fail("分けた本の中身がありません: " + ", ".join(missing))
