@@ -193,9 +193,12 @@ def merge(path, own):
         nb = struct.unpack_from(">i", head, 0)[0] if len(head) == 24 else -1
         if nb < 0:
             raise ValueError("共通フォントが壊れています")
+        _log("merge head nb=%d ns=%d" % (nb, ns))
+        _read[0] = 0
         bm = memoryview(f.read(nb * 28))
         if len(bm) != nb * 28:
             raise ValueError("共通フォントが壊れています")
+        _log("merge index read")
         # 字コードの順に並べる（共通フォントの i 番目は i、本のフォントの j 番目は ~j）
         END = 0x7FFFFFFF
         order = []
@@ -216,7 +219,9 @@ def merge(path, own):
                 j += 1
             total += h * w
         n = len(order)
+        _log("merge order n=%d bytes=%d free=%d" % (n, 24 + n * 28 + total, _free()))
         out = bytearray(24 + n * 28 + total)
+        _log("merge alloc ok")
         mv = memoryview(out)
         mv[0:24] = head
         struct.pack_into(">i", out, 0, n)
@@ -242,19 +247,30 @@ def merge(path, own):
                 p += h * w
         if run:
             _readinto(f, mv[p : p + run])
+    _log("merge done")
     return out
 
 
+_read = [0]  # 合わせるときに共通フォントから読んだバイト数（ログ用）
+
+
 def _readinto(f, mv):
-    """mv をファイルの続きで埋める。一度に大きく読まず、32 KB ずつ読む。"""
+    """mv をファイルの続きで埋める。32 KB ずつ f.read() で読んで写す。
+
+    大きなバッファの途中へ readinto() で直に読むと、M5Paper では固まることがあったので、
+    本のフォントと同じ f.read() で読む。256 KB ごとにログを出す。"""
     n = len(mv)
     p = 0
     while p < n:
-        k = min(32768, n - p)
-        got = f.readinto(mv[p : p + k])
-        if not got:
+        b = f.read(min(32768, n - p))
+        if not b:
             raise ValueError("共通フォントが壊れています")
-        p += got
+        mv[p : p + len(b)] = b
+        p += len(b)
+        before = _read[0]
+        _read[0] += len(b)
+        if _read[0] // 262144 != before // 262144:
+            _log("merge read %d KB" % (_read[0] // 1024))
 
 
 def union(a, b):
