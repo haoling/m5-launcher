@@ -203,14 +203,15 @@ def lines(cache, today, two_lines=False):
     nums = []
     hi, lo = d.get("hi"), d.get("lo")
     if isinstance(hi, (int, float)) and isinstance(lo, (int, float)):
-        # 「℃」は日本語フォント（EFont）に無いので「度」にする
-        nums.append("%d/%d度" % (hi, lo))
+        # 「°」は「°C」の印、「☂」は降水確率の傘の印。どちらも日本語フォント（EFont）に無いので、
+        # face.py が図形で描く
+        nums.append("%d/%d°" % (hi, lo))
     elif isinstance(hi, (int, float)):
-        nums.append("最高%d度" % hi)
+        nums.append("最高%d°" % hi)
     elif isinstance(lo, (int, float)):
-        nums.append("最低%d度" % lo)
+        nums.append("最低%d°" % lo)
     if isinstance(d.get("pop"), (int, float)):
-        nums.append("降水%d%%" % d["pop"])
+        nums.append("☂%d%%" % d["pop"])
     tail = " ".join(nums)
     if not head and not tail:
         return None

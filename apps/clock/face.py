@@ -264,15 +264,58 @@ def _icon_size(tok, scale):
     return (s * 2 + ICON_GAP * scale if b else s), s
 
 
+# 文字の中の印。日本語フォントに無いので図形で描く
+_MARKS = {"°": "DEG", "☂": "UMB"}  # 「°C」（小さな丸と C）・傘（降水確率）
+
+
 def _line_runs(text, scale=1):
-    """行の文字を runs にする。頭に天気の印があれば、それを記号の run にする。"""
+    """行の文字を runs にする。頭の天気の印（"{晴>曇}"）は記号の run に、文字の中の
+    「°」「☂」はそれぞれ「°C」と傘の run にする。"""
+    runs = []
     if text.startswith("{") and "}" in text:
         k = text.index("}") + 1
-        runs = [(text[:k], "ICON", scale)]
-        if text[k:]:
-            runs.append((text[k:], "EFontJA24", scale))
-        return runs
-    return [(text, "EFontJA24", scale)]
+        runs.append((text[:k], "ICON", scale))
+        text = text[k:]
+    cur = ""
+    for ch in text:
+        if ch in _MARKS:
+            if cur:
+                runs.append((cur, "EFontJA24", scale))
+                cur = ""
+            runs.append((ch, _MARKS[ch], scale))
+        else:
+            cur += ch
+    if cur:
+        runs.append((cur, "EFontJA24", scale))
+    return runs or [("", "EFontJA24", scale)]
+
+
+def _deg_r(scale):
+    return max(3, 4 * scale)
+
+
+def _deg_at(x, y, h, scale, color):
+    """「°C」: 字の高さ h の行の (x, y) に、小さな丸と C を描く。"""
+    lcd = M5.Lcd
+    r = _deg_r(scale)
+    for k in range(max(1, scale)):  # 線を太めに
+        lcd.drawCircle(x + r + 1, y + r + 3, r - k, color)
+    lcd.setFont(_font("EFontJA24"))
+    lcd.setTextSize(scale)
+    lcd.setTextColor(color, color)
+    lcd.drawString("C", x + r * 2 + 3, y)
+
+
+def _umbrella_at(x, y, s, color):
+    """傘（降水確率）。(x, y) を左上とする一辺 s の四角に描く。"""
+    cx = x + s // 2
+    top = y + s // 8
+    r = s * 3 // 8
+    cy = top + r
+    _arc(cx, cy, 0, r, -90, 90, color)  # 上半分の円
+    lw = max(2, s // 12)
+    _line((cx, cy), (cx, y + s - s // 6), lw, color)
+    _line((cx, y + s - s // 6), (cx - s // 6, y + s - s // 6), lw, color)
 
 
 def _wx_cloud(cx, cy, s):
@@ -327,6 +370,10 @@ def _icon_at(tok, x, y, scale):
 def _run_size(text, fname, scale):
     if fname == "ICON":
         return _icon_size(text, scale)
+    if fname == "DEG":
+        return _deg_r(scale) * 2 + 3 + 12 * scale, 24 * scale
+    if fname == "UMB":
+        return 24 * scale, 24 * scale
     lcd = M5.Lcd
     lcd.setFont(_font(fname))
     lcd.setTextSize(scale)
@@ -361,13 +408,19 @@ def _runs_at(runs, sizes, left, y, h, color, spread):
     for dx, dy in offsets:
         cx = left
         for (text, fname, scale), (tw, th) in zip(runs, sizes):
-            if fname == "ICON":
+            if fname in ("ICON", "UMB"):
                 ty = y + (h - th) // 2
                 if spread:
                     if (dx, dy) == offsets[0]:  # 縁取り: 記号の下に白い板を 1 回だけ
                         lcd.fillRoundRect(cx - 3, ty - 3, tw + 6, th + 6, 6, WHITE)
-                else:
+                elif fname == "ICON":
                     _icon_at(text, cx, ty, scale)
+                else:
+                    _umbrella_at(cx, ty, th, color)
+                cx += tw
+                continue
+            if fname == "DEG":
+                _deg_at(cx + dx, y + (h - th) // 2 + dy, th, scale, color)
                 cx += tw
                 continue
             lcd.setFont(_font(fname))
