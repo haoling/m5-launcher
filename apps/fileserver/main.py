@@ -4,7 +4,8 @@
 # 開くと、ファイルの一覧・ダウンロード・アップロード・フォルダ作成・名前変更・
 # 削除と、貼り付けた文章をテキストファイルとして保存すること、テキストファイル
 # （UTF-8）の編集ができる。編集はブラウザ側だけの機能で、/dl で取り出して
-# /api/upload で書き戻す。
+# /api/upload で書き戻す。zip / tar / tar.gz もブラウザ側で展開し、中のファイルを
+# フォルダ構造ごと 1 つずつ /api/upload で書く（アプリや設定をまとめて入れられる）。
 # ボタンを押すか画面を触ると終わってランチャーへ戻る。
 #
 # Wi-Fi の設定は同期アプリと同じ（/sd/config/wifi.json、無ければ UIFlow2 の設定）。
@@ -15,7 +16,9 @@
 #   GET  /                         画面（index.html）
 #   GET  /api/list?path=/dir       一覧（JSON）
 #   GET  /dl?path=/a.jpg[&inline=1]  ファイルを取り出す
-#   PUT  /api/upload?path=/dir/a.jpg  本文をそのままファイルに書く
+#   PUT  /api/upload?path=/dir/a.jpg[&mkdirs=1][&quiet=1]  本文をそのままファイルに書く
+#        mkdirs=1 なら足りないフォルダを作る。quiet=1 なら端末の画面に出さない
+#   POST /api/note?text=...        端末の画面に 1 行出す（まとめて書いたあとの報告用）
 #   POST /api/mkdir?path=/dir
 #   POST /api/delete?path=/dir     フォルダは中身ごと消す
 #   POST /api/rename?from=/a&to=/b
@@ -177,6 +180,20 @@ def rmtree(path):
         os.remove(path)
 
 
+def makedirs(path):
+    """path（microSD 上の実際のパス）までのフォルダを、無いものだけ作る。"""
+    acc = SD
+    for s in path[len(SD) :].split("/"):
+        if not s:
+            continue
+        acc += "/" + s
+        st = stat(acc)
+        if st is None:
+            os.mkdir(acc)
+        elif not is_dir(st):
+            raise HttpError(409, "フォルダを作る場所に同じ名前のファイルがあります: " + acc[len(SD) :])
+
+
 def base_name(path):
     return path.rsplit("/", 1)[-1]
 
@@ -307,6 +324,8 @@ def do_upload(cl, q, headers):
     if is_dir(stat(path)):
         raise HttpError(409, "同じ名前のフォルダがあります")
     parent = path.rsplit("/", 1)[0]
+    if q.get("mkdirs"):
+        makedirs(parent)
     if not is_dir(stat(parent)):
         raise HttpError(404, "保存先のフォルダがありません")
     # 途中で切れても元のファイルを壊さないよう、別名に書いてから置き換える
@@ -330,7 +349,8 @@ def do_upload(cl, q, headers):
         except OSError:
             pass
         raise
-    con.print("↑ %s (%s)" % (base_name(path), human(length)))
+    if not q.get("quiet"):
+        con.print("↑ %s (%s)" % (base_name(path), human(length)))
     send_json(cl, {"ok": True})
 
 
@@ -364,6 +384,11 @@ def do_rename(cl, q):
     send_json(cl, {"ok": True})
 
 
+def do_note(cl, q):
+    con.print(q.get("text", "")[:200])
+    send_json(cl, {"ok": True})
+
+
 def human(n):
     for unit in ("B", "KB", "MB"):
         if n < 1024:
@@ -392,6 +417,8 @@ def handle(cl):
             do_delete(cl, q)
         elif method == "POST" and path == "/api/rename":
             do_rename(cl, q)
+        elif method == "POST" and path == "/api/note":
+            do_note(cl, q)
         elif path == "/favicon.ico":
             send_head(cl, 404, "text/plain", 0)
         else:
