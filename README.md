@@ -411,6 +411,17 @@ r["data"]          # url の応答（JSON なら読んだもの）。取れな�
 - ボタンか画面を触ると終わります。
 - 設定は `/config/gbprobe.json`（無くてもよい）: `{"cycle_sec": 300, "listen_sec": 20, "calendar_sync": true, "http_url": "https://..."}`。`cycle_sec` を 0 にすると切らずにつなぎっぱなしにします。`http_url` を `""` にすると http は試しません。
 
+## 天気（`apps/weather`）
+
+スマホ（Gadgetbridge）経由で、今日〜明後日の細かい天気と週間予報を見るアプリです。Core2 と Paper の両方で動きます。
+
+- 起動するとまず前に取った天気（`/config/weather.json`）を出し、続けてスマホ経由で `/config/phone.json` の url に `detail=1` を付けて取ってきて描き直します（「スマホとつながる」を参照）。
+- 日ごと（今日・明日・明後日）: 天気のアイコンと文、最高・最低気温、風、6 時間ごとの降水確率。
+- 週間: 7 日分の天気・最高／最低気温とその幅・降水確率・信頼度と、平年の気温。
+- Paper: 上のタブ（今日〜 / 週間 / 更新 / 終了）を触ります。ダイヤルの上下で画面を切り替え、押し込むと更新します。
+- Core2: A 前の画面（最初の画面なら終了）/ B 更新 / C 次の画面。画面の右半分・左半分を触っても次・前へ進みます。
+- url は時計と同じ形の JSON に、`detail=1` のとき次のものを足して返すこと（無ければその欄を出しません）: `days[].wind`（風）、`days[].ph`（`pops` のそれぞれが始まる時。0・6・12・18）、`days[].rel`（週間予報の信頼度）、`days[].loR` / `hiR`（最低・最高気温の幅 `[下, 上]`）、`normal`（平年の気温 `{"lo": 5.5, "hi": 13.4}`）。
+
 ## microSD の中身
 
 ```
@@ -431,6 +442,7 @@ r["data"]          # url の応答（JSON なら読んだもの）。取れな�
 /config/grovelog.json    Grove ログアプリの設定（記録する / しない）
 /config/phone.json       スマホ（Gadgetbridge）から取ってくる URL
 /config/clock_weather.json  時計がスマホ経由で取ってきた天気
+/config/weather.json     天気アプリがスマホ経由で取ってきた天気
 /gbprobe.log             Gadgetbridge 試験の記録
 /config/gbprobe.json     Gadgetbridge 試験の設定
 ```
