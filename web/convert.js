@@ -469,7 +469,12 @@ function charsOf(sections) {
 
 // 縦書きで横に寝かせて置く字（英数字・長音・ダッシュ・リーダー・かっこなど）。
 // これ以外の字（漢字・かななど）は立てて置く。
-const SIDEWAYS = new Set([..."ー―—‐－─…‥～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←⇒"]);
+const SIDEWAYS = new Set([..."ー―—‐－─…‥⋯～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←⇒"]);
+// 縦書きで、1 桁だけの半角数字を全角にする（全角の字は立てて置くので、横に寝ない）。
+// 2 桁以上の数字はそのまま（横に寝かせて置く）。画像の印（\x01 番号 \x02）の番号は変えない。
+function uprightDigits(s) {
+  return s.replace(/(?<![0-9０-９\x01])[0-9](?![0-9０-９\x02])/g, (d) => String.fromCharCode(d.charCodeAt(0) + 0xfee0));
+}
 // 縦書きで字の枠の右上に寄せる字と、少し右上に寄せる字（小さい仮名）
 const PUNCT = new Set([..."、。，．"]);
 const SMALL = new Set([..."ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"]);
@@ -815,6 +820,7 @@ export async function convert(file, opt, log = () => {}) {
   else if (ext === "pdf") book = await fromPdf(file, opt, log);
   else book = await fromText(file);
   book.writing = opt.writing === "vertical" ? "vertical" : "horizontal";
+  if (book.writing === "vertical") book.sections = book.sections.map(uprightDigits);
   if ((opt.ruby || "font") === "off") book.sections = book.sections.map(dropRuby);
   if (opt.split && book.source === "txt") {
     // テキストは 1 章なので、改ページ（青空文庫の［＃改ページ］など）で章に分けてから分ける
