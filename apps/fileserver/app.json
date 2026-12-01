@@ -1,7 +1,7 @@
 {
   "name": "ファイルサーバー",
   "description": "Wi-Fi で microSD のファイルを出し入れ",
-  "version": 3,
+  "version": 4,
   "devices": ["core2", "paper"],
   "order": 30
 }

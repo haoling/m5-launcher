@@ -46,6 +46,9 @@
   #editDlg .bar { align-items: center; }
   #editDlg .bar label { margin-right: auto; font-size: 13px; color: #555; }
   #editInfo.dirty { color: #c62828; }
+  #arcList { max-height: 45vh; overflow: auto; background: #f4f5f7; border-radius: 6px; padding: 8px 10px; margin: 8px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; white-space: pre; }
+  #arcDlg label { display: block; font-size: 14px; margin: 8px 0 0; }
+  #arcDlg .warn { color: #c62828; }
   @media (max-width: 600px) { td.size { display: none; } th.size { display: none; } }
 </style>
 </head>
@@ -58,10 +61,12 @@
   <div id="crumbs"></div>
   <div class="bar">
     <button class="primary" id="upBtn">アップロード</button>
+    <button id="arcBtn">zip / tar を展開</button>
     <button id="pasteBtn">テキストを貼る</button>
     <button id="mkdirBtn">新しいフォルダ</button>
     <button id="reloadBtn">更新</button>
     <input type="file" id="fileInput" multiple hidden>
+    <input type="file" id="arcInput" accept=".zip,.tar,.tgz,.gz" hidden>
   </div>
   <div id="msg"></div>
   <div id="queue"></div>
@@ -93,6 +98,19 @@
       <label><input type="checkbox" id="editWrap"> 折り返す</label>
       <button type="button" id="editClose">閉じる</button>
       <button class="primary" type="submit" id="editSave">保存</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="arcDlg">
+  <form method="dialog" id="arcForm">
+    <h2 id="arcTitle"></h2>
+    <div id="arcSummary"></div>
+    <label id="arcStripRow"><input type="checkbox" id="arcStrip"> <span id="arcStripLabel"></span></label>
+    <div id="arcList"></div>
+    <p class="note" id="arcNote"></p>
+    <div class="bar">
+      <button type="button" id="arcCancel">やめる</button>
+      <button class="primary" type="submit" id="arcGo">展開</button>
     </div>
   </form>
 </dialog>
@@ -445,6 +463,294 @@ $("editText").addEventListener("keydown", (e) => {
   }
 });
 window.addEventListener("beforeunload", (e) => { if (editDirty()) { e.preventDefault(); e.returnValue = ""; } });
+
+// ---- zip / tar / tar.gz の展開
+// 展開はブラウザで行い、中のファイルを 1 つずつ /api/upload（mkdirs=1 で足りないフォルダも作る）で書く。
+// 端末には解凍の仕組みもメモリの余裕も無いので、端末から見ると普通のアップロードが続くだけになる。
+
+async function bytesOf(blob, start, end) { return new Uint8Array(await blob.slice(start, end).arrayBuffer()); }
+function u16(b, o) { return b[o] | (b[o + 1] << 8); }
+function u32(b, o) { return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0; }
+function u64(b, o) { return u32(b, o) + u32(b, o + 4) * 0x100000000; }
+
+// 名前のバイト列を文字にする。UTF-8 でなければ Shift_JIS（日本語版 Windows で作った zip）とみなす
+function decodeName(bytes, utf8) {
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch (_) {}
+  if (!utf8) { try { return new TextDecoder("shift_jis").decode(bytes); } catch (_) {} }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+async function inflate(blob, format) {
+  if (typeof DecompressionStream === "undefined") throw new Error("このブラウザは圧縮ファイルの展開に対応していません。新しいブラウザで開いてください");
+  return new Response(blob.stream().pipeThrough(new DecompressionStream(format))).blob();
+}
+
+// 項目: { name（アーカイブの中の名前）, dir, size, open() → Blob }
+async function readZip(file) {
+  const tailLen = Math.min(file.size, 65535 + 22);
+  const tail = await bytesOf(file, file.size - tailLen, file.size);
+  let e = -1;
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (u32(tail, i) === 0x06054b50) { e = i; break; }
+  }
+  if (e < 0) throw new Error("zip ファイルとして読めません");
+  let count = u16(tail, e + 10), cdSize = u32(tail, e + 12), cdOff = u32(tail, e + 16);
+  if (count === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff) {
+    // ZIP64（4 GB を超えるもの・項目が多いもの）
+    const loc = e - 20;
+    if (loc < 0 || u32(tail, loc) !== 0x07064b50) throw new Error("zip ファイルとして読めません（ZIP64）");
+    const z = await bytesOf(file, u64(tail, loc + 8), u64(tail, loc + 8) + 56);
+    if (u32(z, 0) !== 0x06064b50) throw new Error("zip ファイルとして読めません（ZIP64）");
+    count = u64(z, 32); cdSize = u64(z, 40); cdOff = u64(z, 48);
+  }
+  const cd = await bytesOf(file, cdOff, cdOff + cdSize);
+  const items = [];
+  let p = 0;
+  for (let n = 0; n < count; n++) {
+    if (u32(cd, p) !== 0x02014b50) throw new Error("zip ファイルの目次が壊れています");
+    const flags = u16(cd, p + 8), method = u16(cd, p + 10);
+    let csize = u32(cd, p + 20), usize = u32(cd, p + 24);
+    const nlen = u16(cd, p + 28), elen = u16(cd, p + 30), clen = u16(cd, p + 32);
+    const attr = u32(cd, p + 38);
+    let lho = u32(cd, p + 42);
+    const nameBytes = cd.subarray(p + 46, p + 46 + nlen);
+    let name = decodeName(nameBytes, flags & 0x800);
+    // 拡張フィールド: ZIP64 の大きさ（0x0001）と、UTF-8 の名前（0x7075）
+    let x = p + 46 + nlen;
+    const xEnd = x + elen;
+    while (x + 4 <= xEnd) {
+      const id = u16(cd, x), len = u16(cd, x + 2);
+      let d = x + 4;
+      if (id === 0x0001) {
+        if (usize === 0xffffffff) { usize = u64(cd, d); d += 8; }
+        if (csize === 0xffffffff) { csize = u64(cd, d); d += 8; }
+        if (lho === 0xffffffff) { lho = u64(cd, d); d += 8; }
+      } else if (id === 0x7075 && len > 5) {
+        name = new TextDecoder("utf-8").decode(cd.subarray(x + 9, x + 4 + len));
+      }
+      x += 4 + len;
+    }
+    p = xEnd + clen;
+    const isLink = ((attr >>> 16) & 0xf000) === 0xa000;
+    if (isLink) continue;
+    const dir = name.endsWith("/") || name.endsWith("\\");
+    if (!dir && (flags & 1)) throw new Error("パスワード付きの zip は展開できません");
+    if (!dir && method !== 0 && method !== 8) throw new Error("「" + name + "」の圧縮方式（" + method + "）には対応していません");
+    items.push({
+      name, dir, size: dir ? 0 : usize,
+      open: async () => {
+        const h = await bytesOf(file, lho, lho + 30);
+        if (u32(h, 0) !== 0x04034b50) throw new Error("zip ファイルが壊れています: " + name);
+        const start = lho + 30 + u16(h, 26) + u16(h, 28);
+        const raw = file.slice(start, start + csize);
+        const out = method === 8 ? await inflate(raw, "deflate-raw") : raw;
+        if (out.size !== usize) throw new Error("展開した大きさが合いません: " + name);
+        return out;
+      },
+    });
+  }
+  return items;
+}
+
+function cstr(b, o, n) {
+  let e = o;
+  while (e < o + n && b[e]) e++;
+  return b.subarray(o, e);
+}
+function octal(b, o, n) {
+  if (b[o] & 0x80) { // GNU の 256 進表記（8 GB 超）
+    let v = b[o] & 0x7f;
+    for (let i = 1; i < n; i++) v = v * 256 + b[o + i];
+    return v;
+  }
+  const t = new TextDecoder().decode(cstr(b, o, n)).trim();
+  return t ? parseInt(t, 8) : 0;
+}
+function tarChecksumOk(h) {
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
+  return sum === octal(h, 148, 8);
+}
+
+async function readTar(blob) {
+  const items = [];
+  let pos = 0;
+  let longName = null, paxPath = null;
+  if (blob.size < 512) throw new Error("tar ファイルとして読めません");
+  while (pos + 512 <= blob.size) {
+    const h = await bytesOf(blob, pos, pos + 512);
+    if (h.every((c) => c === 0)) break;
+    if (!tarChecksumOk(h)) {
+      if (!items.length && pos === 0) throw new Error("tar ファイルとして読めません");
+      throw new Error("tar ファイルが壊れています");
+    }
+    const size = octal(h, 124, 12);
+    const type = String.fromCharCode(h[156] || 0x30);
+    const data = pos + 512;
+    pos = data + Math.ceil(size / 512) * 512;
+    if (type === "L") { // GNU の長い名前
+      longName = decodeName(cstr(await bytesOf(blob, data, data + size), 0, size));
+      continue;
+    }
+    if (type === "x") { // pax の拡張ヘッダー（長い名前・UTF-8 の名前）
+      const t = new TextDecoder().decode(await bytesOf(blob, data, data + size));
+      for (const m of t.matchAll(/\d+ ([^=\n]+)=([^\n]*)\n/g)) if (m[1] === "path") paxPath = m[2];
+      continue;
+    }
+    if (type === "g") continue;
+    let name = decodeName(cstr(h, 0, 100));
+    if (new TextDecoder().decode(h.subarray(257, 262)) === "ustar") {
+      const prefix = cstr(h, 345, 155);
+      if (prefix.length) name = decodeName(prefix) + "/" + name;
+    }
+    if (longName !== null) name = longName;
+    if (paxPath !== null) name = paxPath;
+    longName = paxPath = null;
+    if (type === "5") items.push({ name, dir: true, size: 0 });
+    else if (type === "0" || type === "7") {
+      const s = data;
+      items.push({ name, dir: false, size, open: async () => blob.slice(s, s + size) });
+    }
+    // リンクや特殊なファイルは入れない
+  }
+  return items;
+}
+
+async function readArchive(file) {
+  const head = await bytesOf(file, 0, 4);
+  if (head[0] === 0x50 && head[1] === 0x4b && (head[2] === 3 || head[2] === 5)) return { kind: "zip", items: await readZip(file) };
+  if (head[0] === 0x1f && head[1] === 0x8b) {
+    const tar = await inflate(file, "gzip");
+    let items;
+    try { items = await readTar(tar); } catch (e) {
+      if (/読めません/.test(e.message)) throw new Error("gzip の中身が tar ではありません（tar.gz だけ展開できます）");
+      throw e;
+    }
+    return { kind: "tar.gz", items };
+  }
+  return { kind: "tar", items: await readTar(file) };
+}
+
+// アーカイブの中の名前を、安全な相対パス（"a/b/c.txt"）にする。外へ出る名前は null
+function cleanPath(name) {
+  const parts = [];
+  for (const s of name.replace(/\\/g, "/").split("/")) {
+    if (s === "" || s === ".") continue;
+    if (s === "..") return null;
+    parts.push(s);
+  }
+  return parts.length ? parts.join("/") : null;
+}
+// Mac の zip に入る余計なもの
+function junk(path) {
+  return /(^|\/)__MACOSX(\/|$)/.test(path) || /(^|\/)(\.DS_Store|\._[^/]*)$/.test(path);
+}
+
+let arc = null; // { file, items: [{ path, dir, size, open }], top, skipped }
+
+async function openArchive(file) {
+  showError(null);
+  let r;
+  try { r = await readArchive(file); } catch (e) { return showError(file.name + ": " + (e.message || e)); }
+  const items = [];
+  let skipped = 0;
+  for (const it of r.items) {
+    const path = cleanPath(it.name);
+    if (path === null) { if (/(^|[\/\\])\.\.([\/\\]|$)/.test(it.name)) skipped++; continue; }
+    if (junk(path)) continue;
+    items.push({ ...it, path });
+  }
+  if (!items.some((it) => !it.dir)) return showError(file.name + ": 中にファイルがありません");
+  // すべてが 1 つのフォルダの中にあるなら、そのフォルダを省けるようにする
+  const tops = new Set(items.map((it) => it.path.split("/")[0]));
+  const top = tops.size === 1 && items.every((it) => it.path.includes("/") || it.dir) ? [...tops][0] : null;
+  arc = { file, kind: r.kind, items, top, skipped, dest: cwd };
+  $("arcTitle").textContent = file.name + " を展開";
+  $("arcStripRow").style.display = top ? "" : "none";
+  $("arcStrip").checked = false;
+  $("arcStripLabel").textContent = "一番上の「" + top + "」フォルダを作らず、中身だけを入れる";
+  renderArc();
+  $("arcDlg").showModal();
+}
+
+function arcEntries() {
+  const strip = arc.top && $("arcStrip").checked;
+  const out = [];
+  for (const it of arc.items) {
+    let p = it.path;
+    if (strip) {
+      if (p === arc.top) continue;
+      p = p.slice(arc.top.length + 1);
+    }
+    out.push({ ...it, path: p });
+  }
+  return out;
+}
+
+function renderArc() {
+  const es = arcEntries();
+  const files = es.filter((e) => !e.dir);
+  const total = files.reduce((a, e) => a + e.size, 0);
+  $("arcSummary").textContent = arc.kind + "・ファイル " + files.length + " 個（" + human(total) + "）を「" + arc.dest + "」へ展開します。";
+  const shown = es.slice(0, 500).map((e) => join(arc.dest, e.path) + (e.dir ? "/" : "  (" + human(e.size) + ")"));
+  if (es.length > 500) shown.push("…ほか " + (es.length - 500) + " 個");
+  $("arcList").textContent = shown.join("\n");
+  $("arcNote").textContent = "同じ名前のファイルがあれば上書きします。フォルダは無ければ作ります。" +
+    (arc.skipped ? "「..」を含む名前のもの " + arc.skipped + " 個は、外へ出てしまうので入れません。" : "");
+}
+
+async function extract() {
+  const es = arcEntries();
+  const dest = arc.dest;
+  const name = arc.file.name;
+  const files = es.filter((e) => !e.dir);
+  const dirs = es.filter((e) => e.dir);
+  const total = files.reduce((a, e) => a + e.size, 0) || 1;
+  const job = el("div", { class: "job" });
+  const label = el("div", {}, name + "：展開を準備中");
+  const bar = el("progress", { max: "1", value: "0" });
+  job.appendChild(label);
+  job.appendChild(bar);
+  $("queue").appendChild(job);
+  const t0 = Date.now();
+  let done = 0, n = 0;
+  try {
+    for (const f of files) {
+      n++;
+      label.textContent = name + "：" + n + " / " + files.length + "  " + f.path;
+      const blob = await f.open();
+      const path = join(dest, f.path);
+      await serial(async () => {
+        const r = await fetch("/api/upload?" + q({ path, mkdirs: 1, quiet: 1 }), { method: "PUT", body: blob });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(f.path + ": " + (j.error || ("HTTP " + r.status)));
+      });
+      done += f.size;
+      bar.value = done / total;
+    }
+    // 中身の無いフォルダも作っておく（ファイルの入るフォルダはもうできている）
+    for (const d of dirs) {
+      if (files.some((f) => f.path.startsWith(d.path + "/"))) continue;
+      try { await api("POST", "/api/mkdir", { path: join(dest, d.path) }); } catch (_) { /* もうある */ }
+    }
+    const sec = Math.max(1, Math.round((Date.now() - t0) / 1000));
+    api("POST", "/api/note", { text: "展開: " + name + " → " + dest + " (" + files.length + " 個)" }).catch(() => {});
+    job.remove();
+    const ok = el("div", { class: "job" }, name + "：" + files.length + " 個を展開しました（" + sec + " 秒）");
+    $("queue").appendChild(ok);
+    setTimeout(() => ok.remove(), 8000);
+  } catch (e) {
+    job.classList.add("err");
+    label.textContent = name + "：展開に失敗しました（" + (n - 1) + " / " + files.length + " 個まで済み） " + (e.message || e);
+  }
+  if (dest === cwd) load();
+}
+
+$("arcBtn").onclick = () => $("arcInput").click();
+$("arcInput").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openArchive(f); };
+$("arcStrip").onchange = renderArc;
+$("arcCancel").onclick = () => { arc = null; $("arcDlg").close(); };
+$("arcForm").onsubmit = (e) => { e.preventDefault(); $("arcDlg").close(); extract(); };
 
 $("upBtn").onclick = () => $("fileInput").click();
 $("fileInput").onchange = (e) => { upload(e.target.files); e.target.value = ""; };
