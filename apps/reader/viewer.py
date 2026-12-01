@@ -178,7 +178,14 @@ class Reader:
         ui.utc_offset()
         self.clock = None
         first = fonts.pick(self.opts, key, 24 if ui.PAPER else 16)
-        if not self._try_font(first):
+        ok = self._try_font(first)
+        if not ok and getattr(first, "oom", False) and state.get("font_reset") != path:
+            # メモリが足りないのは、前に開いた本などでメモリが細切れになっているためのことが多い。
+            # この本の続きから開く印を付けて再起動し、何も使っていない状態で開き直す（1 冊 1 回まで）
+            restart_for(path)
+        if ok and state.get("font_reset") == path:
+            state.put("font_reset", None)
+        if not ok:
             # 同梱フォントを読み込めなければ、内蔵フォントの横書きにする
             if getattr(first, "error", None):
                 # 共通フォントが無いときは、わけを出す
@@ -749,6 +756,21 @@ class Reader:
                     self.t0 = t0
                     break
                 ui.notice("最後のページです" if t > 0 else "最初のページです")
+
+
+def restart_for(path):
+    """path の本を、再起動してから続きとして開き直す（メモリを空けるため）。戻らない。"""
+    import launcher
+
+    print("reader: restart to reopen", path)
+    state.put("font_reset", path)
+    state.put("last", path)
+    state.put("dir", path.rsplit("/", 1)[0])
+    state.put("open", True)
+    state.save()
+    ui.message(["メモリが足りないので、", "再起動して開き直します"], path.rsplit("/", 1)[-1])
+    launcher.set_resume("reader")
+    launcher.home()
 
 
 def read_book(path):
