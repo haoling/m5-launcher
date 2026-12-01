@@ -28,7 +28,8 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
 分ける（--split）:
   章を頭から順に詰めていき、目安の大きさ（既定 250 KB）を超えたら次のファイルにする（章の途中では切らない）。
   novel.m5b（目次）と novel.m5b1, novel.m5b2, … （中身）ができる。リーダーのファイル一覧には .m5b だけが出て、
-  読むと .m5b1 → .m5b2 … と続けて読める。中身のファイルには、そのファイルで使う字のフォントだけを入れる。
+  読むと .m5b1 → .m5b2 … と続けて読める。中身のファイルには、そのファイルで使う字のうち、前のファイルに
+  無い字のフォントだけを入れる（端末はすべてのファイルの字を合わせて使う）。
   前の章が変わらなければ、何度変換しても前のファイルは同じものになるので、話が増えたときに送り直すのは
   目次と最後のファイル（と新しくできたファイル）だけで済む（m5-inbox-send.py send novel.m5b が、端末に
   同じものがあるファイルは送らない）。テキストファイルは、改ページ（［＃改ページ］など）で章に区切る。
@@ -809,12 +810,22 @@ def pack_part(sections, images, fonts):
     return blob(MAGIC_PART, meta, p.parts), len(imgs)
 
 
-def make_fonts(sections, opt, all_ruby=False):
+def make_fonts(sections, opt, all_ruby=False, done=None):
     """sections で使う字のフォントを作る。all_ruby なら、ふりがなが無くても、ふりがな用のフォントを
-    （字の無いものでも）入れる（分けた本は、どのファイルにも同じ並びでフォントを入れるため）"""
+    （字の無いものでも）入れる（分けた本は、どのファイルにも同じ並びでフォントを入れるため）。
+
+    done（分けた本で、前のファイルまでに入れた字: {"body": set, "ruby": set}）があれば、その字は入れず、
+    入れた字を書き足す（端末はすべてのファイルの字を合わせて使うので、前のファイルにある字は要らない）。
+    戻り値の codes は、sections で使う字すべて。"""
     mode = opt.get("ruby") or "font"
     codes = chars_of([drop_ruby(s) for s in sections])
     rcodes = ruby_chars(sections) if mode == "font" else []
+    all_codes = codes
+    if done is not None:
+        codes = [c for c in codes if c not in done["body"]]
+        rcodes = [c for c in rcodes if c not in done["ruby"]]
+        done["body"].update(codes)
+        done["ruby"].update(rcodes)
     fonts = []
     site = opt.get("site")
     quiet = opt.get("quiet")
@@ -836,7 +847,7 @@ def make_fonts(sections, opt, all_ruby=False):
             if not quiet:
                 log(f"ふりがな用のフォント {name} {size}（{len(rcodes)} 字）")
             fonts.append({"name": name, "size": size, "ruby": True, "data": make_vlw(rcodes, specs, size, opt["vertical"])})
-    return fonts, codes
+    return fonts, all_codes
 
 
 def convert(path, opt):
@@ -882,9 +893,10 @@ def convert(path, opt):
     font_bytes = 0
     chars = set()
     q = dict(opt, quiet=True)
+    done = {"body": set(), "ruby": set()}  # 前のファイルまでに入れた字（後ろのファイルには入れない）
     for k, (a, b) in enumerate(ranges):
         secs = book["sections"][a:b]
-        fonts, codes = make_fonts(secs, q, all_ruby=True)
+        fonts, codes = make_fonts(secs, q, all_ruby=True, done=done)
         chars.update(codes)
         if entries is None:
             entries = [font_entry(f) for f in fonts]
