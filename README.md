@@ -65,6 +65,7 @@ tools/
   build_site.py    Pages に載せるサイトを組み立てる
   push.sh          開発用: USB でつないだ端末へ直接書き込む
   m5-inbox-send.py 受け取り箱へ PC からファイルを送る（送信ページのコマンド版）
+  m5book-convert.py 本を .m5b に変換する（変換ページのコマンド版）
   make_sjis_table.py  リーダーの Shift_JIS 変換表（apps/reader/sjis.bin）を作る
 sdcard/config/     microSD に置く設定ファイルの例
 ```
@@ -135,6 +136,16 @@ microSD のテキスト・EPUB・PDF・画像を読むアプリです。一覧�
 - 挿絵や、文字のほとんど無い PDF のページ（スキャン・マンガ）は、画面に合わせたベースライン JPEG にする。PDF は pdf.js で読むので、端末で直接開けない PDF（JPEG 2000・CCITT など）も変換できる。
 - ファイルの代わりに、文章を貼り付けて変換することもできる。
 - 形式は `apps/reader/m5book.py` の先頭に書いてある。
+
+PC のコマンドでも同じように変換できます（`tools/m5book-convert.py`。変換ページからもダウンロードできます）。Python 3.8 以上と Pillow が要り、PDF には PyMuPDF も使います。フォントは指定しなければ OS の明朝・ゴシックを探し、`--font 名前=ファイル`（TTC は `ファイル#番号`。`,` で並べると無い字を後ろのファイルから取る）で選べます。
+
+```bash
+pip install pillow pymupdf
+```
+
+```bash
+python3 tools/m5book-convert.py --vertical -d paper --sizes 20,24 -o out/ book.epub novel.txt
+```
 
 操作:
 

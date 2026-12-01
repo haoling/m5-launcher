@@ -1,0 +1,672 @@
+#!/usr/bin/env python3
+"""リーダー用に本を変換する（.txt / .epub / .pdf → .m5b）。変換ページ（web/convert.html）のコマンド版。
+
+m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ページからもダウンロードできる。
+形式は apps/reader/m5book.py の先頭を参照。中身はブラウザ版（web/convert.js）と同じにしてある。
+
+  本文   UTF-8。\\x01 画像番号 \\x02 は画像のページ、\\x0c は改ページ
+  画像   端末の画面に収まる大きさのベースライン JPEG
+  フォント VLW 形式（本で使う字だけ。8 ビットの濃淡つき）
+
+いるもの:
+  Python 3.8 以上と Pillow（pip install pillow）
+  PDF を変換するときは PyMuPDF も（pip install pymupdf）
+
+使い方:
+  python3 m5book-convert.py book.epub                     # book.m5b ができる（M5Paper 向け）
+  python3 m5book-convert.py -d core2 a.txt b.pdf -o out/  # M5Core2 向けに、out/ へ
+  python3 m5book-convert.py --vertical novel.txt          # 縦書き
+  python3 m5book-convert.py --sizes 16,24 book.epub       # フォントの大きさ
+  python3 m5book-convert.py --font 明朝=/path/to/mincho.ttf --font ゴシック=gothic.ttc#1 book.txt
+  python3 m5book-convert.py --no-fonts book.txt           # フォントを入れない（端末の内蔵フォントだけ）
+
+フォント:
+  --font 名前=ファイル を何度でも指定できる（名前は端末のメニューに出る）。ファイルは TTF / OTF / TTC。
+  TTC の中の何番目かは「ファイル#番号」。「名前=ファイル1,ファイル2」のように並べると、
+  前のファイルに無い字を後ろのファイルから取る。
+  指定しなければ、明朝とゴシックを OS のフォント（Windows・macOS の標準フォントか、fontconfig）から探す。
+
+できた .m5b を端末へ送るには、送信ページのコマンド版（m5-inbox-send.py send book.m5b）が使える。
+"""
+
+import argparse
+import html.parser
+import io
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import urllib.parse
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:
+    sys.exit("Pillow が必要です: pip install pillow")
+
+MAGIC = b"M5BOOK\x00\x01"
+DEVICES = {"paper": (540, 960), "core2": (320, 240)}
+DEFAULT_SIZES = {"paper": [20, 24, 28], "core2": [12, 16, 20]}
+
+# 明朝・ゴシックとして探すフォント（前にあるものほど優先）。「パス#番号」は TTC の何番目か
+FONT_CANDIDATES = {
+    "明朝": [
+        "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc",
+        "/System/Library/Fonts/Supplemental/ヒラギノ明朝 ProN.ttc",
+        "C:/Windows/Fonts/yumin.ttf",
+        "C:/Windows/Fonts/BIZ-UDMinchoM.ttc#1",
+        "C:/Windows/Fonts/msmincho.ttc#1",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc#0",
+        "/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc#0",
+        "/usr/share/fonts/opentype/ipaexfont-mincho/ipaexm.ttf",
+        "/usr/share/fonts/opentype/ipafont-mincho/ipam.ttf",
+    ],
+    "ゴシック": [
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+        "C:/Windows/Fonts/YuGothR.ttc",
+        "C:/Windows/Fonts/meiryo.ttc",
+        "C:/Windows/Fonts/BIZ-UDGothicR.ttc#1",
+        "C:/Windows/Fonts/msgothic.ttc#1",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc#0",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc#0",
+        "/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+    ],
+}
+FC_PATTERNS = {"明朝": "serif:lang=ja", "ゴシック": "sans-serif:lang=ja"}
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- テキスト
+
+
+def decode_text(b):
+    if b[:3] == b"\xef\xbb\xbf":
+        return b[3:].decode("utf-8", "replace")
+    if b[:2] == b"\xff\xfe":
+        return b[2:].decode("utf-16-le", "replace")
+    if b[:2] == b"\xfe\xff":
+        return b[2:].decode("utf-16-be", "replace")
+    try:
+        return b.decode("utf-8")
+    except UnicodeDecodeError:
+        return b.decode("cp932", "replace")
+
+
+def clean(s):
+    """端末で印として使う制御文字を本文から消す"""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
+
+
+def aozora(s):
+    """青空文庫の書式を外す（ルビ《》・｜・注記［＃…］。改ページの注記は \\x0c にする）"""
+    if "記号について" in s[:8192]:
+        a = s.find("\n-----")
+        b = s.find("\n-----", a + 6) if 0 <= a < 8192 else -1
+        if 0 <= b < a + 8192:
+            e = s.find("\n", b + 6)
+            s = s[: a + 1] + (s[e + 1 :] if e >= 0 else "")
+    s = re.sub(r"［＃(改ページ|改丁|改見開き|改段)］", "\x0c", s)
+    s = re.sub(r"《[^》\n]{0,60}》", "", s)
+    s = re.sub(r"［＃[^］\n]{0,150}］", "", s)
+    return s.replace("｜", "")
+
+
+def tidy(s):
+    """行頭・行末の空白をそろえ、空行は 1 行までにする"""
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n[ \t]+", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def from_text(path):
+    s = decode_text(path.read_bytes())
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    if path.suffix.lower() in (".txt", ".text"):
+        s = aozora(s)
+    s = clean(s.replace("\x0c", "\ue000")).replace("\ue000", "\x0c")
+    return {"title": path.stem, "source": "txt", "sections": [s], "images": []}
+
+
+# ---------------------------------------------------------------- 画像
+
+
+def image_to_jpeg(img, w, h, quality=85):
+    """透明な所は白にして、w × h のベースライン JPEG にする"""
+    if img.mode in ("RGBA", "LA", "P", "PA"):
+        img = img.convert("RGBA")
+        bg = Image.new("RGB", img.size, (255, 255, 255))
+        bg.paste(img, mask=img.split()[-1])
+        img = bg
+    elif img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    if img.size != (w, h):
+        img = img.resize((w, h), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality, progressive=False, optimize=True)
+    return {"data": buf.getvalue(), "w": w, "h": h}
+
+
+def to_jpeg(data, max_w, max_h):
+    """画面に収まる大きさの JPEG にする。大きくはしない"""
+    img = Image.open(io.BytesIO(data))
+    img.load()
+    w0, h0 = img.size
+    s = min(1, max_w / w0, max_h / h0)
+    return image_to_jpeg(img, max(1, round(w0 * s)), max(1, round(h0 * s)))
+
+
+def blank_jpeg():
+    return image_to_jpeg(Image.new("RGB", (8, 8), (255, 255, 255)), 8, 8)
+
+
+# ---------------------------------------------------------------- EPUB
+
+BLOCK = set(
+    "p div br h1 h2 h3 h4 h5 h6 li tr blockquote section article dt dd hr pre figure "
+    "figcaption table ul ol aside header footer nav".split()
+)
+SKIP = {"head", "script", "style", "rt", "rp", "title"}
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
+def join_path(base, href):
+    href = urllib.parse.unquote(href.split("#")[0])
+    parts = base.split("/")[:-1]
+    for p in href.split("/"):
+        if p == "..":
+            if parts:
+                parts.pop()
+        elif p and p != ".":
+            parts.append(p)
+    return "/".join(parts)
+
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+class TextWalker(html.parser.HTMLParser):
+    """XHTML から本文を取り出す（ブラウザ版の walk() と同じ規則）"""
+
+    def __init__(self, on_image):
+        super().__init__(convert_charrefs=True)
+        self.out = []
+        self.stack = []
+        self.on_image = on_image
+
+    def skipping(self):
+        return any(n in SKIP for n in self.stack)
+
+    def newline(self, force=False):
+        last = self.out[-1] if self.out else "\n"
+        if force or not re.search(r"\n\s*\Z", last):
+            self.out.append("\n")
+
+    def handle_starttag(self, tag, attrs):
+        name = tag.split(":")[-1].lower()
+        if self.skipping():
+            if name not in VOID:
+                self.stack.append(name)
+            return
+        if name in ("img", "image"):
+            a = dict(attrs)
+            src = a.get("src") or a.get("href") or a.get("xlink:href")
+            if src:
+                ref = self.on_image(src)
+                if ref is not None:
+                    self.newline()
+                    self.out.append("\x01%d\x02\n" % ref)
+            if name == "image":
+                self.stack.append(name)
+            return
+        if name == "br":
+            self.newline(True)
+            return
+        if name in VOID:
+            if name in BLOCK:
+                self.newline()
+            return
+        if name in BLOCK:
+            self.newline()
+        self.stack.append(name)
+
+    def handle_endtag(self, tag):
+        name = tag.split(":")[-1].lower()
+        if name not in self.stack:
+            return
+        while self.stack:
+            n = self.stack.pop()
+            if n in BLOCK and not self.skipping() and n not in SKIP:
+                self.newline()
+            if n == name:
+                break
+
+    def handle_data(self, data):
+        if self.skipping():
+            return
+        if "pre" not in self.stack:
+            data = re.sub(r"\s+", " ", data)
+        self.out.append(data)
+
+
+def from_epub(path, opt):
+    z = zipfile.ZipFile(path)
+    names = set(z.namelist())
+
+    def read(p):
+        return z.read(p).decode("utf-8", "replace")
+
+    container = ET.fromstring(z.read("META-INF/container.xml"))
+    rootfile = next((e for e in container.iter() if local(e.tag) == "rootfile"), None)
+    opf_path = rootfile.get("full-path") if rootfile is not None else None
+    if not opf_path:
+        raise ValueError("EPUB の目録（OPF）が見つかりません")
+    opf = ET.fromstring(z.read(opf_path))
+    title = next((e.text.strip() for e in opf.iter() if local(e.tag) == "title" and e.text and e.text.strip()), None)
+    items = {}
+    spine = None
+    refs = []
+    for e in opf.iter():
+        t = local(e.tag)
+        if t == "item":
+            items[e.get("id")] = join_path(opf_path, e.get("href") or "")
+        elif t == "spine" and spine is None:
+            spine = e
+        elif t == "itemref":
+            refs.append(e.get("idref"))
+    rtl = spine is not None and spine.get("page-progression-direction") == "rtl"
+    refs = [items[r] for r in refs if r in items and items[r] in names]
+
+    images = []
+    image_index = {}
+    sections = []
+    for n, p in enumerate(refs):
+        log(f"本文 {n + 1} / {len(refs)}")
+        pending = []
+
+        def on_image(src, base=p, pending=pending):
+            ip = join_path(base, src)
+            if ip not in names:
+                return None
+            if ip not in image_index:
+                image_index[ip] = len(images)
+                images.append(None)
+                pending.append(ip)
+            return image_index[ip]
+
+        w = TextWalker(on_image)
+        w.feed(read(p))
+        w.close()
+        for ip in pending:
+            try:
+                images[image_index[ip]] = to_jpeg(z.read(ip), opt["max_w"], opt["max_h"])
+            except Exception as e:  # SVG など Pillow で読めない画像
+                log(f"画像を変換できませんでした: {ip}（{e}）")
+                images[image_index[ip]] = blank_jpeg()
+        text = tidy(re.sub(r"[\x00\x03-\x08\x0b\x0c\x0e-\x1f]", "", "".join(w.out)))
+        sections.append(text + "\x0c")
+    if not sections:
+        raise ValueError("EPUB に本文がありません")
+    return {"title": title or path.stem, "rtl": rtl, "source": "epub", "sections": sections, "images": images}
+
+
+# ---------------------------------------------------------------- PDF
+
+END_CHARS = re.compile(r"[。」』！？.!?:）]$")
+
+
+def join_lines(lines):
+    """PDF の行を段落にまとめる。短い行や「。」で終わる行で段落を切る"""
+    if not lines:
+        return ""
+    longest = max(len(l) for l in lines)
+    out = ""
+    for l in lines:
+        out += l
+        if len(l) < longest * 0.8 or END_CHARS.search(l):
+            out += "\n"
+        elif re.search(r"[\x21-\x7e]$", l):
+            out += " "
+    return out
+
+
+def from_pdf(path, opt):
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        try:
+            import fitz  # 古い PyMuPDF
+        except ImportError:
+            fitz = None
+    if fitz is None:
+        raise ValueError("PDF の変換には PyMuPDF が必要です: pip install pymupdf")
+    doc = fitz.open(str(path))
+    if doc.needs_pass:
+        raise ValueError("暗号化された PDF は変換できません")
+    title = ((doc.metadata or {}).get("title") or "").strip() or None
+    if title and title.lower() == "untitled":
+        title = None
+    sections = []
+    images = []
+    for i, page in enumerate(doc):
+        log(f"ページ {i + 1} / {doc.page_count}")
+        d = page.get_text("dict")
+        lines = []
+        for block in d.get("blocks", []):
+            for line in block.get("lines", []):
+                t = "".join(span.get("text", "") for span in line.get("spans", [])).strip()
+                if t:
+                    lines.append(t)
+        chars = sum(len(l) for l in lines)
+        if opt["pdf_images"] or chars < 30:
+            # 文字がほとんど無いページ（スキャン・マンガ・図）は、ページを画像にする
+            r = page.rect
+            scale = min(opt["max_w"] / r.width, opt["max_h"] / r.height)
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            images.append(image_to_jpeg(img, pix.width, pix.height))
+            sections.append("\x01%d\x02\x0c" % (len(images) - 1))
+        else:
+            sections.append(tidy(clean(join_lines(lines))) + "\x0c")
+    return {"title": title or path.stem, "source": "pdf", "sections": sections, "images": images}
+
+
+# ---------------------------------------------------------------- フォント（VLW）
+
+
+def chars_of(sections):
+    """本で使っている字（基本多言語面のみ。VLW は 16 ビットの字コード）"""
+    s = set(range(0x20, 0x7F))
+    for sec in sections:
+        for ch in sec:
+            c = ord(ch)
+            if 0x20 <= c <= 0xFFFF and not (0x7F <= c < 0xA0):
+                s.add(c)
+    return sorted(s)
+
+
+# 縦書きで横に寝かせて置く字（英数字・長音・ダッシュ・リーダー・かっこなど）
+SIDEWAYS = set("ー―—‐－─…‥～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←⇒")
+# 縦書きで字の枠の右上に寄せる字と、少し右上に寄せる字（小さい仮名）
+PUNCT = set("、。，．")
+SMALL = set("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")
+THRESH = [0] * 9 + [255] * 247  # 濃さ 8 以下は字の外とみなす（範囲を決めるときだけ）
+
+
+def load_font(spec, size):
+    p, _, idx = spec.partition("#")
+    return ImageFont.truetype(p, size, index=int(idx) if idx else 0)
+
+
+class FaceChain:
+    """フォントファイルを並べたもの。前のファイルに無い字は後ろから取る"""
+
+    def __init__(self, specs, size):
+        self.fonts = [load_font(s, size) for s in specs]
+        self.size = size
+        self.notdef = [self._sig(f, "\uffff") for f in self.fonts]  # 無い字の形
+
+    def _sig(self, font, ch):
+        m = font.getmask(ch)
+        return (m.size, bytes(m), round(font.getlength(ch)))
+
+    def pick(self, ch):
+        if len(self.fonts) == 1:
+            return self.fonts[0]
+        for f, nd in zip(self.fonts, self.notdef):
+            if self._sig(f, ch) != nd:
+                return f
+        return self.fonts[0]
+
+
+def draw_glyph(font, ch, x, y, S):
+    """S × S に字を描いて、色の付いた範囲を切り出す（(x, y) はベースラインの左端）"""
+    im = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(im).text((x, y), ch, font=font, fill=255, anchor="ls")
+    box = im.point(THRESH).getbbox()
+    if not box:
+        return None
+    x0, y0, x1, y1 = box
+    x1 = min(x1, x0 + 255)
+    return x0, y0, im.crop((x0, y0, x1, y1))
+
+
+def make_vlw(codes, specs, size, vertical=False):
+    """字を描いて VLW フォントを作る（ブラウザ版の makeVlw() と同じ規則）。
+
+    縦書き: 端末がキャンバスを右に 90 度回して描くので、漢字・かななどは左に 90 度回して入れ、
+    送り幅は字の大きさにする。英数字や SIDEWAYS の字は回さない（画面では横に寝て見える）。
+    """
+    chain = FaceChain(specs, size)
+    S = size * 3
+    ox = size
+    base = size * 2
+    f0 = chain.fonts[0]
+    ascent = max(1, round(-f0.getbbox("d", anchor="ls")[1]))
+    descent = max(0, round(f0.getbbox("p", anchor="ls")[3]))
+    bl = round(size * 0.88)
+    if vertical:
+        ascent, descent = size, 0
+
+    glyphs = []
+    for code in codes:
+        ch = chr(code)
+        font = chain.pick(ch)
+        width = font.getlength(ch)
+        blank = code in (0x20, 0x3000)
+        upright = vertical and code >= 0x80 and ch not in SIDEWAYS
+        adv = round(width)
+        if vertical and code == 0x20:
+            adv = round(size / 2)
+        elif upright:
+            adv = size
+        g = {"code": code, "w": 0, "h": 0, "adv": min(255, max(0, adv)), "dx": 0, "dy": 0, "bits": b""}
+        if not blank:
+            if upright:
+                sx = (size - width) / 2
+                sy = 0
+                if ch in PUNCT:
+                    sx += size / 2
+                    sy -= size / 2
+                elif ch in SMALL:
+                    sx += size / 8
+                    sy -= size / 8
+                r = draw_glyph(font, ch, ox + sx, ox + bl + sy, S)
+                if r:
+                    x0, y0, im = r
+                    rot = im.transpose(Image.ROTATE_90)  # 左に 90 度
+                    xb, yb = x0 - ox, y0 - ox
+                    g.update(w=rot.width, h=rot.height, bits=rot.tobytes())
+                    g["dx"] = max(-128, min(127, yb))
+                    g["dy"] = ascent - (size - 1 - (xb + im.width - 1))
+            else:
+                by = ox + bl if vertical else base
+                r = draw_glyph(font, ch, ox, by, S)
+                if r:
+                    x0, y0, im = r
+                    g.update(w=im.width, h=im.height, bits=im.tobytes())
+                    g["dx"] = max(-128, min(127, x0 - ox))
+                    g["dy"] = ascent - (y0 - ox) if vertical else by - y0
+        glyphs.append(g)
+    glyphs.sort(key=lambda g: g["code"])  # M5GFX は字コードの順に並んでいる前提で探す
+
+    out = bytearray(struct.pack(">6i", len(glyphs), 11, size, 0, ascent, descent))
+    for g in glyphs:
+        out += struct.pack(">7i", g["code"], g["h"], g["w"], g["adv"], g["dy"], g["dx"], 0)
+    for g in glyphs:
+        out += g["bits"]
+    return bytes(out)
+
+
+def find_fonts():
+    """明朝・ゴシックを OS のフォントから探す"""
+    found = {}
+    for name, cands in FONT_CANDIDATES.items():
+        for c in cands:
+            if os.path.exists(c.partition("#")[0]):
+                found[name] = [c]
+                break
+        if name in found or not shutil.which("fc-match"):
+            continue
+        try:
+            r = subprocess.run(
+                ["fc-match", "-f", "%{file}#%{index}\n%{lang}", FC_PATTERNS[name]],
+                capture_output=True, text=True, timeout=10,
+            )
+            spec, _, langs = r.stdout.partition("\n")
+            if r.returncode == 0 and spec and "ja" in langs.split("|"):
+                found[name] = [spec]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return found
+
+
+# ---------------------------------------------------------------- まとめる
+
+
+def pack(book, fonts):
+    parts = []
+    off = 0
+
+    def add(data):
+        nonlocal off
+        at = off
+        parts.append(data)
+        off += len(data)
+        return at
+
+    meta = {
+        "title": book["title"],
+        "rtl": bool(book.get("rtl")),
+        "source": book["source"],
+        "writing": book.get("writing") or "horizontal",
+        "sections": [],
+        "images": [],
+        "fonts": [],
+    }
+    for s in book["sections"]:
+        b = s.encode("utf-8")
+        meta["sections"].append([add(b), len(b)])
+    for im in book["images"]:
+        meta["images"].append([add(im["data"]), len(im["data"]), im["w"], im["h"]])
+    for f in fonts:
+        meta["fonts"].append({"name": f["name"], "size": f["size"], "off": add(f["data"]), "len": len(f["data"])})
+    head = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return MAGIC + struct.pack("<I", len(head)) + head + b"".join(parts)
+
+
+def convert(path, opt):
+    ext = path.suffix.lower()
+    if ext == ".epub":
+        book = from_epub(path, opt)
+    elif ext == ".pdf":
+        book = from_pdf(path, opt)
+    else:
+        book = from_text(path)
+    book["writing"] = "vertical" if opt["vertical"] else "horizontal"
+    codes = chars_of(book["sections"])
+    fonts = []
+    for name, specs in opt["fonts"]:
+        for size in opt["sizes"]:
+            log(f"フォント {name} {size}（{len(codes)} 字）")
+            fonts.append({"name": name, "size": size, "data": make_vlw(codes, specs, size, opt["vertical"])})
+    info = {
+        "sections": len(book["sections"]),
+        "images": len(book["images"]),
+        "chars": len(codes),
+        "fonts": len(fonts),
+        "font_bytes": sum(len(f["data"]) for f in fonts),
+    }
+    return pack(book, fonts), info
+
+
+def human(n):
+    return f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
+
+
+def parse_font(arg):
+    name, sep, files = arg.partition("=")
+    if not sep or not name or not files:
+        raise argparse.ArgumentTypeError("名前=ファイル の形で指定してください")
+    specs = [s for s in files.split(",") if s]
+    for s in specs:
+        if not os.path.exists(s.partition("#")[0]):
+            raise argparse.ArgumentTypeError(f"フォントファイルがありません: {s}")
+    return name, specs
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="テキスト・EPUB・PDF を、リーダーアプリ用の .m5b に変換する",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__.split("使い方:", 1)[1],
+    )
+    ap.add_argument("files", nargs="+", type=Path, help=".txt / .epub / .pdf（ほかの拡張子はテキストとして読む）")
+    ap.add_argument("-d", "--device", choices=DEVICES, default="paper", help="端末（画像の大きさと、大きさの既定が決まる。既定 paper）")
+    ap.add_argument("-o", "--out", type=Path, help="出力先のフォルダ（既定は元のファイルと同じ所）")
+    ap.add_argument("--vertical", action="store_true", help="縦書きにする")
+    ap.add_argument("--sizes", help="フォントの大きさ（カンマ区切り。既定 paper 20,24,28 / core2 12,16,20）")
+    ap.add_argument("--font", action="append", type=parse_font, metavar="名前=ファイル", help="同梱するフォント（何度でも）")
+    ap.add_argument("--no-fonts", action="store_true", help="フォントを同梱しない（端末の内蔵フォントだけで読む）")
+    ap.add_argument("--pdf-images", action="store_true", help="PDF はすべてのページを画像にする（図や表が多いとき）")
+    args = ap.parse_args()
+
+    try:
+        sizes = [int(s) for s in args.sizes.split(",")] if args.sizes else DEFAULT_SIZES[args.device]
+    except ValueError:
+        ap.error("--sizes は数をカンマで区切ってください（例: 16,24）")
+    if any(not 8 <= s <= 64 for s in sizes):
+        ap.error("フォントの大きさは 8〜64 にしてください")
+
+    if args.no_fonts:
+        fonts = []
+    elif args.font:
+        fonts = args.font
+    else:
+        found = find_fonts()
+        if not found:
+            ap.error("日本語のフォントが見つかりません。--font 名前=ファイル で指定するか、--no-fonts を付けてください")
+        fonts = list(found.items())
+    for name, specs in fonts:
+        try:
+            for s in specs:
+                load_font(s, 16)
+        except OSError as e:
+            ap.error(f"フォントを読めません: {', '.join(specs)}（{e}）")
+        log(f"フォント {name}: {', '.join(specs)}")
+
+    w, h = DEVICES[args.device]
+    opt = {"max_w": w, "max_h": h, "sizes": sizes, "fonts": fonts, "vertical": args.vertical, "pdf_images": args.pdf_images}
+    if args.out:
+        args.out.mkdir(parents=True, exist_ok=True)
+    failed = 0
+    for path in args.files:
+        log(f"--- {path}")
+        try:
+            data, info = convert(path, opt)
+            dest = (args.out or path.parent) / (path.stem + ".m5b")
+            if dest.resolve() == path.resolve():
+                raise ValueError("元のファイルと同じ名前になるので、-o で別のフォルダを指定してください")
+            dest.write_bytes(data)
+            log(
+                f"できました: {dest}（{human(len(data))}。章 {info['sections']}・画像 {info['images']}・"
+                f"字 {info['chars']} 種・フォント {info['fonts']} 個 {human(info['font_bytes'])}）"
+            )
+        except Exception as e:
+            failed += 1
+            log(f"エラー: {e}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
