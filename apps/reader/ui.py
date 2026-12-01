@@ -382,11 +382,6 @@ def saver_on():
     return _saver
 
 
-def power_label():
-    """メニューの「電源を切る」。時計セイバーモードなら時計を起動する。"""
-    return "時計にする" if saver_on() else "電源を切る"
-
-
 def draw_power(inverted=False, lcd=None):
     """電源ボタン。フォントに ⏻ が無いので図形で描く（ランチャーと同じ形）。
     時計セイバーモードの間は時計の絵（ランチャーと同じ）。
