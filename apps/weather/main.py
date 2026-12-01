@@ -59,6 +59,9 @@ PAPER_TABS = ("今日〜", "週間", "更新", "終了")
 class App:
     def __init__(self):
         self.inp = Input()
+        # microSD を読むものは、描き始める前に済ませておく（画面と同じ SPI バスなので、
+        # 描いている途中に読むと固まる）
+        wx.utc_offset()
         self.cache = wx.load()
         self.view = 0  # Paper: 0 日ごと / 1 週間。Core2: 画面の番号（最後が週間）
         self.busy = False

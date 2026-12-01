@@ -5,6 +5,8 @@
 #           （Paper は 3 日を縦に並べ、Core2 は 1 日ずつ）
 #   週間:   7 日分の天気・最高／最低気温（と幅）・降水確率・信頼度、平年の気温
 
+import math
+
 import M5
 from launcher import gfx
 
@@ -84,8 +86,6 @@ def _fit(s, width, font=None):
 
 def _thick(x0, y0, x1, y1, w, color):
     """太さ w の線（三角形 2 つで）。"""
-    import math
-
     dx, dy = x1 - x0, y1 - y0
     n = math.sqrt(dx * dx + dy * dy) or 1
     ox, oy = -dy / n * w / 2, dx / n * w / 2
@@ -99,8 +99,6 @@ def _thick(x0, y0, x1, y1, w, color):
 
 
 def _sun(cx, cy, s):
-    import math
-
     lcd = M5.Lcd
     r = int(s * 0.24)
     lw = max(2, s // 18)

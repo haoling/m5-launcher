@@ -23,13 +23,23 @@ _EPOCH_OFS = 0 if time.gmtime(0)[0] == 1970 else 946684800
 WEEKDAYS = ("月", "火", "水", "木", "金", "土", "日")
 
 
+_offset = None
+
+
 def utc_offset():
-    """UTC からの時差（秒）。/sd/config/launcher.json の "utc_offset"（時間）。省略時は 9。"""
-    try:
-        with open("/sd/config/launcher.json") as f:
-            return int(float(json.load(f).get("utc_offset", 9)) * 3600)
-    except (OSError, ValueError, TypeError, AttributeError):
-        return 9 * 3600
+    """UTC からの時差（秒）。/sd/config/launcher.json の "utc_offset"（時間）。省略時は 9。
+
+    microSD は画面と同じ SPI バスにあり、画面の書き込み中（startWrite〜endWrite）に読むと
+    固まる。描く途中でも呼ばれるので、最初の 1 回だけ読んで覚えておく（main.py が描く前に呼ぶ）。
+    """
+    global _offset
+    if _offset is None:
+        try:
+            with open("/sd/config/launcher.json") as f:
+                _offset = int(float(json.load(f).get("utc_offset", 9)) * 3600)
+        except (OSError, ValueError, TypeError, AttributeError):
+            _offset = 9 * 3600
+    return _offset
 
 
 def load():
