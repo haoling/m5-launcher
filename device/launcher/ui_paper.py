@@ -18,6 +18,8 @@
 # 電源ボタンを触ると、microSD の /config/shutdown.jpg があればそれを、
 # 無ければ真っ白な画面を表示してから電源を切る（電子ペーパーなので
 # 電源を切った後も最後の画面が残る）。
+# 時計セイバーモード（時計アプリの設定）の間は、電源ボタンが時計の絵になり、
+# 触ると電源を切る代わりに時計アプリを起動する（core.start_saver）。
 
 import M5
 import time
@@ -71,8 +73,21 @@ def _header(text=None):
     lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
 
 
+_saver = None  # 時計セイバーモードなら True（電源ボタンの代わりに時計を起動する）
+
+
+def _saver_on():
+    global _saver
+    if _saver is None:
+        _saver = core.saver() is not None
+    return _saver
+
+
 def _power_button(fg=BLACK, bg=WHITE):
-    """ヘッダー右端の電源ボタン。フォントに ⏻ が無いので図形で描く。"""
+    """ヘッダー右端の電源ボタン。フォントに ⏻ が無いので図形で描く。
+
+    時計セイバーモードの間は、時計の絵にする（触ると電源を切る代わりに時計を起動する）。
+    """
     lcd = M5.Lcd
     lcd.fillRoundRect(PWR_X, PWR_Y, PWR_W, PWR_H, 12, bg)
     lcd.drawRoundRect(PWR_X, PWR_Y, PWR_W, PWR_H, 12, fg)
@@ -80,6 +95,9 @@ def _power_button(fg=BLACK, bg=WHITE):
     cx = PWR_X + PWR_W // 2
     cy = PWR_Y + PWR_H // 2 + 2
     r = 14
+    if _saver_on():
+        gfx.clock_glyph(cx, cy - 2, r + 2, 3, fg, bg)
+        return
     lcd.fillCircle(cx, cy, r, fg)  # 輪
     lcd.fillCircle(cx, cy, r - 3, bg)
     lcd.fillRect(cx - 6, cy - r - 1, 12, r, bg)  # 輪の上を切り欠く
@@ -105,6 +123,11 @@ def _shutdown():
     # 押したことがすぐ分かるよう、まずボタンだけ反転する
     gfx.epd_mode("fastest")
     _power_button(WHITE, BLACK)
+
+    # 時計セイバーモードなら、電源を切る代わりに時計を起動する（戻らない）。
+    # 時計が見つからなければ、普通に電源を切る
+    if _saver_on() and not core.start_saver():
+        print("shutdown: saver app not found")
 
     # microSD は画面と同じ SPI バスにあり、startWrite() 中に読むと止まる。
     # 画像は描き始める前に読んでおく。

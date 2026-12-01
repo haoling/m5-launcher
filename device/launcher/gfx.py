@@ -123,6 +123,19 @@ def arrow(cx, cy, size, left, color):
         M5.Lcd.fillTriangle(cx + half, cy, cx - half, cy - half, cx - half, cy + half, color)
 
 
+def clock_glyph(cx, cy, r, t, fg, bg, lcd=None):
+    """時計の絵（輪と 2 本の針。10 時 10 分くらい）。電源ボタンの代わり（時計セイバーモード）に使う。"""
+    lcd = lcd or M5.Lcd
+    lcd.fillCircle(cx, cy, r, fg)  # 輪
+    lcd.fillCircle(cx, cy, r - t, bg)
+    # 長針（2 時の向き）と短針（10 時の向き）。太さ t の線を少しずらして重ねる
+    for d in range(t):
+        o = d - t // 2
+        lcd.drawLine(cx, cy + o, cx + r * 65 // 100, cy - r * 37 // 100 + o, fg)
+        lcd.drawLine(cx, cy + o, cx - r * 43 // 100, cy - r * 25 // 100 + o, fg)
+    lcd.fillCircle(cx, cy, t, fg)  # 軸
+
+
 def battery():
     """電池残量（%）。取れなければ None。"""
     try:
