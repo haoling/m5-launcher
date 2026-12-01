@@ -16,8 +16,34 @@ try:
             return _deflate.DeflateIO(io.BytesIO(data), _deflate.RAW, 15).read()
         return _deflate.DeflateIO(io.BytesIO(data), _deflate.AUTO).read()
 
+    def inflate_into(stream, out):
+        """生の deflate を stream（ファイルなど）から直に戻し、out（大きさを決めて取ったメモリ）を埋める。
+        圧縮したものをまるごとメモリに読まず、戻すバッファも広げ直さない。埋まらなければ ValueError。"""
+        d = _deflate.DeflateIO(stream, _deflate.RAW, 15)
+        mv = memoryview(out)
+        p = 0
+        n = len(out)
+        while p < n:
+            k = d.readinto(mv[p:])
+            if not k:
+                raise ValueError("圧縮したデータが途中で切れています")
+            p += k
+        return out
+
 except ImportError:  # CPython（テスト用）
     import zlib
+
+    def inflate_into(stream, out):
+        d = zlib.decompressobj(-15)
+        p = 0
+        while p < len(out):
+            chunk = stream.read(32768)
+            if not chunk:
+                raise ValueError("圧縮したデータが途中で切れています")
+            b = d.decompress(chunk, len(out) - p)
+            out[p : p + len(b)] = b
+            p += len(b)
+        return out
 
     def inflate(data, raw=False):
         if raw:

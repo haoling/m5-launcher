@@ -761,7 +761,8 @@ async function packFonts(fonts) {
   const meta = { z: 1, fonts: [] };
   for (const f of fonts) {
     const z = await deflateRaw(f.data);
-    meta.fonts.push({ ...fontEntry(f), off: p.add(z), len: z.length });
+    // raw は戻した後の大きさ（端末は、その大きさのメモリを先に取ってから、ファイルから直に戻す）
+    meta.fonts.push({ ...fontEntry(f), off: p.add(z), len: z.length, raw: f.data.length });
   }
   return blobOf(MAGIC_FONTS, meta, p.parts);
 }

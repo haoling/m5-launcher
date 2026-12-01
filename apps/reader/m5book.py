@@ -38,7 +38,9 @@
 #     本文の中の画像番号は、このファイルの中での番号
 #   目次 00 07 の本は、フォントを 本.m5bf に 1 つにまとめてある（中身のファイルにはフォントが無い）。
 #     目次の "fontfile": [大きさ, SHA-256]。本.m5bf: "M5BOOK" 00 06、見出しの長さ、
-#     見出し {"z": 1（フォントごとに生の deflate で圧縮）, "fonts": [{"name", "size", …, "off", "len"}, …]}、中身
+#     見出し {"z": 1（フォントごとに生の deflate で圧縮）, "fonts": [{"name", "size", …, "off", "len", "raw"}, …]}、中身
+#     "raw" は戻した後の大きさ（その大きさのメモリを先に取り、ファイルから直に戻す）。戻したものは
+#     FONT_CACHE に残しておき、次からはそれを 1 回で読む（.m5bf の SHA-256 が変われば戻し直す）
 #   読むときは、目次の章の通し番号で中身のファイルを渡り歩く。前の版（目次 00 03・00 05）の本は、
 #   フォントが中身のファイルに分かれているので、すべての中身のファイルの字を合わせたものを microSD に
 #   残しておき（FONT_CACHE）、次からはそれを読む。中身のファイルが増えたり変わったりしたら、その字だけを足す。
@@ -306,12 +308,39 @@ class SplitBook:
                 raise ValueError("この本のフォント（.m5bf）が壊れています")
             e = meta["fonts"][i]
             f.seek(base + e["off"])
+            if meta.get("z") and e.get("raw"):
+                # 戻したものを microSD に残しておき、次からはそれを 1 回で読む（分けていない本と同じ速さ）
+                import fonts
+
+                key = ("%s|%d" % (self.fontfile[1], i)).encode()
+                cpath = self._raw_cache_path(i)
+                data = fonts._load_merged(cpath, key)
+                if data is not None:
+                    return data
+                # 戻した後の大きさのメモリを先に取り、ファイルから直に戻す（圧縮したものを
+                # まるごと読んでから戻すと、メモリを倍近く使い、戻すバッファも広げ直すので足りなくなる）
+                import gc
+
+                import zipr
+
+                gc.collect()
+                data = zipr.inflate_into(f, bytearray(e["raw"]))
+                fonts._save_merged(cpath, key, data)
+                return data
             data = f.read(e["len"])
         if meta.get("z"):
             import zipr
 
             data = zipr.inflate(data, True)
         return data
+
+    def _raw_cache_path(self, i):
+        """.m5bf から戻したフォントを残しておく所（本とフォントごとに 1 つ。.m5bf が変われば上書きする）"""
+        import hashlib
+
+        e = self.fonts[i]
+        key = "%s|%s|%s|%s|%s" % (self.path, e.get("name"), e.get("size"), "r" if e.get("ruby") else "", self.writing)
+        return FONT_CACHE + "/r" + _hex(hashlib.sha256(key.encode()).digest())[:20] + ".vlw"
 
     def _union_data(self, i):
         """i 番目のフォント（すべての中身のファイルの字を合わせた VLW）。前の版の分けた本用。
