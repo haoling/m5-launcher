@@ -9,6 +9,8 @@
 #
 # 取ってきたものは /sd/config/clock_weather.json に残し、1 時間たつまでは取りに行かない。
 # つながらなかったり取れなかったりしたら、次に起きたときにまた試す。
+# 時計を待たせないよう、BLE は描き始める前にアドバタイズだけしておき（begin）、描き終わって
+# から天気を受け取る（finish）。変わっていたら、天気の行だけを書き換える（main.py）。
 # ついでに、つながったときに Gadgetbridge が送ってくる時刻で本体の時計も合わせる。
 #
 # microSD は画面と同じ SPI バスなので、ここの関数は描き始める前に呼ぶこと。
@@ -66,24 +68,63 @@ def configured():
     return phone.available() and bool(phone.load_conf().get("url"))
 
 
-def fetch(log=print, feed=None):
-    """スマホ経由で取ってきて残す。取れたら新しい cache、取れなければ None。"""
+def begin(log=print):
+    """BLE を始めてアドバタイズだけしておく（待たない）。時計を描いている間にスマホが
+    つないでくるように、描き始める前に呼ぶ。続きは finish()。始められなければ None。"""
+    try:
+        from launcher import phone
+
+        p = phone.Phone()
+        p.start()
+        return p, time.ticks_ms()
+    except Exception as e:  # noqa: BLE001
+        log("weather: ble start: %r" % e)
+        return None
+
+
+def finish(handle, log=print, feed=None):
+    """begin() の続き。つながるのを待ち（begin から CONNECT_MS まで）、時刻を合わせ、天気を
+    取ってきて残し、BLE を止める。microSD に書くので、描き終わってから呼ぶ。
+
+    (新しい cache か None, 時刻を合わせたずれ（本体 - スマホ、秒）か None) を返す。
+    """
     from launcher import phone
 
-    t0 = time.ticks_ms()
-    r = phone.sync(connect_ms=CONNECT_MS, check=feed, log=None, http_ms=10000)
-    secs = time.ticks_diff(time.ticks_ms(), t0) / 1000
-    if r["diff"] is not None:
-        log("weather: clock set by phone (diff %+d s)" % r["diff"])
-        _remember_clock()
-    data = r["data"]
-    if not isinstance(data, dict) or not isinstance(data.get("weather"), dict):
-        log("weather: failed in %.1f s: %s" % (secs, r["error"] or (data or {}).get("error") or "no weather"))
-        return None
-    c = {"fetched": time.time(), "data": data["weather"]}
-    _save(c)
-    log("weather: fetched in %.1f s" % secs)
-    return c
+    p, t0 = handle
+    p.check = feed
+    diff = None
+    try:
+        left = CONNECT_MS - time.ticks_diff(time.ticks_ms(), t0)
+        if not p.wait_connect(max(0, left)):
+            log("weather: phone not connected in %d s" % (CONNECT_MS // 1000))
+            return None, None
+        now = p.wait_time(3000)
+        if now is not None:
+            diff = phone.set_clock(now)
+            log("weather: clock set by phone (diff %+d s)" % diff)
+            _remember_clock()
+        try:
+            p.send_battery()
+        except Exception:  # noqa: BLE001
+            pass
+        url = phone.load_conf().get("url")
+        body = p.http(url, timeout_ms=10000)
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("weather"), dict):
+            log("weather: no weather: %s" % ((data or {}).get("error") if isinstance(data, dict) else "not json"))
+            return None, diff
+        c = {"fetched": time.time(), "data": data["weather"]}
+        _save(c)
+        log("weather: fetched in %.1f s" % (time.ticks_diff(time.ticks_ms(), t0) / 1000))
+        return c, diff
+    except phone.PhoneError as e:
+        log("weather: %s" % e)
+        return None, diff
+    finally:
+        p.close()
 
 
 def _remember_clock():

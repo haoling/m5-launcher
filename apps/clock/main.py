@@ -71,23 +71,56 @@ def log_error(e):
     power.log("error: " + " / ".join(x.strip() for x in buf.getvalue().strip().split("\n")[-2:]))
 
 
-def update_weather(cfg):
-    """天気（weather.py）を、1 時間たっていればスマホ経由で取り直して返す。出さないなら None。
+def start_weather(cfg):
+    """残してある天気を face に渡し、取り直す時なら BLE のアドバタイズを始めておく。
 
-    microSD を読み書きするので、描き始める前に呼ぶ。スマホとつながらなければ、残してある天気を
-    返し、次に起きたときにまた試す。
+    microSD を読むので、描き始める前に呼ぶ。取り直すときは weather.begin() の結果を返す
+    （描き終わってから finish_weather() に渡す）。取り直さないなら None。
     """
+    face.weather_cache = None
     if not cfg.get("weather", True):
         return None
     try:
         cache = weather.load()
+        face.weather_cache = cache
         if weather.due(cache) and weather.configured():
-            power.log("weather: fetch")
-            cache = weather.fetch(power.log, power.feed) or cache
-        return cache
+            power.log("weather: ble start")
+            return weather.begin(power.log)
     except Exception as e:  # noqa: BLE001  天気が取れなくても時計は描く
         log_error(e)
-        return None
+    return None
+
+
+def finish_weather(cfg, handle, f, image, known_all):
+    """描き終わった後で天気を受け取り、変わっていたら天気の行だけ書き換える。
+
+    (今画面に出ている Frame, 描き直しが要るほど時刻がずれたか) を返す。
+    """
+    try:
+        cache, diff = weather.finish(handle, power.log, power.feed)
+    except Exception as e:  # noqa: BLE001
+        log_error(e)
+        return f, False
+    if cache is not None:
+        face.weather_cache = cache
+    if diff is not None and abs(diff) >= 30:
+        return f, True  # 時刻が大きくずれていた。（取れた天気も入れて）描き直す
+    if cache is None:
+        return f, False
+    g = face.Frame(cfg, f.start, f.end, f.usb)
+    if g.weather == f.weather and g.notes == f.notes:
+        return f, False
+    try:
+        # この起動で画面全体を描いていなければ、天気の行のあたりは制御チップが覚えていないので、
+        # 前の絵を描いて覚えさせてから描く（face.update の prime）
+        face.update(cfg, f, g, image, not known_all, "text", power.log, clock=False)
+        power.save_frame(g.start, g.end, g.usb, g.notes, g.weather)
+        power.log("weather drawn")
+        time.sleep_ms(REFRESH_WAIT_MS)
+        return g, False
+    except Exception as e:  # noqa: BLE001
+        log_error(e)
+        return f, False
 
 
 def wait_until(utc):
@@ -127,9 +160,10 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
         if last is not None:
             prev = face.Frame(cfg, last[0], last[1], last[2], last[3], last[4])
     known = False
+    known_all = False  # この起動で画面全体を描いたか
     while True:
         power.feed()
-        face.weather_cache = update_weather(cfg)
+        ble = start_weather(cfg)  # BLE はアドバタイズだけ始めて、時計は待たずに描く
         start, end = window(cfg, usb)
         try:
             f = face.Frame(cfg, start, end, usb)
@@ -141,6 +175,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
                     ui.full_refresh()
                     clean = False
                 f = face.render(cfg, start, end, image, usb, "quality")
+                known_all = True
             else:
                 # 毎時 0 分は、文字盤のまわりだけ点滅させて残像を消す
                 clean = C.local(start)[4] == 0
@@ -156,6 +191,15 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             log_error(e)
             prev = None
         time.sleep_ms(REFRESH_WAIT_MS)
+        if ble is not None:
+            power.feed()
+            if prev is None:  # 時計を描けなかった。天気は次の回に
+                ble[0].close()
+            else:
+                prev, redraw = finish_weather(cfg, ble, prev, image, known_all)
+                if redraw:
+                    power.log("clock was off, redraw")
+                    continue
         if time.time() >= end - 3:
             continue  # 描いている間に次の更新時刻が来た
 
