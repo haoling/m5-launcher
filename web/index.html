@@ -4,356 +4,96 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>m5-launcher</title>
-<style>
-  :root {
-    /* 等幅フォント。日本語版 Windows の既定（MS ゴシック）だと \ が ¥ に見えるので、
-       英数字は Consolas などで出し、日本語だけ後ろの日本語フォントに任せる */
-    --mono: ui-monospace, "Cascadia Mono", Consolas, SFMono-Regular, Menlo, "DejaVu Sans Mono",
-      "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
-    --bg: #f6f7f9; --card: #fff; --fg: #1d2329; --sub: #5f6b76; --line: #e2e6ea;
-    --accent: #2d7fc1; --warn-bg: #fff6e5; --warn-fg: #7a5200;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #12161a; --card: #1b2127; --fg: #e8ecef; --sub: #9aa4ae; --line: #2b333b;
-      --accent: #5aaef0; --warn-bg: #3a2f17; --warn-fg: #f3d08a;
-    }
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--fg); line-height: 1.7;
-    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
-  }
-  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
-  h1 { font-size: 1.8rem; margin: 0 0 4px; }
-  h2 { font-size: 1.2rem; margin: 40px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
-  p.lead { color: var(--sub); margin: 0 0 8px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
-  .card h3 { margin: 0 0 4px; font-size: 1.1rem; }
-  .card p { margin: 0 0 14px; color: var(--sub); font-size: .92rem; }
-  .muted { color: var(--sub); font-size: .9rem; }
-  .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 10px 14px; font-size: .92rem; }
-  .btn {
-    background: var(--accent); color: #fff; border: 0; border-radius: 8px;
-    padding: 10px 18px; font-size: 1rem; cursor: pointer; font-family: inherit;
-  }
-  .btn[disabled] { opacity: .45; cursor: not-allowed; }
-  .btn.sub { background: transparent; color: var(--accent); border: 1px solid var(--accent); padding: 6px 12px; font-size: .9rem; }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .opt { display: block; font-size: .88rem; color: var(--sub); margin: 0 0 10px; }
-  progress { width: 100%; height: 10px; margin-top: 10px; }
-  select, input[type=text] {
-    font: inherit; font-size: .92rem; color: var(--fg); background: var(--card);
-    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
-  }
-  #term-out { height: 360px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 10px 0; }
-  #term-form { display: flex; gap: 8px; }
-  #term-form input { flex: 1; font-family: var(--mono); }
-  ol li { margin-bottom: 6px; }
-  code, pre { font-family: var(--mono); font-size: .88rem; }
-  .log { max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
-  pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; }
-  .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-  .app { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; text-align: center; }
-  .app img { width: 64px; height: 64px; border-radius: 12px; }
-  .app .name { font-weight: 600; margin-top: 6px; }
-  .app .desc { color: var(--sub); font-size: .82rem; }
-  .tags { margin-top: 6px; }
-  .tag { display: inline-block; font-size: .72rem; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; margin: 2px; color: var(--sub); }
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+  <nav class="site-nav">
+    <a href="./" aria-current="page">ホーム</a>
+    <a href="flash.html">書き込み・USB</a>
+    <a href="convert.html">本の変換</a>
+    <a href="image.html">画像の変換</a>
+    <a href="send.html">端末へ送る</a>
+  </nav>
+</div></header>
+
 <main>
-  <h1>m5-launcher</h1>
-  <p class="lead">M5Core2 / M5Paper 用の MicroPython ランチャーです。アプリは microSD に置き、このページから配信します。</p>
-
-  <h2>1. ファームウェアを書き込む</h2>
-  <p>UIFlow2（MicroPython）に起動用の小さなファイルを入れたファームを、ブラウザから書き込めます。端末を USB でつないでから、ボタンを押してください。</p>
-  <p>ランチャー本体はファームに入っていません。<strong>初めて起動したときに Wi-Fi でこのページから取ってくるので、先に下の「2. microSD を用意する」で Wi-Fi の設定を書いた microSD を挿しておいてください。</strong>ランチャーを入れ終わると、続けてアプリ同期が動いてアプリも入ります。</p>
-  <div id="unsupported" class="warn" hidden>
-    このブラウザは Web Serial に対応していません。パソコンの Chrome か Edge で開いてください。
-  </div>
-  <div class="grid" id="devices">
-    <div class="card" data-device="core2">
-      <h3>M5Core2</h3>
-      <p>大きなアイコンを左右ボタンで切り替え。アイコンを触って起動。</p>
-      <div class="slot"></div>
-    </div>
-    <div class="card" data-device="paper">
-      <h3>M5Paper</h3>
-      <p>アプリをタイルで並べて、触って起動。ページ切り替えボタン付き。</p>
-      <div class="slot"></div>
+  <div class="hero">
+    <h1>M5Core2 / M5Paper 用の<br>MicroPython ランチャー</h1>
+    <p>アプリは microSD に置き、このページから配信します。ファームの書き込みも、本や画像の変換も、端末へのファイル送信も、ブラウザだけでできます。</p>
+    <div class="row">
+      <a class="btn" href="flash.html">ファームを書き込む</a>
+      <a class="btn sub" href="#start">はじめかた</a>
     </div>
   </div>
-  <p class="row muted">
-    <label>書き込みの速さ:
-      <select id="baud">
-        <option value="921600" selected>921600 bps（速い）</option>
-        <option value="460800">460800 bps</option>
-        <option value="115200">115200 bps（遅いが確実）</option>
-      </select>
-    </label>
-    <span id="fwinfo"></span>
-  </p>
-  <pre class="log" id="flash-log" hidden></pre>
-  <ul class="muted">
-    <li>初めて書き込むときは「全部消してから書き込む」がおすすめです。</li>
-    <li>ポートが出てこない場合は、USB シリアルのドライバ（Core2 は CH9102）を入れてください。</li>
-    <li>書き込みが始まらない場合は、端末の電源を入れ直すか、速さを下げてもう一度試してください。</li>
-  </ul>
 
-  <h3>ランチャーだけ更新する</h3>
-  <p>ふだんは端末の「アプリ同期」でランチャーも最新になります。ここからは USB で、ランチャー（<code>/flash</code> の <code>boot.py</code>・<code>main.py</code>・<code>installer.py</code>・<code>launcher/</code> と内蔵アプリ）を最新にできます（アプリ同期でランチャーを更新できない古いファームのときや、Wi-Fi が使えないとき）。消去はしないので、設定や microSD の中身はそのままです。</p>
-  <p><button class="btn" id="update-btn">ランチャーを更新</button></p>
-  <pre class="log" id="update-log" hidden></pre>
-  <ul class="muted">
-    <li>ターミナルや Thonny など、シリアルポートを使うソフトは閉じてから押してください。</li>
-    <li>終わると端末が再起動します。</li>
-  </ul>
-
-  <h3>ターミナル</h3>
-  <p>端末の出力（<code>print()</code> やエラー）を見たり、MicroPython の REPL に打ち込んだりできます。</p>
-  <div class="row">
-    <button class="btn" id="term-open">ターミナルを開く</button>
-    <button class="btn sub" id="term-close" hidden>閉じる</button>
-    <button class="btn sub" id="term-reset" hidden>端末をリセット</button>
-    <button class="btn sub" id="term-ctrlc" hidden>Ctrl-C（止める）</button>
-    <button class="btn sub" id="term-ctrld" hidden>Ctrl-D（ソフトリセット）</button>
-    <button class="btn sub" id="term-clear" hidden>表示を消す</button>
-  </div>
-  <div id="term-box" hidden>
-    <pre id="term-out"></pre>
-    <form id="term-form">
-      <input type="text" id="term-input" autocomplete="off" spellcheck="false" placeholder="送る文字（Enter で改行付きで送る）">
-      <button class="btn" type="submit">送信</button>
-    </form>
-  </div>
-  <ul class="muted">
-    <li>ターミナルを開いている間は、書き込みとランチャーの更新はできません。</li>
-  </ul>
-
-  <h2>2. microSD を用意する</h2>
-  <ol>
-    <li>FAT32 でフォーマットした microSD を用意します。</li>
-    <li>Wi-Fi の設定を <code>/config/wifi.json</code> に書きます（初回起動と同期アプリが使います。初回起動には必須です）。
+  <section id="start">
+    <h2>はじめかた</h2>
+    <ol class="steps">
+      <li>
+        <h3>microSD を用意する</h3>
+        <p>FAT32 でフォーマットした microSD に、Wi-Fi の設定を <code>/config/wifi.json</code> として書きます。初回起動でランチャーを取ってくるのに使うので<strong>必須</strong>です。</p>
 <pre>{
   "ssid": "お使いの Wi-Fi の名前",
   "password": "パスワード"
 }</pre>
-    </li>
-    <li>端末に挿して起動すると、初回はランチャーを取ってきた後、アプリ同期が動いて下のアプリが <code>/apps</code> に入ります。2 回目からは、ランチャーから「アプリ同期」を起動すると、ランチャーとアプリが最新になります。</li>
-  </ol>
-  <p class="muted">アプリは手で <code>/apps/&lt;アプリID&gt;/</code> に置いても動きます（<code>app.json</code> と <code>main.py</code> が必要）。</p>
+        <p class="muted">書いたら端末に挿しておきます。</p>
+      </li>
+      <li>
+        <h3>ファームを書き込む</h3>
+        <p>端末を USB でパソコンにつなぎ、<a href="flash.html">書き込みページ</a>から書き込みます（パソコンの Chrome か Edge が必要です）。</p>
+      </li>
+      <li>
+        <h3>起動する</h3>
+        <p>初めて起動すると、Wi-Fi でランチャーを取ってきてから「アプリ同期」が動き、<a href="#apps">配信中のアプリ</a>が microSD の <code>/apps</code> に入ります。</p>
+        <p class="muted">2 回目からは、ランチャーで「アプリ同期」を起動すると、ランチャーとアプリが最新になります。アプリは手で <code>/apps/&lt;アプリID&gt;/</code> に置いても動きます（<code>app.json</code> と <code>main.py</code> が必要）。</p>
+      </li>
+    </ol>
+  </section>
 
-  <h2>3. 本を変換する（リーダー用）</h2>
-  <p>リーダーアプリはテキスト・EPUB・PDF をそのまま開けますが、<a href="convert.html">変換ページ</a>で <code>.m5b</code> にしておくと、端末での読み込みが軽くなり、本に合わせたフォント（明朝・ゴシックなど、大きさ違い）も選べるようになります。</p>
+  <section>
+    <h2>ツール</h2>
+    <div class="tools">
+      <a class="tool" href="flash.html">
+        <div class="icon">⚡</div>
+        <b>書き込み・USB</b>
+        <span>ファームの書き込み、ランチャーだけの更新、シリアルターミナル。</span>
+      </a>
+      <a class="tool" href="convert.html">
+        <div class="icon">📖</div>
+        <b>本の変換</b>
+        <span>テキスト・EPUB・PDF を、リーダーで軽く読める <code>.m5b</code> にします。</span>
+      </a>
+      <a class="tool" href="image.html">
+        <div class="icon">🖼️</div>
+        <b>画像の変換</b>
+        <span>画面の大きさに切り抜いて、グレースケールの JPEG にします。</span>
+      </a>
+      <a class="tool" href="send.html">
+        <div class="icon">📮</div>
+        <b>端末へ送る</b>
+        <span>受け取り箱アプリへ、ファイルやテキストを離れた所から送ります。</span>
+      </a>
+    </div>
+  </section>
 
-  <h2>4. 画像を変換する</h2>
-  <p><a href="image.html">画像の変換ページ</a>で、写真やイラストを端末の画面の大きさ（M5Paper は 540×960 / 960×540、M5Core2 は 320×240 / 240×320）に切り抜いて、グレースケールのベースライン JPEG にできます。リーダーで見る画像や、M5Paper の電源オフの画面（<code>/config/shutdown.jpg</code>）に使えます。</p>
-
-  <h2>5. 端末へファイルを送る</h2>
-  <p>端末で「受け取り箱」アプリを起動して QR コードを読み取ると、<a href="send.html">送信ページ</a>からその端末へファイルやテキストを送れます。端末が離れた場所にいても、次に受け取り箱アプリを起動したときに届きます。</p>
-
-  <h2>6. 配信中のアプリ</h2>
-  <div class="apps" id="apps"><p class="muted">読み込み中…</p></div>
+  <section id="apps-section">
+    <h2>配信中のアプリ</h2>
+    <div class="apps" id="apps"><p class="muted">読み込み中…</p></div>
+  </section>
 </main>
 
-<script type="module">
-  import { RawRepl, updateLauncher, rebootDevice } from "./flash-update.js";
-  import { flashFirmware } from "./flasher.js";
-  import { SerialTerminal } from "./terminal.js";
+<footer class="site-footer"><div class="inner">
+  <span>m5-launcher</span>
+  <a href="https://github.com/haoling/m5-launcher">GitHub</a>
+  <span id="fwinfo"></span>
+</div></footer>
 
-  const hasSerial = "serial" in navigator;
-  const LABELS = { core2: "Core2", paper: "Paper" };
-
-  // シリアルポートは同時に 1 つの作業しか使えないので、使っている間は他のボタンを止める
-  let busy = false;
-  const busyButtons = () => document.querySelectorAll("[data-needs-port]");
-  function setBusy(b) {
-    busy = b;
-    for (const el of busyButtons()) el.disabled = b || !hasSerial || el.dataset.unavailable === "1";
-  }
-
-  async function pickPort() {
-    try {
-      return await navigator.serial.requestPort();
-    } catch (e) {
-      return null; // ポートを選ばずに閉じた
-    }
-  }
-
-  function makeLogger(pre) {
-    return (text) => {
-      pre.hidden = false;
-      pre.textContent += text + "\n";
-      pre.scrollTop = pre.scrollHeight;
-    };
-  }
-
-  // ---- ファームの書き込み ----
-  const flashLog = document.getElementById("flash-log");
-  const flashLogLine = makeLogger(flashLog);
-  const baudSel = document.getElementById("baud");
-
-  fetch("firmware/info.json")
-    .then((r) => (r.ok ? r.json() : { devices: {} }))
-    .catch(() => ({ devices: {} }))
-    .then((info) => {
-      for (const card of document.querySelectorAll("[data-device]")) {
-        const dev = card.dataset.device;
-        const slot = card.querySelector(".slot");
-        const fw = info.devices && info.devices[dev];
-        const btn = document.createElement("button");
-        btn.className = "btn";
-        btn.dataset.needsPort = "1";
-        if (!fw) {
-          btn.textContent = "準備中";
-          btn.dataset.unavailable = "1";
-          btn.disabled = true;
-          slot.appendChild(btn);
-          continue;
-        }
-        btn.textContent = "書き込む";
-        const erase = document.createElement("label");
-        erase.className = "opt";
-        erase.innerHTML = '<input type="checkbox"> 全部消してから書き込む（初めてのとき）';
-        const bar = document.createElement("progress");
-        bar.max = 100;
-        bar.value = 0;
-        bar.hidden = true;
-        slot.append(erase, btn, bar);
-        btn.disabled = !hasSerial || busy;
-
-        btn.addEventListener("click", async () => {
-          const port = await pickPort();
-          if (!port) return;
-          setBusy(true);
-          flashLog.textContent = "";
-          bar.hidden = false;
-          bar.value = 0;
-          flashLogLine(`${fw.label || LABELS[dev]} に書き込みます`);
-          try {
-            await flashFirmware(port, {
-              url: `firmware/${dev}/firmware.bin`,
-              chip: fw.chip || "ESP32",
-              baudrate: Number(baudSel.value),
-              erase: erase.querySelector("input").checked,
-              log: flashLogLine,
-              progress: (pct) => (bar.value = pct),
-            });
-            flashLogLine("完了しました");
-          } catch (e) {
-            flashLogLine("失敗: " + e.message);
-          } finally {
-            setBusy(false);
-          }
-        });
-      }
-      if (info.version) {
-        document.getElementById("fwinfo").textContent = `ファームの版: ${info.version}`;
-      }
-    });
-
-  // ---- ランチャーだけ更新 ----
-  const updateBtn = document.getElementById("update-btn");
-  const updateLog = document.getElementById("update-log");
-  const log = makeLogger(updateLog);
-  updateBtn.dataset.needsPort = "1";
-  updateBtn.disabled = !hasSerial;
-
-  updateBtn.addEventListener("click", async () => {
-    const port = await pickPort();
-    if (!port) return;
-    setBusy(true);
-    updateLog.textContent = "";
-    let repl;
-    try {
-      const listing = await fetch("device/files.json", { cache: "no-store" }).then((r) => {
-        if (!r.ok) throw new Error("ファイル一覧を読み込めませんでした");
-        return r.json();
-      });
-      await port.open({ baudRate: 115200 });
-      repl = new RawRepl(port.readable, port.writable);
-      const fetchFile = async (path) => {
-        const r = await fetch("device/" + path, { cache: "no-store" });
-        if (!r.ok) throw new Error(path + " を読み込めませんでした");
-        return new Uint8Array(await r.arrayBuffer());
-      };
-      await updateLauncher(repl, listing, fetchFile, log);
-      log("再起動します");
-      await rebootDevice(repl);
-      log(`完了しました（${listing.version}）`);
-    } catch (e) {
-      log("失敗: " + e.message);
-    } finally {
-      if (repl) await repl.release();
-      try {
-        await port.close();
-      } catch (e) {
-        /* 閉じ済み */
-      }
-      setBusy(false);
-    }
-  });
-
-  // ---- ターミナル ----
-  const term = new SerialTerminal(document.getElementById("term-out"));
-  const termOpen = document.getElementById("term-open");
-  const termBox = document.getElementById("term-box");
-  const termInput = document.getElementById("term-input");
-  const termButtons = ["term-close", "term-reset", "term-ctrlc", "term-ctrld", "term-clear"].map((id) =>
-    document.getElementById(id),
-  );
-  termOpen.dataset.needsPort = "1";
-  termOpen.disabled = !hasSerial;
-
-  function showTerm(open) {
-    termOpen.hidden = open;
-    for (const b of termButtons) b.hidden = !open;
-    if (open) termBox.hidden = false;
-  }
-
-  termOpen.addEventListener("click", async () => {
-    const port = await pickPort();
-    if (!port) return;
-    setBusy(true);
-    try {
-      await term.open(port, () => {
-        // 端末が抜かれたときなど
-        showTerm(false);
-        setBusy(false);
-      });
-      showTerm(true);
-      termInput.focus();
-    } catch (e) {
-      alert("ポートを開けませんでした: " + e.message);
-      setBusy(false);
-    }
-  });
-  document.getElementById("term-close").addEventListener("click", async () => {
-    await term.close();
-    showTerm(false);
-    setBusy(false);
-  });
-  document.getElementById("term-reset").addEventListener("click", () => term.reset());
-  document.getElementById("term-ctrlc").addEventListener("click", () => term.send("\x03"));
-  document.getElementById("term-ctrld").addEventListener("click", () => term.send("\x04"));
-  document.getElementById("term-clear").addEventListener("click", () => term.clear());
-  document.getElementById("term-form").addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    term.send(termInput.value + "\r\n");
-    termInput.value = "";
-  });
-</script>
 <script>
   const LABELS = { core2: "Core2", paper: "Paper" };
 
-  if (!("serial" in navigator)) {
-    document.getElementById("unsupported").hidden = false;
-  }
-
-  // 配信中のアプリ一覧
+  // 配信中のアプリ一覧（ランチャーと同じく order の順）
   fetch("apps/index.json")
     .then((r) => r.json())
     .then((index) => {
@@ -362,7 +102,8 @@
       if (!index.apps.length) {
         box.innerHTML = '<p class="muted">まだアプリがありません。</p>';
       }
-      for (const app of index.apps) {
+      const apps = [...index.apps].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+      for (const app of apps) {
         const el = document.createElement("div");
         el.className = "app";
         const icon = app.icon || "icon.png";
@@ -381,6 +122,13 @@
     .catch(() => {
       document.getElementById("apps").innerHTML = '<p class="muted">一覧を読み込めませんでした。</p>';
     });
+
+  fetch("firmware/info.json")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((info) => {
+      if (info && info.version) document.getElementById("fwinfo").textContent = `版: ${info.version}`;
+    })
+    .catch(() => {});
 </script>
 </body>
 </html>
