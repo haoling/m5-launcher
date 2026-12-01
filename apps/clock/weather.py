@@ -145,8 +145,9 @@ _WORDS = (("晴", "晴"), ("くもり", "曇"), ("曇", "曇"), ("雨", "雨"), 
 _KINDS = {"1": "晴", "2": "曇", "3": "雨", "4": "雪"}
 
 
-def _short(day):
-    """天気を短く（「晴のち曇」「曇時々雨」「雨」など）。"""
+def kinds(day):
+    """(主な天気, つなぎ, 次の天気)。天気は "晴" "曇" "雨" "雪" のどれか、つなぎは ">"（のち）か
+    "/"（時々）か ""。天気の文（w）があればそれから、無ければ天気コード（c）の頭の数字から決める。"""
     w = day.get("w") or ""
     found = []
     i = 0
@@ -160,15 +161,20 @@ def _short(day):
         i += 1
     if found:
         if len(found) == 1:
-            return found[0]
+            return found[0], "", ""
         # 「時々」「一時」「所により」は混じる。それ以外（「のち」「から」「夜」など）は移り変わる
-        if "時々" in w or "一時" in w or "所により" in w:
-            link = "時々"
-        else:
-            link = "のち"
-        return found[0] + link + found[1]
+        link = "/" if ("時々" in w or "一時" in w or "所により" in w) else ">"
+        return found[0], link, found[1]
     code = str(day.get("c") or "")
-    return _KINDS.get(code[:1], "")
+    return _KINDS.get(code[:1], ""), "", ""
+
+
+def icon_token(day):
+    """天気の記号の印（"{晴>曇}" "{曇/雨}" "{晴}"）。face.py が絵にして描く。分からなければ ""。"""
+    main, link, sub = kinds(day)
+    if not main:
+        return ""
+    return "{" + main + (link + sub if sub else "") + "}"
 
 
 def _today(cache, today):
@@ -180,7 +186,9 @@ def _today(cache, today):
 
 
 def lines(cache, today, two_lines=False):
-    """今日の天気の行（文字の並び）。出すものが無ければ None。today は "2026-12-02" の形。"""
+    """今日の天気の行（文字の並び）。出すものが無ければ None。today は "2026-12-02" の形。
+
+    行の頭の "{晴>曇}" のような印は、face.py が天気の記号（絵）にして描く。"""
     if cache is None:
         return None
     try:
@@ -191,18 +199,19 @@ def lines(cache, today, two_lines=False):
         return None
     if d is None:
         return None
-    head = _short(d)
+    head = icon_token(d)  # 天気は文字ではなく記号（絵）で出す
     nums = []
     hi, lo = d.get("hi"), d.get("lo")
     if isinstance(hi, (int, float)) and isinstance(lo, (int, float)):
-        # 「℃」は日本語フォント（EFont）に無いので「度」にする
-        nums.append("%d/%d度" % (hi, lo))
+        # 「°」は「°C」の印、「☂」は降水確率の傘の印。どちらも日本語フォント（EFont）に無いので、
+        # face.py が図形で描く
+        nums.append("%d/%d°" % (hi, lo))
     elif isinstance(hi, (int, float)):
-        nums.append("最高%d度" % hi)
+        nums.append("最高%d°" % hi)
     elif isinstance(lo, (int, float)):
-        nums.append("最低%d度" % lo)
+        nums.append("最低%d°" % lo)
     if isinstance(d.get("pop"), (int, float)):
-        nums.append("降水%d%%" % d["pop"])
+        nums.append("☂%d%%" % d["pop"])
     tail = " ".join(nums)
     if not head and not tail:
         return None
