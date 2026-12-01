@@ -576,6 +576,15 @@ class Site:
 
 # 縦書きで横に寝かせて置く字（英数字・長音・ダッシュ・リーダー・かっこなど）
 SIDEWAYS = set("ー―—‐－─…‥⋯～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←⇒")
+# 縦書きで、1 桁だけの半角数字を全角にする（全角の字は立てて置くので、横に寝ない）。
+# 2 桁以上の数字はそのまま（横に寝かせて置く）。画像の印（\x01 番号 \x02）の番号は変えない。
+_LONE_DIGIT = re.compile(r"(?<![0-9０-９\x01])[0-9](?![0-9０-９\x02])")
+
+
+def upright_digits(s):
+    return _LONE_DIGIT.sub(lambda m: chr(ord(m.group()) + 0xFEE0), s)
+
+
 # 縦書きで字の枠の右上に寄せる字と、少し右上に寄せる字（小さい仮名）
 PUNCT = set("、。，．")
 SMALL = set("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")
@@ -876,6 +885,8 @@ def convert(path, opt):
     else:
         book = from_text(path)
     book["writing"] = "vertical" if opt["vertical"] else "horizontal"
+    if opt["vertical"]:
+        book["sections"] = [upright_digits(s) for s in book["sections"]]
     if (opt.get("ruby") or "font") == "off":
         book["sections"] = [drop_ruby(s) for s in book["sections"]]
     if opt.get("split") and book["source"] == "txt":
