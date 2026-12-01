@@ -283,7 +283,7 @@ def m5b_bases(path):
     try:
         with open(path, "rb") as f:
             head = f.read(12)
-            if head[:8] != b"M5BOOK\x00\x02":
+            if head[:8] not in (b"M5BOOK\x00\x02", b"M5BOOK\x00\x03"):  # 共通フォントを使う本と、分けた本の目次
                 return ()
             (n,) = struct.unpack("<I", head[8:12])
             meta = json.loads(f.read(n))
@@ -300,7 +300,7 @@ def scan_books(d, out, depth=0):
         return
     for name in names:
         p = d + "/" + name
-        if name.lower().endswith(".m5b"):
+        if name.lower().endswith(".m5b"):  # 分けた本は目次（.m5b）に書いてある
             out.update(m5b_bases(p))
         elif depth < 4 and not name.startswith(".") and is_dir(p):
             scan_books(p, out, depth + 1)

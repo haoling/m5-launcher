@@ -11,6 +11,7 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。送信ペー�
 
   # ファイルを送る（覚えた端末が 1 台なら端末の指定はいらない）
   python3 tools/m5-inbox-send.py send book.m5b other.txt
+  python3 tools/m5-inbox-send.py send novel.m5b      # 分けた本は、中身（novel.m5b1, …）も一緒に送る
   python3 tools/m5-inbox-send.py send -d clock bg1.jpg bg2.jpg     # 取り込み先の下の clock フォルダへ
   python3 tools/m5-inbox-send.py send -D ABCD-EFGH-JKMN book.m5b   # 端末を指定（覚えた名前か ID）
   echo こんにちは | python3 tools/m5-inbox-send.py send -n memo.txt -   # 標準入力から
@@ -24,12 +25,21 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。送信ペー�
   python3 tools/m5-inbox-send.py forget ABCD-EFGH-JKMN
 
 端末は環境変数 M5_INBOX_DEVICE（端末 ID か URL）でも指定できる。
+
+分けた本（m5book-convert.py --split で作ったもの）:
+  目次（.m5b）を指定すると、中身（.m5b1, .m5b2, …）も一緒に送る（中身を先に、目次を最後に）。
+  端末が同じもの（名前と中身が同じ）を持っているファイルと、同じものが箱に入っているファイルは送らない
+  （端末は、受け取り箱アプリを起動するたびに、持っている本を受け取り箱に知らせている）。
+  --force を付けると、同じでも送る。
 """
 
 import argparse
+import hashlib
 import json
 import os
+import struct
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -137,13 +147,18 @@ def base(dev):
     return dev.get("server", DEFAULT_SERVER).rstrip("/") + "/api/devices/" + dev["id"]
 
 
-def call(method, url, data=None, headers=None):
+def call(method, url, data=None, headers=None, retry=6):
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": UA, **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=300) as r:
             body = r.read()
     except urllib.error.HTTPError as e:
         body = e.read()
+        if e.code == 429 and retry > 0:
+            # 回数制限（1 分あたり）。たくさん送るときは少し待ってやり直す
+            print("  （回数制限にかかったので、少し待ちます）", file=sys.stderr)
+            time.sleep(15)
+            return call(method, url, data, headers, retry - 1)
         try:
             msg = json.loads(body).get("error")
         except ValueError:
@@ -156,6 +171,36 @@ def call(method, url, data=None, headers=None):
 
 def device_info(dev):
     return call("GET", base(dev))
+
+
+def device_have(dev):
+    """端末が持っている本（取り込み先からのパス → SHA-256）。古い受け取り箱なら空"""
+    try:
+        return (call("GET", base(dev) + "/have") or {}).get("files") or {}
+    except Fail:
+        return {}
+
+
+def is_part(name):
+    n = name.lower()
+    i = n.rfind(".m5b")
+    return i >= 0 and i + 4 < len(n) and n[i + 4 :].isdigit()
+
+
+def split_parts(path):
+    """分けた本の目次（.m5b）なら、中身のファイルのパスの並び。そうでなければ None"""
+    if not path.lower().endswith(".m5b"):
+        return None
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+            if head[:8] != b"M5BOOK\x00\x03":
+                return None
+            (n,) = struct.unpack("<I", head[8:12])
+            meta = json.loads(f.read(n).decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    return [path + str(k + 1) for k in range(len(meta.get("parts") or []))]
 
 
 def list_files(dev):
@@ -238,8 +283,32 @@ def cmd_send(a):
     print("送り先: %s (%s) → %s" % (info.get("name", ""), format_id(dev["id"]), dest))
     if a.name and len(a.files) != 1:
         raise Fail("-n はファイルが 1 つのときだけ使えます")
-    ok = True
+    # 分けた本は中身も送る。中身を先に、目次を後に（端末が目次だけ新しくならないように）
+    paths = []
+    split = False
     for path in a.files:
+        parts = split_parts(path) if path != "-" else None
+        if parts:
+            if a.name:
+                raise Fail("分けた本には -n を使えません（中身のファイルの名前が合わなくなるため）")
+            split = True
+            missing = [p for p in parts if not os.path.exists(p)]
+            if missing:
+                raise Fail("分けた本の中身がありません: " + ", ".join(missing))
+            paths += [(p, False) for p in parts]
+        paths.append((path, True))
+    paths.sort(key=lambda e: 0 if is_part(e[0]) else 1)
+    have = device_have(dev) if not a.force else {}
+    pending = {}
+    if not a.force:
+        try:
+            pending = {((f.get("dir") or ""), f.get("name")): f.get("h") for f in list_files(dev)}
+        except Fail:
+            pass
+    folder = "/".join(p for p in a.dir.split("/") if p) if a.dir else ""
+    ok = True
+    sent = skipped = 0
+    for path, given in paths:
         if path == "-":
             data = sys.stdin.buffer.read()
             name = a.name or "stdin.txt"
@@ -252,19 +321,34 @@ def cmd_send(a):
                 ok = False
                 continue
             name = a.name or os.path.basename(path)
+        h = hashlib.sha256(data).hexdigest()
+        rel = (folder + "/" if folder else "") + name
+        if not a.force and (have.get(rel) == h or pending.get((folder, name)) == h):
+            skipped += 1
+            if given or not split:
+                print("  = %s  %s  （%s）" % (name, human(len(data)), "端末にあるものと同じ" if have.get(rel) == h else "同じものが箱にある"))
+            continue
         try:
             r = send_bytes(dev, data, name, a.dir)
             replaced = r.get("replaced") or 0
-            try:
-                replaced = max(replaced, drop_older(dev, r))
-            except Fail:
-                pass  # 一覧が取れなくても、送れたことに変わりはない
+            if r.get("skipped"):
+                skipped += 1
+                print("  = %s  %s  （%s）" % (name, human(len(data)), "端末にあるものと同じ" if r["skipped"] == "device" else "同じものが箱にある"))
+                continue
+            if not is_part(name):
+                try:
+                    replaced = max(replaced, drop_older(dev, r))
+                except Fail:
+                    pass  # 一覧が取れなくても、送れたことに変わりはない
+            sent += 1
             print("  ✓ %s  %s  (fid %s)%s" % (r.get("name", name), human(len(data)), r.get("fid"),
                                             "  箱にあった同じ名前の古いものと入れ替えました" if replaced else ""))
         except Fail as e:
             print("  × %s: %s" % (name, e), file=sys.stderr)
             ok = False
-    if ok:
+    if skipped:
+        print("同じものがあった %d 件は送りませんでした（--force で送れます）" % skipped)
+    if ok and sent:
         print("端末で受け取り箱アプリを起動すると取り込みます（反映まで最大 1 分ほどかかることがあります）")
     return 0 if ok else 1
 
@@ -311,6 +395,7 @@ def main(argv=None):
     dev_opt(s)
     s.add_argument("-d", "--dir", default="", help="取り込み先の下のフォルダ（例: clock）")
     s.add_argument("-n", "--name", help="端末に置くファイル名（ファイル 1 つのとき）")
+    s.add_argument("--force", action="store_true", help="端末や箱に同じものがあっても送る")
     s.add_argument("files", nargs="+", help="送るファイル（- で標準入力）")
     s.set_defaults(func=cmd_send)
 

@@ -223,6 +223,64 @@ def merge(path, own):
     return out
 
 
+def union(a, b):
+    """2 つの VLW（どちらもメモリの bytes）の字を合わせた VLW。頭（大きさ・ascent など）は a のもの。
+    同じ字が両方にあれば a の方を使う。分けた本の、中身のファイルごとのフォントを合わせるのに使う。"""
+    a = memoryview(a)
+    b = memoryview(b)
+    na = struct.unpack_from(">i", a, 0)[0]
+    nb = struct.unpack_from(">i", b, 0)[0]
+    if nb == 0:
+        return bytes(a)
+
+    def offsets(m, n):
+        out = []
+        p = 24 + n * 28
+        for j in range(n):
+            h, w = struct.unpack_from(">2i", m, 24 + j * 28 + 4)
+            out.append(p)
+            p += h * w
+        return out
+
+    oa = offsets(a, na)
+    ob = offsets(b, nb)
+    END = 0x7FFFFFFF
+    order = []  # a の i 番目は i、b の j 番目は ~j
+    total = 0
+    i = j = 0
+    while i < na or j < nb:
+        ca = struct.unpack_from(">i", a, 24 + i * 28)[0] if i < na else END
+        cb = struct.unpack_from(">i", b, 24 + j * 28)[0] if j < nb else END
+        if ca <= cb:
+            h, w = struct.unpack_from(">2i", a, 24 + i * 28 + 4)
+            order.append(i)
+            i += 1
+            if ca == cb:
+                j += 1
+        else:
+            h, w = struct.unpack_from(">2i", b, 24 + j * 28 + 4)
+            order.append(~j)
+            j += 1
+        total += h * w
+    n = len(order)
+    out = bytearray(24 + n * 28 + total)
+    mv = memoryview(out)
+    mv[0:24] = a[0:24]
+    struct.pack_into(">i", out, 0, n)
+    p = 24 + n * 28
+    for k in range(n):
+        e = order[k]
+        src, offs = (a, oa) if e >= 0 else (b, ob)
+        if e < 0:
+            e = ~e
+        o = 24 + k * 28
+        mv[o : o + 28] = src[24 + e * 28 : 24 + e * 28 + 28]
+        h, w = struct.unpack_from(">2i", src, 24 + e * 28 + 4)
+        mv[p : p + h * w] = src[offs[e] : offs[e] + h * w]
+        p += h * w
+    return out
+
+
 def options(book):
     """この本で選べるフォント（同梱のものが先、それぞれ小さい順）。
 

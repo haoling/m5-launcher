@@ -4,7 +4,7 @@
 #   テキスト  章は 1 つ（ファイル全体）
 #   EPUB      spine の 1 項目が 1 章
 #   PDF       1 ページが 1 章
-#   .m5b      変換ページで作った本（章は変換したときのまま）
+#   .m5b      変換ページで作った本（章は変換したときのまま。分けた本は .m5b1, .m5b2 … を続けて読む）
 # 本文の中の \x01 参照 \x02 は画像のページ、\x0c は改ページ。
 # 本は次のものを持つ: kind, title, count, rtl, section(i), image(ref), close()
 
@@ -32,7 +32,7 @@ def open_book(path):
     if e == "m5b":
         import m5book
 
-        return m5book.M5Book(path)
+        return m5book.open_book(path)
     if e == "pdf":
         import pdf
 

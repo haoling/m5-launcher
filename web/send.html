@@ -101,7 +101,7 @@
 <script type="module">
   import {
     loadDevices, rememberDevice, forgetDevice, parsePairing, formatId,
-    deviceInfo, listFiles, cancelFile, sendFile, dropOlder, MAX_SIZE, DEFAULT_SERVER,
+    deviceInfo, listFiles, cancelFile, sendFile, dropOlder, isPart, MAX_SIZE, DEFAULT_SERVER,
   } from "./inbox.js";
 
   const $ = (id) => document.getElementById(id);
@@ -225,6 +225,8 @@
     const dev = current();
     if (!dev) return;
     const dir = $("dir").value.trim();
+    // 分けた本の中身（.m5b1, .m5b2, …）を先に、目次（.m5b）を後に送る
+    files = [...files].sort((a, b) => Number(!isPart(a.name)) - Number(!isPart(b.name)));
     for (const file of files) {
       const div = document.createElement("div");
       div.className = "result";
@@ -247,8 +249,10 @@
         } catch {
           /* 一覧が取れなくても、送れたことに変わりはない */
         }
-        msg.textContent = `${human(file.size)} → ${dev.name} に送りました` +
-          (replaced ? `（箱にあった同じ名前の古いものと入れ替えました）` : "");
+        msg.textContent = sent && sent.skipped
+          ? `${human(file.size)}: ${sent.skipped === "device" ? "端末にあるものと同じ" : "同じものが箱にある"}ので、送りませんでした`
+          : `${human(file.size)} → ${dev.name} に送りました` +
+            (replaced ? `（箱にあった同じ名前の古いものと入れ替えました）` : "");
         bar.remove();
       } catch (e) {
         div.classList.add("err");

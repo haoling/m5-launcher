@@ -31,6 +31,10 @@ DEFAULT_SERVER = "https://m5-inbox.poko.be/"
 DEFAULT_PAGES = "https://haoling.github.io/m5-launcher/"
 CONF = "/sd/config/inbox.json"
 SEEN = "/sd/config/inbox_seen.json"  # 受け取った fid（KV の一覧が遅れて古いものを返しても二重に取り込まない）
+# 受け取った本（.m5b と、分けた本の中身 .m5b1, .m5b2, …）の SHA-256 と大きさ: {"files": {パス: [SHA-256, 大きさ]},
+# "sent": 受け取り箱に最後に知らせた中身}。受け取り箱に「持っているもの」を知らせると、送る側が同じものを
+# 送らずに済む。箱に同じものが届いていたら、受け取らずに消す。
+HASHES = "/sd/config/inbox_hashes.json"
 
 con = Console(title="受け取り箱")
 
@@ -143,13 +147,24 @@ def fail(r):
     raise OSError("HTTP %d %s" % (r.status_code, msg))
 
 
-def api(method, url, body=None, headers=None):
+def request(method, url, **kw):
+    """回数制限（429）のときは、少し待ってからやり直す"""
     import requests
 
+    for i in range(6):
+        r = requests.request(method, url, **kw)
+        if r.status_code != 429 or i == 5:
+            return r
+        r.close()
+        print("inbox: 429, wait")
+        time.sleep(10 + i * 5)
+
+
+def api(method, url, body=None, headers=None):
     h = {"Content-Type": "application/json"} if body is not None else {}
     if headers:
         h.update(headers)
-    r = requests.request(method, url, data=json.dumps(body) if body is not None else None, headers=h)
+    r = request(method, url, data=json.dumps(body) if body is not None else None, headers=h)
     if r.status_code >= 300:
         fail(r)
     try:
@@ -159,17 +174,19 @@ def api(method, url, body=None, headers=None):
 
 
 def download(url, key, path, size=None, progress=None):
-    """一時ファイルに落としてから置き換える。無ければ（受け取り済み・期限切れ）False。
-    progress(受け取った, 全体) を、読み込むたびに呼ぶ。"""
-    import requests
+    """一時ファイルに落としてから置き換える。中身の SHA-256（16 進）を返す。
+    無ければ（受け取り済み・期限切れ）None。progress(受け取った, 全体) を、読み込むたびに呼ぶ。"""
+    import binascii
+    import hashlib
 
-    r = requests.get(url, headers={"Authorization": "Bearer " + key})
+    r = request("GET", url, headers={"Authorization": "Bearer " + key})
     if r.status_code == 404:
         r.close()
-        return False
+        return None
     if r.status_code != 200:
         fail(r)
     tmp = path + ".part"
+    h = hashlib.sha256()
     try:
         got = 0
         with open(tmp, "wb") as f:
@@ -178,6 +195,7 @@ def download(url, key, path, size=None, progress=None):
                 if not chunk:
                     break
                 f.write(chunk)
+                h.update(chunk)
                 got += len(chunk)
                 if progress:
                     progress(got, size)
@@ -186,7 +204,27 @@ def download(url, key, path, size=None, progress=None):
     if exists(path):
         os.remove(path)
     os.rename(tmp, path)
-    return True
+    return binascii.hexlify(h.digest()).decode()
+
+
+def is_book(name):
+    """.m5b と、分けた本の中身（.m5b1, .m5b2, …）"""
+    n = name.lower()
+    i = n.rfind(".m5b")
+    return i >= 0 and (i + 4 == len(n) or n[i + 4 :].isdigit())
+
+
+def is_part(name):
+    n = name.lower()
+    i = n.rfind(".m5b")
+    return i >= 0 and i + 4 < len(n) and n[i + 4 :].isdigit()
+
+
+def file_size(path):
+    try:
+        return os.stat(path)[6]
+    except OSError:
+        return None
 
 
 # ---------------------------------------------------------------- 端末 ID
@@ -332,31 +370,72 @@ class Progress:
 # ---------------------------------------------------------------- 受け取り
 
 
-def receive(conf, seen):
-    """届いているファイルを取り込む。取り込んだ数を返す。"""
+def receive(conf, seen, hashes):
+    """届いているファイルを取り込む。(取り込んだ数, 同じものがあって受け取らなかった数) を返す。
+
+    分けた本の中身（.m5b1, .m5b2, …）は、目次（.m5b）より先に取り込む（目次だけ新しくならないように）。
+    端末にある本と、名前も中身（SHA-256）も同じものは、受け取らずに箱から消す。"""
     base = conf["server"] + "api/devices/" + conf["id"] + "/files"
     files = api("GET", base).get("files", [])
-    got = 0
-    for f in sorted(files, key=lambda f: f.get("t") or 0):
+    got = same = 0
+    books = hashes.setdefault("files", {})
+    for f in sorted(files, key=lambda f: (0 if is_part(f.get("name") or "") else 1, f.get("t") or 0)):
         fid = f["fid"]
         if fid in seen:
             continue
-        path = dest_path(conf.get("dest") or "/books", f.get("dir"), f.get("name") or fid)
-        con.print("↓ %s (%s)" % (path[3:], human(f.get("size"))))
-        makedirs(path.rsplit("/", 1)[0])
-        gc.collect()
-        ok = download(base + "/" + fid, conf["key"], path, f.get("size"), Progress())
-        if not ok:
-            con.print("  （もうありません）")
+        name = f.get("name") or fid
+        path = dest_path(conf.get("dest") or "/books", f.get("dir"), name)
+        rec = books.get(path)
+        if f.get("h") and rec and rec[0] == f["h"] and file_size(path) == rec[1]:
+            same += 1
+            print("inbox: same", path)
+        else:
+            con.print("↓ %s (%s)" % (path[3:], human(f.get("size"))))
+            makedirs(path.rsplit("/", 1)[0])
+            gc.collect()
+            sha = download(base + "/" + fid, conf["key"], path, f.get("size"), Progress())
+            if sha is None:
+                con.print("  （もうありません）")
+            else:
+                got += 1
+                if is_book(name):
+                    books[path] = [sha, file_size(path)]
+                    save_json(HASHES, hashes)
         seen[fid] = f.get("t") or 0
         save_json(SEEN, seen)
         try:
             api("DELETE", base + "/" + fid)
         except Exception as e:  # noqa: BLE001  消せなくても、期限が来れば消える
             print("delete:", e)
-        if ok:
-            got += 1
-    return got
+    return got, same
+
+
+def report(conf, hashes):
+    """持っている本（.m5b と .m5b1, .m5b2, …）を受け取り箱に知らせる。消した本は一覧から外す。
+    前に知らせたものと同じなら送らない。"""
+    import binascii
+    import hashlib
+
+    books = hashes.setdefault("files", {})
+    prefix = dest_path(conf.get("dest") or "/books", None, "x")[:-1]
+    have = {}
+    for path in list(books):
+        if file_size(path) != books[path][1]:
+            del books[path]  # 消された・書き換えられた
+        elif path.startswith(prefix):
+            have[path[len(prefix) :]] = books[path][0]
+    body = json.dumps({"files": have})
+    sig = binascii.hexlify(hashlib.sha256(body.encode()).digest()).decode()
+    if hashes.get("sent") == sig:
+        return
+    api(
+        "PUT",
+        conf["server"] + "api/devices/" + conf["id"] + "/have",
+        {"files": have},
+        {"Authorization": "Bearer " + conf["key"]},
+    )
+    hashes["sent"] = sig
+    save_json(HASHES, hashes)
 
 
 def prune(seen):
@@ -392,9 +471,14 @@ def main():
 
     seen = load_json(SEEN, {}) or {}
     prune(seen)
-    total = receive(conf, seen)
+    hashes = load_json(HASHES, {}) or {}
+    total, same = receive(conf, seen, hashes)
+    try:
+        report(conf, hashes)
+    except Exception as e:  # noqa: BLE001  古い受け取り箱など。知らせられなくても受け取りはできる
+        print("inbox: have", e)
 
-    con.print("受け取り %d 件" % total)
+    con.print("受け取り %d 件" % total + ("（同じものがあった %d 件は受け取りませんでした）" % same if same else ""))
 
 
 try:

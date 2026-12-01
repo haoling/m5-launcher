@@ -67,7 +67,7 @@ function loadScript(url) {
   });
 }
 
-async function jszip() {
+export async function jszip() {
   if (!window.JSZip) await loadScript(JSZIP_URL);
   return window.JSZip;
 }
@@ -170,8 +170,35 @@ async function fromText(file) {
 
 // ---------------------------------------------------------------- 画像
 
+// ベースライン JPEG（グレーか YCbCr）なら { w, h }。それ以外は null（コマンド版の jpeg_info() と同じ）
+function jpegInfo(b) {
+  if (b[0] !== 0xff || b[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 4 <= b.length) {
+    if (b[i] !== 0xff) return null;
+    const m = b[i + 1];
+    if (m === 0xff) { i += 1; continue; }
+    if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+    if (m === 0xd9 || m === 0xda) return null; // 大きさの前に絵が始まった
+    const n = (b[i + 2] << 8) | b[i + 3];
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      if ((m !== 0xc0 && m !== 0xc1) || i + 10 > b.length) return null; // プログレッシブなど（端末では描けない）
+      const h = (b[i + 5] << 8) | b[i + 6];
+      const w = (b[i + 7] << 8) | b[i + 8];
+      return (b[i + 9] === 1 || b[i + 9] === 3) && w && h ? { w, h } : null;
+    }
+    i += 2 + n;
+  }
+  return null;
+}
+
 // 画面に収まる大きさの JPEG にする。大きくはしない。
+// もとからベースライン JPEG で画面に収まるものは、作り直さずにそのまま入れる
+// （どの道具・ブラウザで変換しても同じものになり、分けた本の更新で送り直さずに済む）
 async function toJpeg(blob, maxW, maxH, quality = 0.85) {
+  const raw = new Uint8Array(await blob.arrayBuffer());
+  const info = jpegInfo(raw);
+  if (info && info.w <= maxW && info.h <= maxH) return { data: raw, w: info.w, h: info.h };
   let bmp;
   try {
     bmp = await createImageBitmap(blob);
@@ -324,12 +351,16 @@ async function fromEpub(file, opt, log) {
     };
     walk(doc.body || doc.documentElement, false);
     for (const p of pending) {
+      const raw = await zip.file(p).async("blob");
+      let im;
       try {
-        images[imageIndex[p]] = await toJpeg(await zip.file(p).async("blob"), opt.maxW, opt.maxH);
+        im = await toJpeg(raw, opt.maxW, opt.maxH);
       } catch (e) {
         log(`画像を変換できませんでした: ${p}（${e.message}）`);
-        images[imageIndex[p]] = await canvasToJpeg(null, 8, 8);
+        im = await canvasToJpeg(null, 8, 8);
       }
+      im.src = raw.size; // 分けるときは元の大きさで数える（道具によらず同じ所で分かれる）
+      images[imageIndex[p]] = im;
     }
     // 印（画像の \x01 \x02、ふりがなの \x03〜\x05）は残し、それ以外の制御文字を消す
     const text = tidy(out.join("").replace(/[\x00\x06-\x08\x0b\x0c\x0e-\x1f]/g, ""));
@@ -493,6 +524,8 @@ function rotateLeft(r) {
  *   - 英数字や SIDEWAYS の字は回さずに入れる（画面では横に寝て見える）
  *   - 字の上端（ascent）は字の大きさ、下端（descent）は 0。列の幅は字の大きさになる
  */
+const glyphCache = new Map();
+
 export function makeVlw(codes, family, size, vertical = false) {
   const S = size * 3;
   const c = document.createElement("canvas");
@@ -517,6 +550,13 @@ export function makeVlw(codes, family, size, vertical = false) {
 
   const glyphs = [];
   for (const code of codes) {
+    // 分けて作ると同じ字を何度も描くので、作った字形を覚えておく
+    const gk = `${family}|${size}|${vertical ? "v" : "h"}|${code}`;
+    const known = glyphCache.get(gk);
+    if (known) {
+      glyphs.push(known);
+      continue;
+    }
     const ch = String.fromCharCode(code);
     const width = ctx.measureText(ch).width;
     const blank = code === 0x20 || code === 0x3000;
@@ -564,6 +604,7 @@ export function makeVlw(codes, family, size, vertical = false) {
         }
       }
     }
+    glyphCache.set(gk, g);
     glyphs.push(g);
   }
   glyphs.sort((a, b) => a.code - b.code); // M5GFX は字コードの順に並んでいる前提で探す
@@ -596,15 +637,42 @@ export function makeVlw(codes, family, size, vertical = false) {
 
 // ---------------------------------------------------------------- まとめる
 
-function pack(book, fonts) {
+const MAGIC_INDEX = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x03]); // 分けた本の目次（.m5b）
+const MAGIC_PART = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x04]); // 分けた本の中身（.m5b1, .m5b2, …）
+export const SPLIT_KB = 250; // 分けるときの 1 ファイルの目安
+const IMAGE_RE = /\x01(\d+)\x02/g;
+
+function blobOf(magic, meta, parts) {
+  const head = enc.encode(JSON.stringify(meta));
+  const len = new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0, head.length, true);
+  return new Blob([magic, len, head, ...parts], { type: "application/octet-stream" });
+}
+
+function packer() {
   const parts = [];
   let off = 0;
-  const add = (data) => {
-    const at = off;
-    parts.push(data);
-    off += data.length;
-    return at;
+  return {
+    parts,
+    add(data) {
+      const at = off;
+      parts.push(data);
+      off += data.length;
+      return at;
+    },
   };
+}
+
+// 見出しに書くフォントの説明（中身の位置は除く）
+function fontEntry(f) {
+  const e = { name: f.name, size: f.size };
+  if (f.base) e.base = f.base; // 共通フォント（この本のフォントは、それに無い字だけ）
+  if (f.ruby) e.ruby = true; // ふりがな用（本文のフォントには選ばない）
+  return e;
+}
+
+function pack(book, fonts) {
+  const p = packer();
   const meta = {
     title: book.title,
     rtl: !!book.rtl,
@@ -617,19 +685,66 @@ function pack(book, fonts) {
   };
   for (const s of book.sections) {
     const b = enc.encode(s);
-    meta.sections.push([add(b), b.length]);
+    meta.sections.push([p.add(b), b.length]);
   }
-  for (const im of book.images) meta.images.push([add(im.data), im.data.length, im.w, im.h]);
-  for (const f of fonts) {
-    const e = { name: f.name, size: f.size, off: add(f.data), len: f.data.length };
-    if (f.base) e.base = f.base; // 共通フォント（この本のフォントは、それに無い字だけ）
-    if (f.ruby) e.ruby = true; // ふりがな用（本文のフォントには選ばない）
-    meta.fonts.push(e);
+  for (const im of book.images) meta.images.push([p.add(im.data), im.data.length, im.w, im.h]);
+  for (const f of fonts) meta.fonts.push({ ...fontEntry(f), off: p.add(f.data), len: f.data.length });
+  return blobOf(fonts.some((f) => f.base) ? MAGIC2 : MAGIC, meta, p.parts);
+}
+
+/**
+ * 章を、target バイトほどずつの組に分ける: [[始め, 終わり], …]。
+ * 頭から順に章を足していき、target を超えたらそこで閉じる（章の途中では切らない）。
+ * 前の章が変わらなければ、後ろに章が増えても前の区切りは変わらない。
+ * 画像は元の大きさで数える（道具によらず同じ所で分かれる）。コマンド版の split_ranges() と同じ。
+ */
+function splitRanges(book, target) {
+  const out = [];
+  let start = 0;
+  let acc = 0;
+  let seen = new Set();
+  book.sections.forEach((s, i) => {
+    acc += enc.encode(s).length;
+    for (const m of s.matchAll(IMAGE_RE)) {
+      const g = Number(m[1]);
+      if (!seen.has(g) && g < book.images.length) {
+        seen.add(g);
+        const im = book.images[g];
+        acc += im.src || im.data.length;
+      }
+    }
+    if (acc >= target) {
+      out.push([start, i + 1]);
+      start = i + 1;
+      acc = 0;
+      seen = new Set();
+    }
+  });
+  if (start < book.sections.length) out.push([start, book.sections.length]);
+  return out;
+}
+
+// 分けた本の中身の 1 つ。画像の番号は、このファイルの中で数え直す
+function packPart(sections, images, fonts) {
+  const p = packer();
+  const local = new Map();
+  const imgs = [];
+  const meta = { sections: [], images: [], fonts: [] };
+  for (const s of sections) {
+    const t = s.replace(IMAGE_RE, (m, n) => {
+      const g = Number(n);
+      if (!local.has(g)) {
+        local.set(g, imgs.length);
+        imgs.push(images[g]);
+      }
+      return "\x01" + local.get(g) + "\x02";
+    });
+    const b = enc.encode(t);
+    meta.sections.push([p.add(b), b.length]);
   }
-  const head = enc.encode(JSON.stringify(meta));
-  const len = new Uint8Array(4);
-  new DataView(len.buffer).setUint32(0, head.length, true);
-  return new Blob([fonts.some((f) => f.base) ? MAGIC2 : MAGIC, len, head, ...parts], { type: "application/octet-stream" });
+  for (const im of imgs) meta.images.push([p.add(im.data), im.data.length, im.w, im.h]);
+  for (const f of fonts) meta.fonts.push([p.add(f.data), f.data.length]);
+  return { blob: blobOf(MAGIC_PART, meta, p.parts), images: imgs.length };
 }
 
 // ふりがな用のフォントの大きさ（本文の大きさの半分。小さすぎると読めないので 8 から）
@@ -638,13 +753,50 @@ function rubySizes(sizes, nchars) {
 }
 
 /**
+ * sections で使う字のフォントを作る。allRuby なら、ふりがなが無くても、ふりがな用のフォントを
+ * （字の無いものでも）入れる（分けた本は、どのファイルにも同じ並びでフォントを入れるため）。
+ */
+async function makeFonts(sections, opt, site, log, allRuby = false) {
+  const rubyMode = opt.ruby || "font";
+  const codes = charsOf(sections.map(dropRuby));
+  const rcodes = rubyMode === "font" ? rubyChars(sections) : [];
+  const vertical = opt.writing === "vertical";
+  const fonts = [];
+  for (const f of opt.fonts) {
+    const id = FAMILIES[f.name] === f.family ? NOTO_IDS[f.name] : null; // 足したフォントファイルは共通フォントを使わない
+    for (const size of opt.sizes) {
+      const e = { name: f.name, size };
+      const base = site && id && opt.shared ? site.shared(id, size, vertical) : null;
+      let own = codes;
+      if (base) {
+        e.base = base; // 共通フォントにある字は入れない
+        own = codes.filter((c) => !site.chars.has(c));
+      }
+      if (log) log(`フォント ${f.name} ${size}（${own.length} 字${base ? `。ほかは共通フォント ${base}` : ""}）`);
+      await new Promise((r) => setTimeout(r)); // 画面の更新を挟む
+      e.data = makeVlw(own, f.family, size, vertical);
+      fonts.push(e);
+    }
+    // ふりがな用のフォント（本文の半分の大きさ。ふりがなに使う字だけ）
+    for (const size of rubySizes(opt.sizes, allRuby && rubyMode === "font" ? 1 : rcodes.length)) {
+      if (log) log(`ふりがな用のフォント ${f.name} ${size}（${rcodes.length} 字）`);
+      await new Promise((r) => setTimeout(r));
+      fonts.push({ name: f.name, size, ruby: true, data: makeVlw(rcodes, f.family, size, vertical) });
+    }
+  }
+  return { fonts, codes };
+}
+
+/**
  * 本を変換する。
  * opt: { maxW, maxH, pdfImages, writing: "horizontal" | "vertical", fonts: [{ name, family }], sizes: [16, 24, …],
  *        ruby: "font"（ふりがなを出し、本文の半分の大きさのフォントも入れる。既定）
  *            | "builtin"（ふりがなを出す。フォントは入れず、端末の内蔵 12 ドットで描く。横書きだけ）
  *            | "off"（ふりがなを出さない）,
- *        shared: true なら、明朝・ゴシックの JIS 第1水準の字は本に入れず、サイトの共通フォントを使う }
- * 戻り値: { blob, name, info, shared: [この本が使う共通フォントのファイル名] }
+ *        shared: true なら、明朝・ゴシックの JIS 第1水準の字は本に入れず、サイトの共通フォントを使う,
+ *        split: バイト数（0 以外なら、章をその大きさほどずつのファイルに分ける。連載中の小説向け） }
+ * 戻り値: { files: [{ name, blob }], blob, name（files[0] のもの）, info, shared: [この本が使う共通フォントのファイル名] }
+ * 分けたときは files が 目次（.m5b）・中身（.m5b1, .m5b2, …）の順に並ぶ。1 つに収まるときは .m5b だけ。
  */
 export async function convert(file, opt, log = () => {}) {
   const ext = (file.name.match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
@@ -653,53 +805,65 @@ export async function convert(file, opt, log = () => {}) {
   else if (ext === "pdf") book = await fromPdf(file, opt, log);
   else book = await fromText(file);
   book.writing = opt.writing === "vertical" ? "vertical" : "horizontal";
-  const rubyMode = opt.ruby || "font";
-  if (rubyMode === "off") book.sections = book.sections.map(dropRuby);
-
-  const codes = charsOf(book.sections.map(dropRuby));
-  const rcodes = rubyMode === "font" ? rubyChars(book.sections) : [];
-  const vertical = book.writing === "vertical";
-  const fonts = [];
-  const shared = new Set();
-  const site = opt.fonts.some((f) => NOTO_IDS[f.name] && FAMILIES[f.name] === f.family) ? await loadSiteFonts() : null;
-  for (const f of opt.fonts) {
-    await document.fonts.load(`24px ${f.family}`, "あ漢A").catch(() => {});
-    const id = FAMILIES[f.name] === f.family ? NOTO_IDS[f.name] : null; // 足したフォントファイルは共通フォントを使わない
-    for (const size of opt.sizes) {
-      const e = { name: f.name, size };
-      const base = site && id && opt.shared ? site.shared(id, size, vertical) : null;
-      let own = codes;
-      if (base) {
-        e.base = base; // 共通フォントにある字は入れない
-        shared.add(base);
-        own = codes.filter((c) => !site.chars.has(c));
-      }
-      log(`フォント ${f.name} ${size}（${own.length} 字${base ? `。ほかは共通フォント ${base}` : ""}）`);
-      await new Promise((r) => setTimeout(r)); // 画面の更新を挟む
-      e.data = makeVlw(own, f.family, size, vertical);
-      fonts.push(e);
-    }
-    // ふりがな用のフォント（本文の半分の大きさ。ふりがなに使う字だけ）
-    for (const size of rubySizes(opt.sizes, rcodes.length)) {
-      log(`ふりがな用のフォント ${f.name} ${size}（${rcodes.length} 字）`);
-      await new Promise((r) => setTimeout(r));
-      fonts.push({ name: f.name, size, ruby: true, data: makeVlw(rcodes, f.family, size, vertical) });
-    }
+  if ((opt.ruby || "font") === "off") book.sections = book.sections.map(dropRuby);
+  if (opt.split && book.source === "txt") {
+    // テキストは 1 章なので、改ページ（青空文庫の［＃改ページ］など）で章に分けてから分ける
+    book.sections = book.sections.join("").split(/(?<=\x0c)/).filter((s) => s);
   }
-  const blob = pack(book, fonts);
-  const fontBytes = fonts.reduce((n, f) => n + f.data.length, 0);
-  return {
-    blob,
-    name: file.name.replace(/\.[^.]+$/, "") + ".m5b",
-    shared: [...shared],
-    info: {
+  const site = opt.fonts.some((f) => NOTO_IDS[f.name] && FAMILIES[f.name] === f.family) ? await loadSiteFonts() : null;
+  for (const f of opt.fonts) await document.fonts.load(`24px ${f.family}`, "あ漢A").catch(() => {});
+  const stem = file.name.replace(/\.[^.]+$/, "");
+  const info = {
+    title: book.title,
+    sections: book.sections.length,
+    images: book.images.length,
+    rubies: book.sections.reduce((n, s) => n + (s.match(RUBY_RE) || []).length, 0),
+    parts: 0,
+  };
+  const ranges = opt.split ? splitRanges(book, opt.split) : [];
+  let files;
+  let entries;
+  if (ranges.length < 2) {
+    const { fonts, codes } = await makeFonts(book.sections, opt, site, log);
+    files = [{ name: stem + ".m5b", blob: pack(book, fonts) }];
+    entries = fonts.map(fontEntry);
+    Object.assign(info, { chars: codes.length, fonts: fonts.length, fontBytes: fonts.reduce((n, f) => n + f.data.length, 0) });
+  } else {
+    // 分ける
+    files = [];
+    const parts = [];
+    const chars = new Set();
+    let fontBytes = 0;
+    for (const [k, [a, b]] of ranges.entries()) {
+      const secs = book.sections.slice(a, b);
+      const { fonts, codes } = await makeFonts(secs, opt, site, null, true);
+      codes.forEach((c) => chars.add(c));
+      entries ||= fonts.map(fontEntry);
+      const part = packPart(secs, book.images, fonts);
+      fontBytes += fonts.reduce((n, f) => n + f.data.length, 0);
+      const data = new Uint8Array(await part.blob.arrayBuffer());
+      const sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      files.push({ name: `${stem}.m5b${k + 1}`, blob: part.blob });
+      parts.push([b - a, part.images, data.length, sha]);
+      log(`${k + 1} / ${ranges.length}: 章 ${a + 1}〜${b}（${Math.round(data.length / 1024)} KB）`);
+    }
+    const meta = {
       title: book.title,
-      sections: book.sections.length,
-      images: book.images.length,
-      chars: codes.length,
-      rubies: book.sections.reduce((n, s) => n + (s.match(RUBY_RE) || []).length, 0),
-      fonts: fonts.length,
-      fontBytes,
-    },
+      rtl: !!book.rtl,
+      source: book.source,
+      writing: book.writing,
+      ruby: book.sections.some((s) => s.includes("\x03")),
+      fonts: entries,
+      parts,
+    };
+    files.unshift({ name: stem + ".m5b", blob: blobOf(MAGIC_INDEX, meta, []) });
+    Object.assign(info, { chars: chars.size, fonts: entries.length, fontBytes, parts: ranges.length });
+  }
+  return {
+    files,
+    blob: files[0].blob,
+    name: files[0].name,
+    shared: [...new Set(entries.filter((e) => e.base).map((e) => e.base))],
+    info,
   };
 }
