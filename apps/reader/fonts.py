@@ -177,111 +177,112 @@ def merge(path, own):
 
     VLW: 頭 24 バイト（字の数・版・大きさ・0・ascent・descent）、字ごとの 28 バイト（字コード・高さ・幅・
     送り幅・dy・dx・0）を字コードの順に、その後に字の絵（幅 × 高さ バイト）を同じ順に。
-    共通フォントの字の絵は、ファイルから出来上がりの場所へ直に読む（まるごとメモリに置かない）。
     同じ字が両方にあれば共通フォントの方を使う。
+
+    共通フォントの字はすべて使い、ファイルの中でも字コードの順に並んでいるので、本の字が入る所で
+    区切り、そのあいだはまとめて写す（字ごとの処理は、字の大きさを足していく 1 回だけ）。
+    M5Paper で 1 字ずつ写すと、合わせるのに 15 分以上かかったため。共通フォントの字の絵は、
+    先に取っておいた 32 KB のバッファへ読んでから写す（大きなメモリを取った後に、読むたびに
+    32 KB を取り直さない）。
     """
+    t0 = time.ticks_ms()
     own = memoryview(own)
-    ns = struct.unpack_from(">i", own, 0)[0]
-    sofs = []  # 本のフォントの字の絵の位置
+    ns = _u32(own, 0)
+    # 本のフォントの字の、字コード・絵の位置・絵の大きさ
+    scode = []
+    sofs = []
+    ssize = []
     p = 24 + ns * 28
     for j in range(ns):
-        h, w = struct.unpack_from(">2i", own, 24 + j * 28 + 4)
+        o = 24 + j * 28
+        scode.append(_u32(own, o))
+        sz = _u32(own, o + 4) * _u32(own, o + 8)
         sofs.append(p)
-        p += h * w
+        ssize.append(sz)
+        p += sz
+    buf = bytearray(32768)  # 共通フォントの字の絵を読むところ（大きなメモリを取る前に取っておく）
+    bufmv = memoryview(buf)
     with open(path, "rb") as f:
         head = f.read(24)
-        nb = struct.unpack_from(">i", head, 0)[0] if len(head) == 24 else -1
-        if nb < 0:
+        nb = _u32(head, 0) if len(head) == 24 else -1
+        if nb < 0 or nb > 65536:
             raise ValueError("共通フォントが壊れています")
         _log("merge head nb=%d ns=%d" % (nb, ns))
-        _read[0] = _read[1] = 0
         bm = memoryview(f.read(nb * 28))
         if len(bm) != nb * 28:
             raise ValueError("共通フォントが壊れています")
         _log("merge index read")
-        # 字コードの順に並べる（共通フォントの i 番目は i、本のフォントの j 番目は ~j）
-        END = 0x7FFFFFFF
-        order = []
+        # 区切り: (共通フォントの始め, 終わり, 絵のバイト数) と、本の字 (-1, 番号, 0) を並べる
+        segs = []
+        start = 0
+        acc = 0
         total = 0
-        i = j = 0
-        while i < nb or j < ns:
-            cb = struct.unpack_from(">i", bm, i * 28)[0] if i < nb else END
-            cs = struct.unpack_from(">i", own, 24 + j * 28)[0] if j < ns else END
-            if cb <= cs:
-                h, w = struct.unpack_from(">2i", bm, i * 28 + 4)
-                order.append(i)
-                i += 1
-                if cb == cs:
-                    j += 1
-            else:
-                h, w = struct.unpack_from(">2i", own, 24 + j * 28 + 4)
-                order.append(~j)
+        used = 0  # 入れる本の字の数
+        j = 0
+        jc = scode[0] if ns else 0x7FFFFFFF
+        for i in range(nb):
+            o = i * 28
+            c = (bm[o + 2] << 8) | bm[o + 3]
+            while jc < c:
+                segs.append((start, i, acc))
+                total += acc
+                start = i
+                acc = 0
+                segs.append((-1, j, 0))
+                total += ssize[j]
+                used += 1
                 j += 1
-            total += h * w
-        n = len(order)
-        _log("merge order n=%d bytes=%d free=%d" % (n, 24 + n * 28 + total, _free()))
+                jc = scode[j] if j < ns else 0x7FFFFFFF
+            if jc == c:  # 同じ字は共通フォントの方を使う
+                j += 1
+                jc = scode[j] if j < ns else 0x7FFFFFFF
+            acc += ((bm[o + 6] << 8) | bm[o + 7]) * ((bm[o + 10] << 8) | bm[o + 11])
+        segs.append((start, nb, acc))
+        total += acc
+        while j < ns:
+            segs.append((-1, j, 0))
+            total += ssize[j]
+            used += 1
+            j += 1
+        n = nb + used
+        _log("merge plan n=%d segs=%d bytes=%d free=%d" % (n, len(segs), 24 + n * 28 + total, _free()))
         out = bytearray(24 + n * 28 + total)
         _log("merge alloc ok")
         mv = memoryview(out)
         mv[0:24] = head
         struct.pack_into(">i", out, 0, n)
-        _log("merge seek %d (tell %d)" % (24 + nb * 28, f.tell()))
         f.seek(24 + nb * 28)
-        _log("merge seek ok")
-        p = 24 + n * 28
-        run = 0  # 続けてファイルから読む共通フォントの字の絵の長さ
-        for k in range(n):
-            if k % 500 == 0:
-                _log("merge glyph %d/%d p=%d run=%d" % (k, n, p, run))
-            e = order[k]
-            o = 24 + k * 28
-            if e >= 0:
-                mv[o : o + 28] = bm[e * 28 : e * 28 + 28]
-                h, w = struct.unpack_from(">2i", bm, e * 28 + 4)
-                run += h * w
+        ho = 24  # 字ごとの 28 バイトを書く所
+        po = 24 + n * 28  # 字の絵を書く所
+        done = 0
+        for a, b, ln in segs:
+            if a >= 0:
+                if b > a:
+                    mv[ho : ho + (b - a) * 28] = bm[a * 28 : b * 28]
+                    ho += (b - a) * 28
+                while ln:
+                    k = f.readinto(bufmv[: min(32768, ln)])
+                    if not k:
+                        raise ValueError("共通フォントが壊れています")
+                    mv[po : po + k] = bufmv[:k]
+                    po += k
+                    ln -= k
+                    if (done + k) // 262144 != done // 262144:
+                        _log("merge read %d KB" % ((done + k) // 1024))
+                    done += k
             else:
-                if run:
-                    _readinto(f, mv[p : p + run])
-                    p += run
-                    run = 0
-                e = ~e
-                mv[o : o + 28] = own[24 + e * 28 : 24 + e * 28 + 28]
-                h, w = struct.unpack_from(">2i", own, 24 + e * 28 + 4)
-                mv[p : p + h * w] = own[sofs[e] : sofs[e] + h * w]
-                p += h * w
-        if run:
-            _readinto(f, mv[p : p + run])
-    _log("merge done")
+                mv[ho : ho + 28] = own[24 + b * 28 : 24 + b * 28 + 28]
+                ho += 28
+                sz = ssize[b]
+                mv[po : po + sz] = own[sofs[b] : sofs[b] + sz]
+                po += sz
+    _log("merge done %dms" % time.ticks_diff(time.ticks_ms(), t0))
     return out
 
 
-_read = [0, 0]  # 合わせるときに共通フォントから読んだバイト数と回数（ログ用）
-
-
-def _readinto(f, mv):
-    """mv をファイルの続きで埋める。32 KB ずつ f.read() で読んで写す。
-
-    大きなバッファの途中へ readinto() で直に読むと、M5Paper では固まることがあったので、
-    本のフォントと同じ f.read() で読む。256 KB ごとにログを出す。"""
-    n = len(mv)
-    p = 0
-    if _read[1] < 4:
-        _log("merge readinto %d bytes free=%d" % (n, _free()))
-    while p < n:
-        if _read[1] < 4:
-            _log("merge read #%d %d bytes" % (_read[1], min(32768, n - p)))
-        b = f.read(min(32768, n - p))
-        if _read[1] < 4:
-            _log("merge read #%d ok %d" % (_read[1], len(b) if b else 0))
-        _read[1] += 1
-        if not b:
-            raise ValueError("共通フォントが壊れています")
-        mv[p : p + len(b)] = b
-        p += len(b)
-        before = _read[0]
-        _read[0] += len(b)
-        if _read[0] // 262144 != before // 262144:
-            _log("merge read %d KB" % (_read[0] // 1024))
+def _u32(m, o):
+    """ビッグエンディアンの 4 バイト（VLW の数は小さいので、負の数は来ない）"""
+    return (m[o] << 24) | (m[o + 1] << 16) | (m[o + 2] << 8) | m[o + 3]
 
 
 def union(a, b):
