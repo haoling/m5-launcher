@@ -12,6 +12,7 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。送信ペー�
   # ファイルを送る（覚えた端末が 1 台なら端末の指定はいらない）
   python3 tools/m5-inbox-send.py send book.m5b other.txt
   python3 tools/m5-inbox-send.py send novel.m5b      # 分けた本は、中身（novel.m5b1, …）も一緒に送る
+  python3 tools/m5-inbox-send.py send --last-parts 2 novel.m5b   # 中身は後ろの 2 つだけ（連載の更新向け）
   python3 tools/m5-inbox-send.py send -d clock bg1.jpg bg2.jpg     # 取り込み先の下の clock フォルダへ
   python3 tools/m5-inbox-send.py send -D ABCD-EFGH-JKMN book.m5b   # 端末を指定（覚えた名前か ID）
   echo こんにちは | python3 tools/m5-inbox-send.py send -n memo.txt -   # 標準入力から
@@ -28,6 +29,10 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。送信ペー�
 
 分けた本（m5book-convert.py --split で作ったもの）:
   目次（.m5b）を指定すると、中身（.m5b1, .m5b2, …）も一緒に送る（中身を先に、目次を最後に）。
+  --last-parts N を付けると、一緒に送る中身は目次ごとに後ろの N 個だけになる（0 なら目次だけ。
+  中身の数より大きければ全部）。連載の更新で変わるのはふつう後ろのほうだけなので、そのとき向け。
+  どの中身かは、フォルダにあるファイルではなく目次に書かれた中身の数で決める（変換し直したあとに
+  古い番号のファイルが残っていても送らない）。無いと困るのは選んだ中身だけで、ほかは無くてもよい。
   端末が同じもの（名前と中身が同じ）を持っているファイルと、同じものが箱に入っているファイルは送らない
   （端末は、受け取り箱アプリを起動するたびに、持っている本を受け取り箱に知らせている）。
   --force を付けると、同じでも送る。
@@ -292,6 +297,8 @@ def cmd_send(a):
             if a.name:
                 raise Fail("分けた本には -n を使えません（中身のファイルの名前が合わなくなるため）")
             split = True
+            if a.last_parts is not None:
+                parts = parts[-a.last_parts :] if a.last_parts else []
             missing = [p for p in parts if not os.path.exists(p)]
             if missing:
                 raise Fail("分けた本の中身がありません: " + ", ".join(missing))
@@ -353,6 +360,16 @@ def cmd_send(a):
     return 0 if ok else 1
 
 
+def non_negative_int(text):
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("0 以上の整数を指定してください: %r" % text) from None
+    if n < 0:
+        raise argparse.ArgumentTypeError("0 以上の整数を指定してください: %d" % n)
+    return n
+
+
 def cmd_list(a):
     dev = pick_device(a.device)
     files = list_files(dev)
@@ -396,6 +413,9 @@ def main(argv=None):
     s.add_argument("-d", "--dir", default="", help="取り込み先の下のフォルダ（例: clock）")
     s.add_argument("-n", "--name", help="端末に置くファイル名（ファイル 1 つのとき）")
     s.add_argument("--force", action="store_true", help="端末や箱に同じものがあっても送る")
+    s.add_argument("--last-parts", type=non_negative_int, metavar="N",
+                   help="分けた本の中身は、目次ごとに後ろの N 個だけ送る（0 で目次だけ。"
+                        "省略時は全部。どれを送るかは目次に書かれた中身の数で決める）")
     s.add_argument("files", nargs="+", help="送るファイル（- で標準入力）")
     s.set_defaults(func=cmd_send)
 
