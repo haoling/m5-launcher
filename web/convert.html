@@ -117,6 +117,15 @@
 
   <pre class="log" id="log" hidden></pre>
   <div id="results"></div>
+  <h2>コマンドで変換する</h2>
+  <p>同じ変換を PC のコマンドでもできます（Python 3.8 以上と Pillow。PDF には PyMuPDF も使います）。たくさんの本をまとめて変換するときに。</p>
+  <p><a class="btn sub" href="m5book-convert.py" download style="text-decoration:none;display:inline-block">m5book-convert.py をダウンロード</a></p>
+<pre>pip install pillow pymupdf
+python3 m5book-convert.py book.epub                 # book.m5b ができる（M5Paper 向け）
+python3 m5book-convert.py -d core2 *.txt -o out/    # M5Core2 向けに out/ へ
+python3 m5book-convert.py --vertical --sizes 20,24 novel.txt</pre>
+  <p class="muted">フォントは、指定しなければ OS の明朝・ゴシック（Windows の游明朝・游ゴシック、macOS のヒラギノなど）を探して使います。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
+
   <p class="muted">できた <code>.m5b</code> は microSD の好きな場所（たとえば <code>/books</code>）に入れてください。上の「できたら」で端末を選ぶと、受け取り箱アプリへそのまま送れます。同じ LAN にいるなら、ファイルサーバーアプリでもブラウザから入れられます。</p>
 </main>
 

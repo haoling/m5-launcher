@@ -4,6 +4,7 @@
 出力（--out、既定は _site/）:
   index.html など           web/ の中身（Webフラッシャーとアプリ一覧）
   m5-inbox-send.py          受け取り箱へ送るコマンド（tools/ から。送信ページからダウンロードする）
+  m5book-convert.py         本を .m5b に変換するコマンド（tools/ から。変換ページからダウンロードする）
   apps/index.json           配信するアプリの一覧（同期アプリが読む）
   apps/<id>/...             アプリのファイル
   firmware/<device>/        ファーム（firmware.bin、0x0 から書く）
@@ -170,7 +171,8 @@ def main():
         shutil.rmtree(out)
     shutil.copytree(ROOT / "web", out)
     (out / ".nojekyll").write_text("")
-    shutil.copy2(ROOT / "tools" / "m5-inbox-send.py", out / "m5-inbox-send.py")
+    for name in ("m5-inbox-send.py", "m5book-convert.py"):
+        shutil.copy2(ROOT / "tools" / name, out / name)
     build_apps(out)
     build_device(out, args.version)
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
