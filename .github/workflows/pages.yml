@@ -4,7 +4,8 @@ name: Build and deploy Pages
 # ファームに入るのは device/ の boot.py・main.py・installer.py だけで、これらか firmware/ が変わったときだけ
 # 作り直す（それ以外はキャッシュを使う）。ランチャー本体（device/launcher/）とアプリは Pages から配信し、
 # 端末が初回起動時（installer.py）とアプリ同期で取ってくるので、変えてもファームは作り直さない。
-# PR ではファームのビルドだけを行い、マージ前にビルドが通るかを確かめる（公開はしない）。
+# PR ではファームのビルドとサイトの組み立て（.mpy へのコンパイルを含む）だけを行い、マージ前に通るかを
+# 確かめる（公開はしない）。
 
 on:
   push:
@@ -94,10 +95,17 @@ jobs:
 
   site:
     needs: firmware
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # 大きいアプリのモジュールを .mpy にする。ファームの MicroPython と同じ版を使う
+      - name: Install mpy-cross
+        run: pip install "mpy-cross==$(cat tools/mpy-cross-version.txt)"
 
       - uses: actions/download-artifact@v4
         with:
@@ -113,8 +121,10 @@ jobs:
             --out _site
 
       - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: _site
 

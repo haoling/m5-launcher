@@ -62,7 +62,8 @@ web/               Pages のページ（トップ・書き込み/USB・本の変
 workers/inbox/     受け取り箱の Worker（Cloudflare Workers + KV。ブラウザから端末へファイルを送る）
 firmware/          ファームのビルド（uiflow-version.txt で UIFlow2 の版を固定）
 tools/
-  build_site.py    Pages に載せるサイトを組み立てる
+  build_site.py    Pages に載せるサイトを組み立てる（大きいモジュールは .mpy にする）
+  mpy-cross-version.txt  .mpy を作る mpy-cross の版（ファームの MicroPython に合わせる）
   push.sh          開発用: USB でつないだ端末へ直接書き込む
   m5-inbox-send.py 受け取り箱へ PC からファイルを送る（送信ページのコマンド版）
   m5book-convert.py 本を .m5b に変換する（変換ページのコマンド版）
@@ -421,6 +422,8 @@ tools/push.sh launcher
 ```bash
 tools/push.sh run hello
 ```
+
+アプリの `.py` のうち、12KB 以上で起動ファイルでないもの（リーダーの `pdf.py`・`viewer.py`・`ui.py`、時計の `face.py` など）は、Pages で配るときに `mpy-cross` で `.mpy` にコンパイルします。端末で import するときのコンパイルの時間とメモリを省くためです。リポジトリには `.py` のまま置き、`tools/push.sh` も `.py` のまま書き込みます（端末に同じ名前の `.py` と `.mpy` があると `.py` が使われ、アプリ同期で `.py` は消えます）。内蔵アプリ（`builtin`）、ランチャー本体、`@micropython.native` などを使うモジュールは `.py` のままです。`.mpy` は MicroPython の版に縛られるので、`firmware/uiflow-version.txt` を上げたら、UIFlow2 の `micropython` サブモジュールの版に合わせて `tools/mpy-cross-version.txt`（pip の `mpy-cross` の版）も上げてください。手元でサイトを組み立てるときは `pip install mpy-cross==<その版>` するか、`--no-mpy` を付けます。
 
 `main` に push すると、GitHub Actions がファームのビルドと Pages の更新を行います。ファームは `device/boot.py`・`device/main.py`・`device/installer.py`・`firmware/` が変わったときだけ作り直します。ランチャー本体（`device/launcher/`）や内蔵アプリを変えてもファームは作り直さず、端末にはアプリ同期で届きます。
 
