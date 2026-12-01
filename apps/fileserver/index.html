@@ -224,17 +224,28 @@ async function mkdir() {
   load();
 }
 
+// まだ順番待ちのアップロード（保存先のパス → 待ち中の仕事）。
+// 同じパスへのアップロードがあとから来たら、待っている古いほうは取りやめて、新しいほうだけを残す。
+const waiting = new Map();
+
 function uploadOne(file, dir) {
+  const path = join(dir, file.name);
+  const prev = waiting.get(path);
+  if (prev) prev.cancel();
   const job = el("div", { class: "job" });
   const label = el("div", {}, file.name + "（待機中）");
   const bar = el("progress", { max: "1", value: "0" });
   job.appendChild(label);
   job.appendChild(bar);
   $("queue").appendChild(job);
+  const me = { cancelled: false, cancel() { this.cancelled = true; job.remove(); } };
+  waiting.set(path, me);
   return serial(() => new Promise((resolve) => {
+    if (waiting.get(path) === me) waiting.delete(path);
+    if (me.cancelled) return resolve();
     const xhr = new XMLHttpRequest();
     const t0 = Date.now();
-    xhr.open("PUT", "/api/upload?" + q({ path: join(dir, file.name) }));
+    xhr.open("PUT", "/api/upload?" + q({ path }));
     xhr.upload.onprogress = (e) => {
       if (!e.lengthComputable) return;
       bar.value = e.loaded / e.total;

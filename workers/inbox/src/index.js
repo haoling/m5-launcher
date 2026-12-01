@@ -15,7 +15,8 @@
 //   POST   /api/devices                     {"id", "key", "name", "dest"} 端末を登録する（同じ id と key なら名前・取り込み先の更新）
 //   GET    /api/devices/<id>                {"name", "dest"} 端末の名前と取り込み先（送信ページの表示用）
 //   GET    /api/devices/<id>/files          {"files": [{fid, name, dir, size, t}]} 箱の中身
-//   PUT    /api/devices/<id>/files?name=&dir=  本文をそのままファイルにする → {"fid"}
+//   PUT    /api/devices/<id>/files?name=&dir=  本文をそのままファイルにする → {"fid", "name", "dir", "size", "t", "replaced"}
+//                                           同じフォルダ・同じ名前でまだ受け取られていないものは消す（あとから送ったものだけ残す）
 //   GET    /api/devices/<id>/files/<fid>    中身（Authorization: Bearer <key> が要る）
 //   DELETE /api/devices/<id>/files/<fid>    消す（送った人の取り消し・端末の受け取り済み）
 //
@@ -157,16 +158,21 @@ async function upload(request, env, id, dev, url) {
   const size = Number(len);
   if (size > MAX_SIZE) return error(413, "1 ファイル 25 MiB までです");
   const maxFiles = Number(env.MAX_FILES || 50);
-  if ((await listFiles(env, id)).length >= maxFiles) {
+  const files = await listFiles(env, id);
+  // 同じフォルダ・同じ名前のものは、新しいほうで置き換えるので数に入れない
+  const older = files.filter((f) => f.name === name && f.dir === dir);
+  if (files.length - older.length >= maxFiles) {
     return error(429, `箱がいっぱいです（${maxFiles} 件まで）。端末で受け取ってから送ってください`);
   }
   const fid = newFid();
+  const t = Date.now();
   const ttl = Math.max(1, Number(env.TTL_DAYS || 3)) * 86400;
   await env.INBOX.put(`f:${id}:${fid}`, await request.arrayBuffer(), {
     expirationTtl: ttl,
-    metadata: { n: name, d: dir, s: size, t: Date.now() },
+    metadata: { n: name, d: dir, s: size, t },
   });
-  return json({ fid, name, dir, size }, 201);
+  await Promise.all(older.map((f) => env.INBOX.delete(`f:${id}:${f.fid}`)));
+  return json({ fid, name, dir, size, t, replaced: older.length }, 201);
 }
 
 async function download(request, env, id, dev, fid) {
