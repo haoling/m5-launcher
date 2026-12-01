@@ -184,17 +184,26 @@ class Bangle:
         """1 行の JSON を送る（MTU に合わせて分ける）。"""
         if self.conn is None:
             return
-        line = (json.dumps(obj) + "\n").encode()
-        log("TX %s" % line)
+        line = (_compact(obj) + "\n").encode()
+        log("TX %s (MTU %d)" % (line, self.mtu))
         step = max(20, self.mtu - 3)
         for i in range(0, len(line), step):
-            for _ in range(5):
+            for n in range(5):
                 try:
                     self.ble.gatts_notify(self.conn, self.tx, line[i : i + step])
                     break
-                except OSError:
-                    time.sleep_ms(20)
-            time.sleep_ms(10)
+                except OSError as e:
+                    log("notify: %r (%d)" % (e, n))
+                    time.sleep_ms(50)
+            time.sleep_ms(30)
+
+
+def _compact(obj):
+    """空白の無い JSON（Espruino の JSON.stringify と同じ形）。"""
+    try:
+        return json.dumps(obj, separators=(",", ":"))
+    except TypeError:  # separators の無い版
+        return json.dumps(obj).replace(", ", ",").replace(": ", ":")
 
 
 # ---------------------------------------------------------------- 届いた行を読む
@@ -217,8 +226,9 @@ def parse_set_time(line):
     if s < 0:
         return None
     e = line.find(b")", s)
+    # float にしない（ESP32 の MicroPython の float は 32 ビットで、今の時刻だと 128 秒単位に丸まる）
     try:
-        return float(line[s + 8 : e])
+        return int(line[s + 8 : e].split(b".")[0])
     except Exception:  # noqa: BLE001
         return None
 
@@ -313,7 +323,12 @@ class Probe:
             t = parse_set_time(line)
             if t is not None:
                 diff = time.time() + _EPOCH_OFS - t
-                self._first(kind, "時刻 (本体とのずれ %+.0f 秒)" % diff)
+                self._first(kind, "時刻 (本体とのずれ %+d 秒)" % diff)
+        if b"process.env.CONSOLE" in line:
+            # 読めない行が来たときに、Gadgetbridge が相手の様子を見に来るらしい
+            kind = "CONSOLE?"
+            self._first(kind, "GB が CONSOLE を聞いてきた（送った行が読めなかった印？）")
+            return
         if b"process.env.VERSION" in line or b'"ver"' in line:
             kind = "ver?"
             self.bangle.send({"t": "ver", "fw": "2v25", "hw": "BANGLEJS2"})
@@ -354,13 +369,19 @@ class Probe:
             if self.cycle > 1 and time.ticks_diff(time.ticks_ms(), self.t_adv) % 30000 < 200:
                 self.say("まだ待っている（%d 秒）" % (time.ticks_diff(time.ticks_ms(), self.t_adv) // 1000))
 
-        # つながったら少し待ってから、電池と予定の催促を送る
-        self.idle(3000)
+        # Gadgetbridge は、つないだ後に MTU を決めて、時刻を送ってくる。
+        # それが済んでから（最大 10 秒待って）、1 行ずつ間を空けて送る
+        for _ in range(50):
+            if self.seen.get("time") and b.mtu > 23:
+                break
+            self.idle(200)
+        self.idle(1000)
         bat = gfx.battery()
         b.send({"t": "status", "bat": bat if bat is not None else 50})
+        self.idle(1500)
         if conf.get("calendar_sync"):
             b.send({"t": "force_calendar_sync", "ids": []})
-            log("## force_calendar_sync を送った")
+            self.idle(1500)
         if conf.get("http_url"):
             self.t_http = time.ticks_ms()
             b.send({"t": "http", "url": conf["http_url"], "id": "probe%d" % self.cycle})

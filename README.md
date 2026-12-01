@@ -377,7 +377,7 @@ Grove ケーブルは 4 本ともそのままつなぎます。
 
 - 「アドバタイズ → つながる → `listen_sec` 秒受ける → 切って BLE を止める → `cycle_sec` 秒待つ」を繰り返し、M5Paper のように「ときどき起きて受け取る」使い方ができるかを確かめます。
 - 画面には、つながるまでの秒数と、届いたものの種類ごとに最初の 1 件の要約を出します。届いた行はそのまま microSD の `/gbprobe.log` に残します。
-- つないで 3 秒後に、電池の残り（`{"t":"status"}`）、予定の催促（`{"t":"force_calendar_sync"}`）、URL の取得の依頼（`{"t":"http"}`）を送ります。http は「Bangle.js Gadgetbridge」で、端末の設定の「インターネットを許可」をオンにしたときだけ答えが返ります。
+- つないだ後、Gadgetbridge から時刻が届いてから（最大 10 秒待って）、1 行ずつ間を空けて電池の残り（`{"t":"status"}`）、予定の催促（`{"t":"force_calendar_sync"}`）、URL の取得の依頼（`{"t":"http"}`）を送ります。http は「Bangle.js Gadgetbridge」で、端末の設定の「インターネットを許可」をオンにしたときだけ答えが返ります。
 - ボタンか画面を触ると終わります。
 - 設定は `/config/gbprobe.json`（無くてもよい）: `{"cycle_sec": 300, "listen_sec": 20, "calendar_sync": true, "http_url": "https://..."}`。`cycle_sec` を 0 にすると切らずにつなぎっぱなしにします。`http_url` を `""` にすると http は試しません。
 
