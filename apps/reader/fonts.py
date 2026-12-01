@@ -6,6 +6,8 @@
 # ふりがなは、変換するときに入れたふりがな用のフォント（本文の半分の大きさ）で描く。
 # 無ければ内蔵の 12 ドット（横書きだけ。内蔵フォントは縦書きにできない）。
 # VLW フォントは microSD から読んでメモリに置き、loadFont() に渡す。
+# 共通フォントを使う本（"base" のあるフォント）は、microSD の fonts/ にある共通フォント
+# （JIS 第1水準の字）と、本に入っている残りの字を、読むときに 1 つの VLW に合わせる。
 # 本文は ui.page_gfx()（キャンバス）に描くので、フォントもそこに設定する。
 # microSD と画面は同じ SPI バスなので、描いている途中にファイルから字を読ませないため。
 #
@@ -13,6 +15,8 @@
 # 本文を描く前・測る前には毎回 use() を呼ぶ。
 
 import gc
+import os
+import struct
 
 from launcher import gfx
 
@@ -63,13 +67,25 @@ class Vlw:
         self.size = info.get("size") or 0
         self.key = "vlw:%s:%d" % (self.family, self.size)
         self.label = "%s %d" % (self.family, self.size)
+        self.base = info.get("base")
         self.data = None
+        self.error = None  # 読めなかったわけ（画面に出す）
 
     def load(self):
         """フォントを microSD からメモリに読む。読めなければ例外。"""
         if self.data is None:
             gc.collect()
-            self.data = self.book.font_data(self.index)
+            self.error = None
+            own = self.book.font_data(self.index)
+            if self.base:
+                path = find_base(self.book, self.base)
+                if path is None:
+                    self.error = ["共通フォントがありません", self.base, "（microSD の /fonts に入れてください）"]
+                    raise OSError("no shared font " + self.base)
+                gc.collect()
+                self.data = merge(path, own)
+            else:
+                self.data = own
 
     def use(self):
         global _active
@@ -91,6 +107,102 @@ class Vlw:
             _active = None
             self.data = None
             gc.collect()
+
+
+def find_base(book, name):
+    """共通フォントのファイルを探す。本のあるフォルダから順に上へ、fonts/ の中を見る
+    （/sd/books/fonts、/sd/fonts …）。無ければ None。"""
+    d = (getattr(book, "path", "") or "").rsplit("/", 1)[0]
+    while d.startswith("/sd"):
+        p = d + "/fonts/" + name
+        try:
+            os.stat(p)
+            return p
+        except OSError:
+            pass
+        if d == "/sd":
+            break
+        d = d.rsplit("/", 1)[0]
+    p = "/sd/fonts/" + name
+    try:
+        os.stat(p)
+        return p
+    except OSError:
+        return None
+
+
+def merge(path, own):
+    """共通フォント（path）と本のフォント（own）を、字コードの順に並べた 1 つの VLW にする。
+
+    VLW: 頭 24 バイト（字の数・版・大きさ・0・ascent・descent）、字ごとの 28 バイト（字コード・高さ・幅・
+    送り幅・dy・dx・0）を字コードの順に、その後に字の絵（幅 × 高さ バイト）を同じ順に。
+    共通フォントの字の絵は、ファイルから出来上がりの場所へ直に読む（まるごとメモリに置かない）。
+    同じ字が両方にあれば共通フォントの方を使う。
+    """
+    own = memoryview(own)
+    ns = struct.unpack_from(">i", own, 0)[0]
+    sofs = []  # 本のフォントの字の絵の位置
+    p = 24 + ns * 28
+    for j in range(ns):
+        h, w = struct.unpack_from(">2i", own, 24 + j * 28 + 4)
+        sofs.append(p)
+        p += h * w
+    with open(path, "rb") as f:
+        head = f.read(24)
+        nb = struct.unpack_from(">i", head, 0)[0] if len(head) == 24 else -1
+        if nb < 0:
+            raise ValueError("共通フォントが壊れています")
+        bm = memoryview(f.read(nb * 28))
+        if len(bm) != nb * 28:
+            raise ValueError("共通フォントが壊れています")
+        # 字コードの順に並べる（共通フォントの i 番目は i、本のフォントの j 番目は ~j）
+        END = 0x7FFFFFFF
+        order = []
+        total = 0
+        i = j = 0
+        while i < nb or j < ns:
+            cb = struct.unpack_from(">i", bm, i * 28)[0] if i < nb else END
+            cs = struct.unpack_from(">i", own, 24 + j * 28)[0] if j < ns else END
+            if cb <= cs:
+                h, w = struct.unpack_from(">2i", bm, i * 28 + 4)
+                order.append(i)
+                i += 1
+                if cb == cs:
+                    j += 1
+            else:
+                h, w = struct.unpack_from(">2i", own, 24 + j * 28 + 4)
+                order.append(~j)
+                j += 1
+            total += h * w
+        n = len(order)
+        out = bytearray(24 + n * 28 + total)
+        mv = memoryview(out)
+        mv[0:24] = head
+        struct.pack_into(">i", out, 0, n)
+        f.seek(24 + nb * 28)
+        p = 24 + n * 28
+        run = 0  # 続けてファイルから読む共通フォントの字の絵の長さ
+        for k in range(n):
+            e = order[k]
+            o = 24 + k * 28
+            if e >= 0:
+                mv[o : o + 28] = bm[e * 28 : e * 28 + 28]
+                h, w = struct.unpack_from(">2i", bm, e * 28 + 4)
+                run += h * w
+            else:
+                if run:
+                    if f.readinto(mv[p : p + run]) != run:
+                        raise ValueError("共通フォントが壊れています")
+                    p += run
+                    run = 0
+                e = ~e
+                mv[o : o + 28] = own[24 + e * 28 : 24 + e * 28 + 28]
+                h, w = struct.unpack_from(">2i", own, 24 + e * 28 + 4)
+                mv[p : p + h * w] = own[sofs[e] : sofs[e] + h * w]
+                p += h * w
+        if run and f.readinto(mv[p : p + run]) != run:
+            raise ValueError("共通フォントが壊れています")
+    return out
 
 
 def options(book):
