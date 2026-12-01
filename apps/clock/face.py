@@ -1008,14 +1008,17 @@ def render_part(cfg, f, image, name, box, mode):
     crumb("part %s: done" % name)
 
 
-def update(cfg, prev, f, image, prime, mode, log=None):
+def update(cfg, prev, f, image, prime, mode, log=None, clock=True):
     """前の絵 prev から f へ、変わったところだけ書き換える。
+
+    clock が False なら、時計の部品（文字盤など）は描かず、電池などの行と天気の行だけを見る
+    （時刻はそのままで、天気だけが変わったとき）。
 
     prime なら、書き換える前にその範囲へ前の絵を描き直す。電子ペーパーの制御チップは
     電源を切ると今の画面を忘れるので、前の絵を覚えさせてから描かないと、古い針が残る。
     前の絵は画面と同じなので、描き直しても見た目は（ほぼ）変わらない。
     """
-    targets = list(parts(f.lay))
+    targets = list(parts(f.lay)) if clock else []
     if prev.notes != f.notes:
         nb = notes_box([prev, f])
         if nb is not None:
