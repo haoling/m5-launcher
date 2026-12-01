@@ -4,7 +4,8 @@
 m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ページからもダウンロードできる。
 形式は apps/reader/m5book.py の先頭を参照。中身はブラウザ版（web/convert.js）と同じにしてある。
 
-  本文   UTF-8。\\x01 画像番号 \\x02 は画像のページ、\\x0c は改ページ
+  本文   UTF-8。\\x01 画像番号 \\x02 は画像のページ、\\x0c は改ページ、
+         \\x03 親文字 \\x04 ふりがな \\x05 はふりがな（ルビ）
   画像   端末の画面に収まる大きさのベースライン JPEG
   フォント VLW 形式（本で使う字だけ。8 ビットの濃淡つき）
 
@@ -20,6 +21,7 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   python3 m5book-convert.py --family mincho book.epub     # 明朝だけ入れる（ゴシックだけなら gothic）
   python3 m5book-convert.py --font Mincho=/path/to/mincho.ttf --font Gothic=gothic.ttc#1 book.txt
   python3 m5book-convert.py --no-fonts book.txt           # フォントを入れない（端末の内蔵フォントだけ）
+  python3 m5book-convert.py --ruby off book.txt           # ふりがなを出さない
 
 フォント:
   --font 名前=ファイル を何度でも指定できる（名前は端末のメニューに出る）。ファイルは TTF / OTF / TTC。
@@ -28,6 +30,13 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   指定しなければ、明朝とゴシックを OS のフォント（Windows・macOS の標準フォントか、fontconfig）から探す。
   --family mincho（明朝）/ --family gothic（ゴシック）で、探して入れるものをどちらかに絞れる。
   端末のメニューには「明朝」「ゴシック」と出る。--font と一緒に使うと両方入れる。
+
+ふりがな:
+  青空文庫の《》（｜親文字《ふりがな》・漢字《ふりがな》）、小説投稿サイトの |親文字《ふりがな》、
+  EPUB の <ruby> は、端末で字の上（縦書きは右）に小さく出す。--ruby で決める。
+    font     ふりがな用に、本文の半分の大きさのフォントも入れる（ふりがなに使う字だけ。既定）
+    builtin  フォントは入れず、端末の内蔵 12 ドットで描く（横書きだけ。縦書きでは出ない）
+    off      ふりがなを出さない
 
 できた .m5b を端末へ送るには、送信ページのコマンド版（m5-inbox-send.py send book.m5b）が使える。
 """
@@ -111,10 +120,41 @@ def clean(s):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
 
 
-def aozora(s):
-    """青空文庫の書式を外す（ルビ《》・｜・注記［＃…］。改ページの注記は \\x0c にする）
+# 本文の中のふりがなの印: \x03 親文字 \x04 ふりがな \x05
+RUBY_RE = re.compile(r"\x03([^\x03-\x05]*)\x04([^\x03-\x05]*)\x05")
+RUBY_BAR_RE = re.compile(r"[｜|]([^｜|《》\n]{1,50})《([^《》\n]{1,60})》")
+RUBY_KANJI_RE = re.compile(r"([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々〆〇ヶ]+)《([^《》\n]{1,60})》")
 
-    小説投稿サイトの書き方の、半角 | で始まるルビ（|漢字《かんじ》）の | も外す。
+
+def ruby(base, reading):
+    return f"\x03{base}\x04{reading}\x05" if base and reading else base
+
+
+def drop_ruby(s):
+    """ふりがなを外して、親文字だけにする"""
+    return RUBY_RE.sub(r"\1", s)
+
+
+def ruby_chars(sections):
+    """ふりがなに使っている字"""
+    out = set()
+    for sec in sections:
+        for m in RUBY_RE.finditer(sec):
+            out.update(ord(c) for c in m.group(2) if 0x20 <= ord(c) <= 0xFFFF)
+    return sorted(out)
+
+
+def ruby_sizes(sizes, nchars):
+    """ふりがな用のフォントの大きさ（本文の半分。小さすぎると読めないので 8 から）"""
+    return sorted({max(8, round(s / 2)) for s in sizes}) if nchars else []
+
+
+def aozora(s):
+    """青空文庫の書式を、読むのに邪魔にならない形にする
+
+    ルビ（｜親文字《ふりがな》、漢字《ふりがな》）はふりがなの印にし、注記［＃…］は外し、
+    改ページの注記は \\x0c にする。小説投稿サイトの書き方の、半角 | で始まるルビ
+    （|親文字《ふりがな》）と、傍点の《《…》》（字だけ残す）も読む。
     """
     if "記号について" in s[:8192]:
         a = s.find("\n-----")
@@ -123,7 +163,9 @@ def aozora(s):
             e = s.find("\n", b + 6)
             s = s[: a + 1] + (s[e + 1 :] if e >= 0 else "")
     s = re.sub(r"［＃(改ページ|改丁|改見開き|改段)］", "\x0c", s)
-    s = re.sub(r"\|([^|《》\n]{1,50})(?=《[^》\n]{0,60}》)", r"\1", s)
+    s = re.sub(r"《《([^《》\n]{1,60})》》", r"\1", s)
+    s = RUBY_BAR_RE.sub(lambda m: ruby(m.group(1), m.group(2)), s)
+    s = RUBY_KANJI_RE.sub(lambda m: ruby(m.group(1), m.group(2)), s)
     s = re.sub(r"《[^》\n]{0,60}》", "", s)
     s = re.sub(r"［＃[^］\n]{0,150}］", "", s)
     return s.replace("｜", "")
@@ -140,9 +182,10 @@ def tidy(s):
 def from_text(path):
     s = decode_text(path.read_bytes())
     s = s.replace("\r\n", "\n").replace("\r", "\n")
+    # 改ページ（\x0c）だけは残して、ほかの制御文字を消す（ふりがなの印を付ける前に）
+    s = clean(s.replace("\x0c", "\ue000")).replace("\ue000", "\x0c")
     if path.suffix.lower() in (".txt", ".text"):
         s = aozora(s)
-    s = clean(s.replace("\x0c", "\ue000")).replace("\ue000", "\x0c")
     return {"title": path.stem, "source": "txt", "sections": [s], "images": []}
 
 
@@ -184,7 +227,7 @@ BLOCK = set(
     "p div br h1 h2 h3 h4 h5 h6 li tr blockquote section article dt dd hr pre figure "
     "figcaption table ul ol aside header footer nav".split()
 )
-SKIP = {"head", "script", "style", "rt", "rp", "title"}
+SKIP = {"head", "script", "style", "rt", "rp", "rtc", "title"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 
 
@@ -212,6 +255,12 @@ class TextWalker(html.parser.HTMLParser):
         self.out = []
         self.stack = []
         self.on_image = on_image
+        # 読んでいる <ruby> の中身: {"out": 組にしたもの, "base": 親文字, "rt": ふりがな（<rt> の中だけ）}
+        self.ruby = None
+
+    @staticmethod
+    def norm(t):
+        return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f]", " ", t))
 
     def skipping(self):
         return any(n in SKIP for n in self.stack)
@@ -223,6 +272,14 @@ class TextWalker(html.parser.HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         name = tag.split(":")[-1].lower()
+        if name == "ruby" and self.ruby is None and not self.skipping():
+            self.ruby = {"out": [], "base": [], "rt": None}
+            self.stack.append(name)
+            return
+        if name == "rt" and self.ruby is not None and not self.skipping():
+            self.ruby["rt"] = []
+            self.stack.append(name)
+            return
         if self.skipping():
             if name not in VOID:
                 self.stack.append(name)
@@ -253,6 +310,14 @@ class TextWalker(html.parser.HTMLParser):
         name = tag.split(":")[-1].lower()
         if name not in self.stack:
             return
+        r = self.ruby
+        if r is not None and name == "rt" and r["rt"] is not None:
+            r["out"].append(ruby(self.norm("".join(r["base"])).strip(), self.norm("".join(r["rt"])).strip()))
+            r["base"] = []
+            r["rt"] = None
+        elif r is not None and name == "ruby":
+            self.out.append("".join(r["out"]) + self.norm("".join(r["base"])))
+            self.ruby = None
         while self.stack:
             n = self.stack.pop()
             if n in BLOCK and not self.skipping() and n not in SKIP:
@@ -261,7 +326,16 @@ class TextWalker(html.parser.HTMLParser):
                 break
 
     def handle_data(self, data):
+        # 端末で印に使う制御文字は消しておく（改行・タブは残す）
+        data = re.sub(r"[\x00-\x08\x0b-\x1f]", "", data)
+        r = self.ruby
+        if r is not None and r["rt"] is not None:
+            r["rt"].append(data)
+            return
         if self.skipping():
+            return
+        if r is not None:
+            r["base"].append(data)
             return
         if "pre" not in self.stack:
             data = re.sub(r"\s+", " ", data)
@@ -322,7 +396,8 @@ def from_epub(path, opt):
             except Exception as e:  # SVG など Pillow で読めない画像
                 log(f"画像を変換できませんでした: {ip}（{e}）")
                 images[image_index[ip]] = blank_jpeg()
-        text = tidy(re.sub(r"[\x00\x03-\x08\x0b\x0c\x0e-\x1f]", "", "".join(w.out)))
+        # 印（画像の \x01 \x02、ふりがなの \x03〜\x05）は残し、それ以外の制御文字を消す
+        text = tidy(re.sub(r"[\x00\x06-\x08\x0b\x0c\x0e-\x1f]", "", "".join(w.out)))
         sections.append(text + "\x0c")
     if not sections:
         raise ValueError("EPUB に本文がありません")
@@ -561,6 +636,7 @@ def pack(book, fonts):
         "rtl": bool(book.get("rtl")),
         "source": book["source"],
         "writing": book.get("writing") or "horizontal",
+        "ruby": any("\x03" in s for s in book["sections"]),
         "sections": [],
         "images": [],
         "fonts": [],
@@ -571,7 +647,10 @@ def pack(book, fonts):
     for im in book["images"]:
         meta["images"].append([add(im["data"]), len(im["data"]), im["w"], im["h"]])
     for f in fonts:
-        meta["fonts"].append({"name": f["name"], "size": f["size"], "off": add(f["data"]), "len": len(f["data"])})
+        e = {"name": f["name"], "size": f["size"], "off": add(f["data"]), "len": len(f["data"])}
+        if f.get("ruby"):
+            e["ruby"] = True  # ふりがな用（本文のフォントには選ばない）
+        meta["fonts"].append(e)
     head = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return MAGIC + struct.pack("<I", len(head)) + head + b"".join(parts)
 
@@ -585,16 +664,25 @@ def convert(path, opt):
     else:
         book = from_text(path)
     book["writing"] = "vertical" if opt["vertical"] else "horizontal"
-    codes = chars_of(book["sections"])
+    mode = opt.get("ruby") or "font"
+    if mode == "off":
+        book["sections"] = [drop_ruby(s) for s in book["sections"]]
+    codes = chars_of([drop_ruby(s) for s in book["sections"]])
+    rcodes = ruby_chars(book["sections"]) if mode == "font" else []
     fonts = []
     for name, specs in opt["fonts"]:
         for size in opt["sizes"]:
             log(f"フォント {name} {size}（{len(codes)} 字）")
             fonts.append({"name": name, "size": size, "data": make_vlw(codes, specs, size, opt["vertical"])})
+        # ふりがな用のフォント（本文の半分の大きさ。ふりがなに使う字だけ）
+        for size in ruby_sizes(opt["sizes"], len(rcodes)):
+            log(f"ふりがな用のフォント {name} {size}（{len(rcodes)} 字）")
+            fonts.append({"name": name, "size": size, "ruby": True, "data": make_vlw(rcodes, specs, size, opt["vertical"])})
     info = {
         "sections": len(book["sections"]),
         "images": len(book["images"]),
         "chars": len(codes),
+        "rubies": sum(len(RUBY_RE.findall(s)) for s in book["sections"]),
         "fonts": len(fonts),
         "font_bytes": sum(len(f["data"]) for f in fonts),
     }
@@ -646,6 +734,10 @@ def main():
         help="OS から探して入れるフォント（mincho＝明朝・gothic＝ゴシック。カンマ区切りでも。既定は両方）",
     )
     ap.add_argument("--no-fonts", action="store_true", help="フォントを同梱しない（端末の内蔵フォントだけで読む）")
+    ap.add_argument(
+        "--ruby", choices=("font", "builtin", "off"), default="font",
+        help="ふりがな（font＝本文の半分の大きさのフォントも入れる・builtin＝端末の内蔵 12 ドットで描く・off＝出さない。既定 font）",
+    )
     ap.add_argument("--pdf-images", action="store_true", help="PDF はすべてのページを画像にする（図や表が多いとき）")
     args = ap.parse_args()
 
@@ -692,7 +784,7 @@ def main():
         log(f"フォント {name}: {', '.join(specs)}")
 
     w, h = DEVICES[args.device]
-    opt = {"max_w": w, "max_h": h, "sizes": sizes, "fonts": fonts, "vertical": args.vertical, "pdf_images": args.pdf_images}
+    opt = {"max_w": w, "max_h": h, "sizes": sizes, "fonts": fonts, "vertical": args.vertical, "pdf_images": args.pdf_images, "ruby": args.ruby}
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
     failed = 0
@@ -706,7 +798,7 @@ def main():
             dest.write_bytes(data)
             log(
                 f"できました: {dest}（{human(len(data))}。章 {info['sections']}・画像 {info['images']}・"
-                f"字 {info['chars']} 種・フォント {info['fonts']} 個 {human(info['font_bytes'])}）"
+                f"字 {info['chars']} 種・" + (f"ふりがな {info['rubies']} 個・" if info["rubies"] else "") + f"フォント {info['fonts']} 個 {human(info['font_bytes'])}）"
             )
         except Exception as e:
             failed += 1

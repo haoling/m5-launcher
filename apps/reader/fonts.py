@@ -3,6 +3,8 @@
 # 選べるフォントは 2 種類ある。
 #   内蔵    ファームに入っている日本語フォント（12 / 16 / 24 ドット）
 #   同梱    変換した本（.m5b）に入っている VLW フォント（本で使う字だけ）
+# ふりがなは、変換するときに入れたふりがな用のフォント（本文の半分の大きさ）で描く。
+# 無ければ内蔵の 12 ドット（横書きだけ。内蔵フォントは縦書きにできない）。
 # VLW フォントは microSD から読んでメモリに置き、loadFont() に渡す。
 # 本文は ui.page_gfx()（キャンバス）に描くので、フォントもそこに設定する。
 # microSD と画面は同じ SPI バスなので、描いている途中にファイルから字を読ませないため。
@@ -98,12 +100,40 @@ def options(book):
     """
     out = []
     for i, info in enumerate(getattr(book, "fonts", None) or []):
-        out.append(Vlw(book, i, info))
+        if not info.get("ruby"):  # ふりがな用のフォントは本文には使わない
+            out.append(Vlw(book, i, info))
     out.sort(key=lambda f: (f.family, f.size))
     if not (out and getattr(book, "writing", "") == "vertical"):
         for size in BUILTIN_SIZES:
             out.append(Builtin(size))
     return out
+
+
+RUBY_BUILTIN = 12  # ふりがな用のフォントが無いときの内蔵フォント
+
+
+def ruby_font(book, body, vertical):
+    """ふりがなを描くフォント。描けなければ None。
+
+    本に入っているふりがな用のフォントのうち、本文と同じ種類（本文が内蔵フォントなら
+    どれでも）で、本文の半分の大きさにいちばん近いもの。入っている字形の向き（縦書き用か）が
+    今の書き方と合わないものは使わない。無ければ内蔵の 12 ドット（縦書きは None）。
+    """
+    same_dir = vertical == (getattr(book, "writing", "") == "vertical")
+    best = None
+    if same_dir:
+        want = body.size / 2
+        for i, info in enumerate(getattr(book, "fonts", None) or []):
+            if not info.get("ruby"):
+                continue
+            f = Vlw(book, i, info)
+            if body.family != "内蔵" and f.family != body.family:
+                continue
+            if best is None or abs(f.size - want) < abs(best.size - want):
+                best = f
+    if best is None and not vertical:
+        best = Builtin(RUBY_BUILTIN)
+    return best
 
 
 def pick(opts, key, default_size):

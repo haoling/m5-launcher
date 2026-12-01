@@ -88,6 +88,47 @@ def _clean(s):
     return s
 
 
+def _ruby_line(seg):
+    """行の bytes を、描く本文（bytes）と、ふりがなの組 [(親文字の始まり, 終わり, ふりがな), …]
+    （位置は本文の bytes の中）に分ける。ふりがなが無ければ (seg, None)。
+
+    親文字の途中で行が分かれたときは、ふりがなのある方の行で、行の頭からを親文字とみなす。
+    """
+    if b"\x04" not in seg and b"\x03" not in seg:
+        return seg, None
+    out = []
+    marks = []
+    pos = 0  # 本文の bytes の中の位置
+    base = 0  # 親文字の始まり
+    i = 0
+    n = len(seg)
+    while i < n:
+        a = seg.find(b"\x03", i)
+        r = seg.find(b"\x04", i)
+        if r >= 0 and (a < 0 or r < a):
+            out.append(seg[i:r])
+            pos += r - i
+            e = seg.find(b"\x05", r + 1)
+            if e < 0:
+                e = n
+            if seg[r + 1 : e]:
+                marks.append((base, pos, seg[r + 1 : e]))
+            i = e + 1
+            base = pos
+            continue
+        if a < 0:
+            out.append(seg[i:])
+            break
+        out.append(seg[i:a])
+        pos += a - i
+        base = pos
+        i = a + 1
+    body = b"".join(out)
+    if b"\x05" in body:  # 組の終わりの印だけが行の頭に来たとき
+        body = body.replace(b"\x05", b"")
+    return body, marks
+
+
 def _turn(ev):
     """操作をページの向きにする。1 次 / -1 前 / 0 メニュー / None 何もしない。"""
     s = ui.screen()
@@ -117,6 +158,8 @@ class Reader:
         if key is None and state.get("font"):
             key = "builtin:%d" % state.get("font")  # 前の版の設定
         self.font = None
+        self.rfont = None  # ふりがなのフォント（ふりがなを描けなければ None）
+        self.ruby = bool(getattr(book, "ruby", False))  # 本文にふりがながあるか
         # 縦書きかは本で決まる（変換するときに選ぶ）。縦書き用のフォントを同梱した .m5b だけ
         self.vertical = getattr(book, "writing", "") == "vertical" and any(
             isinstance(f, fonts.Vlw) for f in self.opts
@@ -153,7 +196,15 @@ class Reader:
     def _setup(self):
         s = self.s
         fh = self.font.height()
-        self.line_h = fh + max(2, fh * 45 // 100)
+        gap = max(2, fh * 45 // 100)
+        self._setup_ruby()
+        # ふりがなは行と行の間（横書きは字の上、縦書きは字の右）に描く。rpad は、
+        # 行の頭から本文の字までの間（ふりがなの高さ + 1）
+        self.rpad = 0
+        if self.rfont is not None:
+            self.rpad = self.rh + 1
+            gap = max(gap, self.rpad + max(1, fh // 10))
+        self.line_h = fh + gap
         self.small = gfx.font(gfx.TEXT)
         self.foot_h = gfx.font_h(self.small) + (16 if ui.PAPER else 4)
         # 上にヘッダー（題名・電池・電源ボタン）を置く
@@ -168,6 +219,29 @@ class Reader:
         else:
             self.layout = layout.Layout(s.w - s.margin * 2, max(1, height // self.line_h), self.font)
         self.chains = {}
+
+    def _setup_ruby(self):
+        """本文のフォントに合わせて、ふりがなのフォントを選ぶ（読み込めなければ描かない）。"""
+        rf = fonts.ruby_font(self.book, self.font, self.vertical) if self.ruby else None
+        if self.rfont is not None and (rf is None or rf.key != self.rfont.key):
+            self.rfont.release()
+            self.rfont = None
+        if rf is None or self.rfont is not None:
+            return
+        try:
+            self.rh = rf.height()
+            self.rfont = rf
+        except (MemoryError, ValueError, OSError) as e:
+            print("reader: ruby font", rf.label, e)
+            rf.release()
+
+    def release(self):
+        """読み込んだフォントを手放す。"""
+        if self.rfont is not None:
+            self.rfont.release()
+            self.rfont = None
+        if self.font is not None:
+            self.font.release()
 
     def _try_font(self, f):
         """f を本文のフォントにする。読み込めなければ False（フォントは前のまま）。"""
@@ -370,16 +444,21 @@ class Reader:
             self._draw_vertical(b, pg)
         else:
             y = self.top
+            rubies = []
             for a, e in pg.lines:
                 if e > a:
-                    text = _clean(_decode(b[a:e]))
+                    seg, marks = _ruby_line(b[a:e]) if self.ruby else (b[a:e], None)
+                    text = _clean(_decode(seg))
                     g.setTextColor(s.fg, s.bg)
-                    g.drawString(text, s.margin, y)
+                    g.drawString(text, s.margin, y + self.rpad)
                     if self.bold:
                         # 1 ドットずらして重ねる（背景は透明にして、先に描いた字を消さない）
                         g.setTextColor(s.fg, s.fg)
-                        g.drawString(text, s.margin + 1, y)
+                        g.drawString(text, s.margin + 1, y + self.rpad)
+                    if marks:
+                        self._ruby_marks(seg, marks, s.margin, y, rubies)
                 y += self.line_h
+            self._draw_rubies(rubies, s.margin, s.w - s.margin)
         t2 = time.ticks_ms()
         if not direct:
             ui.begin(mode)
@@ -396,10 +475,13 @@ class Reader:
         # 次の行（y が増える方）は画面では左になる。縦書き用のフォントは漢字などを左に
         # 90 度回してあるので、画面では立って見える
         g.setRotation(1)
-        y0 = s.margin + (colw - self.fh) // 2
+        # ふりがなは列の右（回したキャンバスでは上）に描くので、その分だけ字を左に寄せる
+        y0 = s.margin + self.rpad + (colw - self.fh - self.rpad) // 2
+        rubies = []
         for k, (a, e) in enumerate(pg.lines):
             if e > a:
-                text = _clean(_decode(b[a:e]))
+                seg, marks = _ruby_line(b[a:e]) if self.ruby else (b[a:e], None)
+                text = _clean(_decode(seg))
                 y = y0 + k * colw
                 # 背景は透明で描く（、。を枠の右上に寄せた字形は前の字に重なるので、
                 # 背景を塗ると前の字を消してしまう）
@@ -407,7 +489,52 @@ class Reader:
                 g.drawString(text, self.top, y)
                 if self.bold:
                     g.drawString(text, self.top, y + 1)
+                if marks:
+                    self._ruby_marks(seg, marks, self.top, y - self.rpad, rubies)
+        self._draw_rubies(rubies, self.top, self.top + self.layout.width)
         g.setRotation(0)
+
+    def _ruby_marks(self, seg, marks, x0, y, out):
+        """行のふりがなの組を、描く位置（親文字の左端・幅、ふりがなの上端）にして out に足す。
+        本文のフォントで測るので、本文のフォントを設定したまま呼ぶ。"""
+        if self.rfont is None:
+            return
+        span = self.layout.span
+        x = x0
+        last = 0
+        for a, e, r in marks:
+            x += span(seg, last, a)
+            w = span(seg, a, e)
+            out.append((x, w, y, r))
+            x += w
+            last = e
+
+    def _draw_rubies(self, rubies, left, right):
+        """ふりがなを、親文字の真ん中にそろえて描く（本文を描いた後にまとめて。フォントを
+        読み込み直すのはふりがなのあるページだけ、1 ページに 2 回）。"""
+        if not rubies or self.rfont is None:
+            return
+        s = self.s
+        g = ui.page_gfx()
+        self.rfont.use()
+        g.setTextColor(s.fg, s.fg)
+        for x, w, y, r in rubies:
+            t = _decode(r)
+            rw = g.textWidth(t)
+            x += (w - rw) // 2
+            if x + rw > right:
+                x = right - rw
+            if x < left:
+                x = left
+            g.drawString(t, x, y)
+            if self.bold:
+                # 本文と同じ向きに 1 ドットずらして重ねる
+                if self.vertical:
+                    g.drawString(t, x, y + 1)
+                else:
+                    g.drawString(t, x + 1, y)
+        # 次のページを割るときのために、本文のフォントに戻しておく
+        self.font.use()
 
     def _header(self, g):
         """上の端: 題名と電源ボタン（ランチャーと同じ位置）。"""
@@ -631,8 +758,8 @@ def read_book(path):
         reader = Reader(path, book)
         return reader.run()
     finally:
-        if reader is not None and reader.font is not None:
-            reader.font.release()
+        if reader is not None:
+            reader.release()
         book.close()
         gc.collect()
 

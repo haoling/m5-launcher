@@ -3,6 +3,13 @@
 # 本文は UTF-8 の bytes のまま、バイト位置で扱う（MicroPython の str は添字が遅いため）。
 # 1 ページは「始まりの位置」から決まるので、前のページは覚えておくか、
 # 少し前の段落の頭から割り直して求める。
+#
+# ふりがなは本文の中に \x03 親文字 \x04 ふりがな \x05 の形で入っている（変換した本だけ）。
+# ふりがなは幅を取らず（親文字の上に描く）、親文字の途中では折り返さない。
+
+RUBY_START = 0x03
+RUBY_TEXT = 0x04
+RUBY_END = 0x05
 
 import ui
 
@@ -62,6 +69,31 @@ class Layout:
         self.widths[ch] = w
         return w
 
+    def span(self, buf, a, e):
+        """buf[a:e] の字の送り幅の合計（ふりがなの印は幅 0）。今のフォントで測る。"""
+        widths = self.widths
+        w = 0
+        i = a
+        while i < e:
+            b = buf[i]
+            if b < 0x80:
+                k = 1
+            elif b >= 0xF0:
+                k = 4
+            elif b >= 0xE0:
+                k = 3
+            elif b >= 0xC0:
+                k = 2
+            else:
+                k = 1
+            ch = buf[i : i + k]
+            cw = widths.get(ch)
+            if cw is None:
+                cw = self._measure(ch)
+            w += cw
+            i += k
+        return w
+
     def page(self, buf, off):
         """off から始まるページ。もうページが無ければ None。"""
         n = len(buf)
@@ -100,6 +132,28 @@ class Layout:
                 if i > ls:
                     lines.append((ls, i))
                 return Page("text", off, i, lines)
+            if b == RUBY_TEXT:
+                # ふりがなは幅を取らない（親文字の上に描く）。終わりの印の後ろまで飛ばす
+                e = buf.find(b"\x05", i + 1)
+                i = e + 1 if e >= 0 else n
+                brk = i
+                brk_w = w
+                continue
+            if b == RUBY_START or b == RUBY_END:
+                if b == RUBY_START and i > ls:
+                    # 親文字が行に入りきらなければ、組の前で折り返す（1 行より長い親文字は、
+                    # しかたないので途中で折り返す）
+                    e = buf.find(b"\x04", i + 1, i + 300)
+                    if e > i:
+                        bw = self.span(buf, i + 1, e)
+                        if w + bw > width and bw <= width:
+                            lines.append((ls, i))
+                            ls = brk = i
+                            w = 0
+                            if len(lines) >= rows:
+                                return Page("text", off, i, lines)
+                i += 1
+                continue
             if b < 0x80:
                 k = 1
             elif b >= 0xF0:
@@ -182,6 +236,9 @@ class Layout:
             m = buf.rfind(b"\x01", 0, anchor)
             if m >= 0 and buf.find(b"\x02", m) >= anchor:
                 anchor = m  # 画像の印の途中から始めない
+            m = buf.rfind(b"\x03", 0, anchor)
+            if m >= 0 and buf.find(b"\x05", m) >= anchor:
+                anchor = m  # ふりがなの組の途中から始めない
         p = anchor
         last = None
         while True:

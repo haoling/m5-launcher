@@ -33,6 +33,7 @@
           <li>本文は文字のまま入れます。端末で文字の大きさやフォントを変えると、その場で組み直します。</li>
           <li>縦書きか横書きかは、ここで決めます（縦書きは、縦書き用に字を回したフォントを作るので、端末で速く描けます）。</li>
           <li>フォントは、本で使っている字だけを入れて同梱します（下で選んだ種類と大きさ）。端末に入っているフォント（12 / 16 / 24 ドット）も選べます。</li>
+          <li>ふりがな（青空文庫の《》、小説投稿サイトの |《》、EPUB のルビ）は、字の上（縦書きは右）に小さく出します。ふりがな用のフォントは本文の半分の大きさで、ふりがなに使う字だけを入れます。</li>
           <li>挿絵や、文字のほとんど無い PDF のページ（スキャン・マンガ）は、画面に合わせた JPEG にします。</li>
         </ul>
       </div>
@@ -69,6 +70,16 @@
           <p class="muted">端末では切り替えられません。画面の向きは端末のメニューで回せます。</p>
         </div>
 
+        <div class="label">ふりがな</div>
+        <div class="ctrl">
+          <div class="chips">
+            <label class="chip"><input type="radio" name="ruby" value="font" checked> 出す <small>半分の大きさのフォントも入れる</small></label>
+            <label class="chip"><input type="radio" name="ruby" value="builtin"> 出す <small>端末の 12 ドットで</small></label>
+            <label class="chip"><input type="radio" name="ruby" value="off"> 出さない</label>
+          </div>
+          <p class="muted">端末の 12 ドットで出すのは横書きだけです（縦書きの本では、ふりがな用のフォントを入れたときだけ出ます）。</p>
+        </div>
+
         <div class="label">PDF</div>
         <div class="ctrl"><label class="check" style="padding-top:6px"><input type="checkbox" id="pdfimages"> すべてのページを画像にする（図や表が多いとき）</label></div>
 
@@ -89,7 +100,7 @@
     <details style="margin-top:12px">
       <summary>テキストを貼って変換 <span class="muted">ファイルにしなくても OK</span></summary>
       <div class="body">
-        <p class="muted">文章を貼り付けて変換できます（青空文庫のルビ《》・注記［＃］は外します）。</p>
+        <p class="muted">文章を貼り付けて変換できます（青空文庫のルビ《》はふりがなにし、注記［＃］は外します）。</p>
         <p><input type="text" id="pasteTitle" placeholder="題名（空なら 1 行目）" style="width:100%"></p>
         <p><textarea id="pasteText" rows="10" placeholder="ここに文章を貼り付けてください"></textarea></p>
         <button class="btn" id="pasteBtn">貼った文章を変換</button>
@@ -145,6 +156,7 @@ python3 m5book-convert.py --family mincho book.epub    # 明朝だけ入れる</
       families: checkedValues("#families input:checked").filter((n) => n in FAMILIES),
       sizes: { ...prefs.sizes, [dev]: checkedValues("#sizes input:checked").map(Number) },
       writing: document.querySelector("input[name=writing]:checked").value,
+      ruby: document.querySelector("input[name=ruby]:checked").value,
       pdfImages: $("pdfimages").checked,
       sendTo: $("sendTo").value,
     };
@@ -200,6 +212,7 @@ python3 m5book-convert.py --family mincho book.epub    # 明朝だけ入れる</
   }
   if (prefs.dev) setRadio("dev", prefs.dev);
   if (prefs.writing) setRadio("writing", prefs.writing);
+  if (prefs.ruby) setRadio("ruby", prefs.ruby);
   if (typeof prefs.pdfImages === "boolean") $("pdfimages").checked = prefs.pdfImages;
   if (prefs.sendTo && devices.some((d) => d.id === prefs.sendTo)) $("sendTo").value = prefs.sendTo;
   const savedFamilies = (prefs.families || []).filter((n) => n in families);
@@ -238,6 +251,7 @@ python3 m5book-convert.py --family mincho book.epub    # 明朝だけ入れる</
       maxW, maxH,
       pdfImages: $("pdfimages").checked,
       writing: document.querySelector("input[name=writing]:checked").value,
+      ruby: document.querySelector("input[name=ruby]:checked").value,
       fonts: [...document.querySelectorAll("#families input:checked")].map((e) => ({ name: e.value, family: families[e.value] })),
       sizes: [...document.querySelectorAll("#sizes input:checked")].map((e) => Number(e.value)),
     };
@@ -254,7 +268,7 @@ python3 m5book-convert.py --family mincho book.epub    # 明朝だけ入れる</
         div.className = "result";
         const meta = document.createElement("span");
         meta.className = "meta";
-        meta.textContent = `${human(r.blob.size)}・章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}`;
+        meta.textContent = `${human(r.blob.size)}・章 ${r.info.sections}・画像 ${r.info.images}・字 ${r.info.chars} 種${r.info.rubies ? `・ふりがな ${r.info.rubies} 個` : ""}・フォント ${r.info.fonts} 個 ${human(r.info.fontBytes)}`;
         div.append(a, meta);
         $("results").appendChild(div);
         log(`できました（${((performance.now() - t0) / 1000).toFixed(1)} 秒）`);
