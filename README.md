@@ -13,7 +13,7 @@ M5Core2 / M5Paper 用の MicroPython ランチャーです。
 
 ファームを書き込んだ直後は、ランチャー本体が入っていません。初めて起動すると `installer.py` が動き、次の順に進みます。
 
-1. Wi-Fi につなぐ（**必須**）。設定は microSD の `/config/wifi.json`、無ければ UIFlow2 が本体に残した Wi-Fi 設定を使います。どちらも無いときは書き方を画面に出し、画面を触る・ボタンを押すともう一度試します。
+1. Wi-Fi につなぐ（**必須**）。設定は microSD の `/config/wifi.json`（`{"ssid": "...", "password": "..."}`。いくつかのアクセスポイントを使い分けるときは `{"networks": [{"ssid": "...", "password": "..."}, ...]}` と並べ、上から順に試します）、無ければ UIFlow2 が本体に残した Wi-Fi 設定を使います。どちらも無いときは書き方を画面に出し、画面を触る・ボタンを押すともう一度試します。
 2. 配信元（`/config/launcher.json` の `repo`、省略時は `https://haoling.github.io/m5-launcher/`）の `device/files.json` にあるファイル（ランチャー本体と、アプリ同期などの内蔵アプリ）を `/flash` に入れる。
 3. 再起動して、続けてアプリ同期を起動する（microSD のアプリが入ります）。
 
@@ -349,7 +349,7 @@ Grove ケーブルは 4 本ともそのままつなぎます。
 
 ```
 /apps/<id>/              アプリ（同期アプリが入れる・手で置いてもよい）
-/config/wifi.json        Wi-Fi の設定（同期アプリが使う）
+/config/wifi.json        Wi-Fi の設定（初回起動と、Wi-Fi を使うアプリが使う。複数なら "networks" に並べる）
 /config/launcher.json    配信元の URL（省略時は https://haoling.github.io/m5-launcher/）と時差（下を参照）
 /config/apps.json        ランチャーに出すアプリの並び順と非表示（下を参照）
 /config/shutdown.jpg     M5Paper で電源を切るときに表示する画像（省略可）
