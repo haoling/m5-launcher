@@ -16,17 +16,34 @@ try:
             return _deflate.DeflateIO(io.BytesIO(data), _deflate.RAW, 15).read()
         return _deflate.DeflateIO(io.BytesIO(data), _deflate.AUTO).read()
 
+    def inflate_to(stream, out):
+        """生の deflate を stream（ファイルなど）から直に戻し、out（ファイル）へ 32 KB ずつ書く。
+        戻したものも圧縮したものも、まるごとはメモリに置かない。書いたバイト数を返す。"""
+        d = _deflate.DeflateIO(stream, _deflate.RAW, 15)
+        buf = bytearray(32768)
+        mv = memoryview(buf)
+        n = 0
+        while True:
+            k = d.readinto(buf)
+            if not k:
+                return n
+            out.write(mv[:k])
+            n += k
+
 except ImportError:  # CPython（テスト用）
     import zlib
 
-    def inflate(data, raw=False):
-        if raw:
-            return zlib.decompress(data, -15)
-        try:
-            return zlib.decompress(data)
-        except zlib.error:
-            d = zlib.decompressobj()  # 途中で壊れていても、戻せたところまで返す
-            return d.decompress(data)
+    def inflate_to(stream, out):
+        d = zlib.decompressobj(-15)
+        n = 0
+        while not d.eof:
+            chunk = stream.read(32768)
+            if not chunk:
+                break
+            b = d.decompress(chunk)
+            out.write(b)
+            n += len(b)
+        return n
 
 
 class ZipFile:

@@ -74,12 +74,26 @@ class Vlw:
         self.base = info.get("base")
         self.data = None
         self.error = None  # 読めなかったわけ（画面に出す）
+        self.oom = False  # メモリが足りずに読めなかったか
 
     def load(self):
-        """フォントを microSD からメモリに読む。読めなければ例外。"""
+        """フォントを microSD からメモリに読む。読めなければ例外。
+        メモリが足りなければ oom を True にする（リーダーは再起動して開き直す）。"""
+        if self.data is None:
+            try:
+                self._load()
+            except MemoryError:
+                self.data = None
+                self.oom = True
+                self.error = ["メモリが足りず、フォントを読み込めませんでした"]
+                gc.collect()
+                raise
+
+    def _load(self):
         if self.data is None:
             gc.collect()
             self.error = None
+            self.oom = False
             t0 = time.ticks_ms()
             _log("font load %s base=%s free=%d" % (self.label, self.base, _free()))
             try:
@@ -101,12 +115,17 @@ class Vlw:
                 if self.data is not None:
                     _log("font merged (cache) %d bytes %dms" % (len(self.data), time.ticks_diff(time.ticks_ms(), t0)))
                     return
+                # 合わせた結果のメモリ（2 MB ほど）は、ほかの細かいメモリを使う前に取る
+                # （メモリが細切れになっていると、空きが足りていても取れない）。大きさは上限で見積もる
+                gc.collect()
                 _log("font merge %s free=%d" % (path, _free()))
+                out = bytearray(os.stat(path)[6] + len(own))
+                _log("font alloc %d bytes" % len(out))
                 own = memoryview(own)
-                self.data = merge(path, own)
+                self.data, used = merge(path, own, out)
                 own = None
-                _log("font merged %d bytes %dms free=%d" % (len(self.data), time.ticks_diff(time.ticks_ms(), t0), _free()))
-                _save_merged(cpath, key, self.data)
+                _log("font merged %d bytes %dms free=%d" % (used, time.ticks_diff(time.ticks_ms(), t0), _free()))
+                _save_merged(cpath, key, memoryview(self.data)[:used])
                 _log("font cache saved %dms" % time.ticks_diff(time.ticks_ms(), t0))
             else:
                 self.data = own
@@ -264,8 +283,10 @@ def want(name):
 CHUNK = 262144  # 共通フォントの字の絵を 1 回に読む大きさ
 
 
-def merge(path, own):
+def merge(path, own, out=None):
     """共通フォント（path）と本のフォント（own）を、字コードの順に並べた 1 つの VLW にする。
+    (VLW, 使った長さ) を返す。out（先に取っておいたメモリ）を渡せば、その頭から書く
+    （後ろが余っていても、VLW は頭の字の数で読むので構わない）。
 
     VLW: 頭 24 バイト（字の数・版・大きさ・0・ascent・descent）、字ごとの 28 バイト（字コード・高さ・幅・
     送り幅・dy・dx・0）を字コードの順に、その後に字の絵（幅 × 高さ バイト）を同じ順に。
@@ -337,7 +358,11 @@ def merge(path, own):
             j += 1
         n = nb + used
         _log("merge plan n=%d segs=%d bytes=%d free=%d" % (n, len(segs), 24 + n * 28 + total, _free()))
-        out = bytearray(24 + n * 28 + total)
+        need = 24 + n * 28 + total
+        if out is None:
+            out = bytearray(need)
+        elif len(out) < need:
+            raise ValueError("合わせたフォントを入れるところが足りません")
         _log("merge alloc ok")
         mv = memoryview(out)
         mv[0:24] = head
@@ -366,7 +391,7 @@ def merge(path, own):
                 mv[po : po + sz] = own[sofs[b] : sofs[b] + sz]
                 po += sz
     _log("merge done %dms" % time.ticks_diff(time.ticks_ms(), t0))
-    return out
+    return out, need
 
 
 def _u32(m, o):

@@ -38,7 +38,9 @@
 #     本文の中の画像番号は、このファイルの中での番号
 #   目次 00 07 の本は、フォントを 本.m5bf に 1 つにまとめてある（中身のファイルにはフォントが無い）。
 #     目次の "fontfile": [大きさ, SHA-256]。本.m5bf: "M5BOOK" 00 06、見出しの長さ、
-#     見出し {"z": 1（フォントごとに生の deflate で圧縮）, "fonts": [{"name", "size", …, "off", "len"}, …]}、中身
+#     見出し {"z": 1（フォントごとに生の deflate で圧縮）, "fonts": [{"name", "size", …, "off", "len", "raw"}, …]}、中身
+#     "raw" は戻した後の大きさ（戻したものが合っているかを確かめる）。戻したものは FONT_CACHE に残し、
+#     フォントとしてはいつも（初めても）そこから 1 回で読む（.m5bf の SHA-256 が変われば戻し直す）
 #   読むときは、目次の章の通し番号で中身のファイルを渡り歩く。前の版（目次 00 03・00 05）の本は、
 #   フォントが中身のファイルに分かれているので、すべての中身のファイルの字を合わせたものを microSD に
 #   残しておき（FONT_CACHE）、次からはそれを読む。中身のファイルが増えたり変わったりしたら、その字だけを足す。
@@ -306,12 +308,62 @@ class SplitBook:
                 raise ValueError("この本のフォント（.m5bf）が壊れています")
             e = meta["fonts"][i]
             f.seek(base + e["off"])
-            data = f.read(e["len"])
-        if meta.get("z"):
-            import zipr
+            if meta.get("z"):
+                # 戻したものは microSD に残し、フォントとしてはいつも（初めても）そこから読む。
+                # 戻すときは 32 KB ずつ書くだけなので、大きなメモリを取るのは、残したものを
+                # 長さを決めて 1 回で読むときだけ（分けていない本と同じ）
+                import fonts
 
-            data = zipr.inflate(data, True)
-        return data
+                key = ("%s|%d" % (self.fontfile[1], i)).encode()
+                cpath = self._raw_cache_path(i)
+                data = fonts._load_merged(cpath, key)
+                if data is not None:
+                    return data
+                self._inflate_cache(f, cpath, key, e.get("raw"))
+                f.close()
+                import gc
+
+                gc.collect()
+                data = fonts._load_merged(cpath, key)
+                if data is None:
+                    raise OSError("この本のフォントを microSD に書けませんでした")
+                return data
+            return f.read(e["len"])
+
+    @staticmethod
+    def _inflate_cache(f, cpath, key, raw):
+        """.m5bf の f の今の位置から、生の deflate を戻して cpath に書く（fonts._load_merged() の形）。"""
+        import struct as _st
+
+        import fonts
+        import zipr
+
+        for d in (fonts.FONTS_DIR, FONT_CACHE):
+            try:
+                os.mkdir(d)
+            except OSError:
+                pass
+        tmp = cpath + ".tmp"
+        with open(tmp, "wb") as out:
+            out.write(b"M5MF" + _st.pack("<I", len(key)))
+            out.write(key)
+            n = zipr.inflate_to(f, out)
+        if raw and n != raw:
+            os.remove(tmp)
+            raise ValueError("この本のフォント（.m5bf）が壊れています")
+        try:
+            os.remove(cpath)
+        except OSError:
+            pass
+        os.rename(tmp, cpath)
+
+    def _raw_cache_path(self, i):
+        """.m5bf から戻したフォントを残しておく所（本とフォントごとに 1 つ。.m5bf が変われば上書きする）"""
+        import hashlib
+
+        e = self.fonts[i]
+        key = "%s|%s|%s|%s|%s" % (self.path, e.get("name"), e.get("size"), "r" if e.get("ruby") else "", self.writing)
+        return FONT_CACHE + "/r" + _hex(hashlib.sha256(key.encode()).digest())[:20] + ".vlw"
 
     def _union_data(self, i):
         """i 番目のフォント（すべての中身のファイルの字を合わせた VLW）。前の版の分けた本用。

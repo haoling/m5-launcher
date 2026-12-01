@@ -829,7 +829,8 @@ def pack_part(sections, images, fonts):
 
 def pack_fonts(fonts):
     """分けた本のフォント（.m5bf）。フォントごとに生の deflate で圧縮する。
-    {"z": 1, "fonts": [{"name", "size", "base"?, "ruby"?, "off", "len"}, …]}（並びは目次の "fonts" と同じ）"""
+    {"z": 1, "fonts": [{"name", "size", "base"?, "ruby"?, "off", "len", "raw"}, …]}（並びは目次の "fonts" と同じ）
+    "raw" は戻した後の大きさ（端末は、戻したものが合っているかを確かめる）"""
     p = Packer()
     meta = {"z": 1, "fonts": []}
     for f in fonts:
@@ -837,6 +838,7 @@ def pack_fonts(fonts):
         e = font_entry(f)
         e["off"] = p.add(z)
         e["len"] = len(z)
+        e["raw"] = len(f["data"])
         meta["fonts"].append(e)
     return blob(MAGIC_FONTS, meta, p.parts)
 
