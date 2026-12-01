@@ -133,13 +133,35 @@ export async function dropOlder(dev, sent) {
 }
 
 /**
+ * 生の deflate に圧縮する。9 割より小さくならなければ（JPEG・.m5b など、もう圧縮してあるもの）null。
+ * 遅い回線でも速く届くよう、送る側でファイルごとに圧縮しておく（端末が受け取りながら戻す）。
+ */
+export async function compress(blob) {
+  if (blob.size < 1024 || typeof CompressionStream === "undefined") return null;
+  try {
+    const z = await new Response(blob.stream().pipeThrough(new CompressionStream("deflate-raw"))).blob();
+    return z.size < blob.size * 0.9 ? z : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * ファイルを端末の箱に入れる。onProgress(送った, 全体) で進み具合を知らせる。
+ * 縮むものは圧縮して送る（h は圧縮する前の SHA-256。分かっていれば渡すと計算し直さない）。
  * 進み具合を取るため fetch ではなく XMLHttpRequest を使う。
  */
-export function sendFile(dev, blob, name, dir = "", onProgress = () => {}) {
-  if (blob.size > MAX_SIZE) return Promise.reject(new Error("25 MiB を超えるファイルは送れません"));
+export async function sendFile(dev, blob, name, dir = "", onProgress = () => {}, h = null) {
   const q = new URLSearchParams({ name });
   if (dir) q.set("dir", dir);
+  const z = await compress(blob);
+  if (z) {
+    q.set("z", "1");
+    q.set("h", h || (await sha256Hex(blob)));
+    q.set("size", String(blob.size));
+  }
+  const body = z || blob;
+  if (body.size > MAX_SIZE) throw new Error("25 MiB を超えるファイルは送れません（圧縮したあとの大きさ）");
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open("PUT", base(dev) + "/files?" + q);
@@ -155,7 +177,7 @@ export function sendFile(dev, blob, name, dir = "", onProgress = () => {}) {
       else reject(Object.assign(new Error((data && data.error) || `HTTP ${x.status}`), { status: x.status }));
     };
     x.onerror = () => reject(new Error("送れませんでした（ネットワークのエラー）"));
-    x.send(blob);
+    x.send(body);
   });
 }
 
@@ -201,7 +223,7 @@ export async function sendBook(dev, files, dir = "", log = () => {}) {
     }
     for (let tries = 0; ; tries++) {
       try {
-        const r = await sendFile(dev, f.blob, f.name, dir);
+        const r = await sendFile(dev, f.blob, f.name, dir, () => {}, h);
         if (r && r.skipped) skipped++;
         else {
           sent++;

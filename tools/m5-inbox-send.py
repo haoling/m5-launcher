@@ -49,6 +49,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 DEFAULT_SERVER = "https://m5-inbox.poko.be/"
 MAX_SIZE = 25 * 1024 * 1024
@@ -238,12 +239,26 @@ def drop_older(dev, sent):
     return n
 
 
+def compress(data):
+    """生の deflate に圧縮する。9 割より小さくならなければ（JPEG・.m5b など）None。"""
+    if len(data) < 1024:
+        return None
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    z = c.compress(data) + c.flush()
+    return z if len(z) < len(data) * 0.9 else None
+
+
 def send_bytes(dev, data, name, folder=""):
-    if len(data) > MAX_SIZE:
-        raise Fail("25 MiB を超えるファイルは送れません: " + name)
+    """縮むものは圧縮して送る（遅い回線でも速く届くよう。端末が受け取りながら戻す）。"""
     q = {"name": name}
     if folder:
         q["dir"] = folder
+    z = compress(data)
+    if z is not None:
+        q.update({"z": "1", "h": hashlib.sha256(data).hexdigest(), "size": str(len(data))})
+        data = z
+    if len(data) > MAX_SIZE:
+        raise Fail("25 MiB を超えるファイルは送れません（圧縮したあとの大きさ）: " + name)
     url = base(dev) + "/files?" + urllib.parse.urlencode(q)
     return call("PUT", url, data, {"Content-Type": "application/octet-stream"})
 
