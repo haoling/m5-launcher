@@ -127,6 +127,7 @@ def list_apps(dev):
 #   {"apps": [{"id": "sync", "name": "アプリ同期", "hidden": false}, ...]}
 # - 配列の順に表示する。"hidden": true のアプリは出さない。
 # - 配列に無いアプリは、app.json の order の順で後ろに足して表示し、ファイルを書き直す。
+#   app.json に "hidden": true があるアプリは、足すときに非表示にする（試験用のアプリなど）。
 # - 配列にあって今は入っていないアプリは、設定を残したまま飛ばす。
 # - "name" は人が読むためのもので、読むときは使わない（書き直すときに今の名前にする）。
 # - 要素は "sync" のような文字列だけでもよい（書き直すと上の形になる）。
@@ -204,7 +205,7 @@ def _apply_layout(apps):
             # 名前だけの違いでは書き直さない（毎回書かないように）
     for a in apps:
         if a["id"] not in listed:
-            items.append({"id": a["id"], "name": a["name"], "hidden": False})
+            items.append({"id": a["id"], "name": a["name"], "hidden": a.get("hidden") is True})
             changed = True
     if changed:
         _save_layout(items)

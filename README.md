@@ -104,6 +104,7 @@ apps/memo/
 | `order` | 並び順（小さいほど先。既定 100）。`/config/apps.json` に無いアプリを足すときの順番に使う |
 | `entry` | 起動ファイル（既定 `main.py`。`.mpy` も可。`.py` が無ければ同じ名前の `.mpy` を起動する） |
 | `icon` | アイコンのファイル名（既定 `icon.png`） |
+| `hidden` | `true` なら、初めて入ったときにランチャーに出さない（`/config/apps.json` に `"hidden": true` で足す）。出したいときは `/config/apps.json` で `false` にする |
 | `builtin` | `true` ならランチャーと一緒に `/flash/apps` に入れる（初回起動とランチャーの更新で入る）。アプリ一覧（`apps/index.json`）には載らない |
 
 アプリの作法:
@@ -398,7 +399,7 @@ r["data"]          # url の応答（JSON なら読んだもの）。取れな�
 
 ### Gadgetbridge 試験
 
-`launcher/phone.py` の様子を調べるアプリです。M5Paper のように「ときどき起きて受け取る」使い方を真似て、「アドバタイズ → つながる → 時刻を待つ → http を頼む → `listen_sec` 秒受ける → 切って BLE を止める → `cycle_sec` 秒待つ」を繰り返します。
+`launcher/phone.py` の様子を調べるアプリです。ふだんは使わないので、初めはランチャーに出しません。使うときは `/config/apps.json` の `gbprobe` を `"hidden": false` にしてください。M5Paper のように「ときどき起きて受け取る」使い方を真似て、「アドバタイズ → つながる → 時刻を待つ → http を頼む → `listen_sec` 秒受ける → 切って BLE を止める → `cycle_sec` 秒待つ」を繰り返します。
 
 - 画面には、つながるまでの秒数、時刻のずれ、http の結果（日本語がそのまま届いたか）、届いたものの種類を出します。届いた書き込みはすべて microSD の `/gbprobe.log` に残します。
 - ボタンか画面を触ると終わります。

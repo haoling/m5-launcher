@@ -1,7 +1,8 @@
 {
   "name": "Gadgetbridge 試験",
   "description": "BLE で Gadgetbridge とつながるか、何が届くかを調べる",
-  "version": 1,
+  "version": 2,
   "devices": ["core2", "paper"],
-  "order": 90
+  "order": 90,
+  "hidden": true
 }
