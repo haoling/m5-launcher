@@ -356,7 +356,7 @@ class Phone:
         raise PhoneError("http: " + last)
 
 
-def sync(url=None, connect_ms=30000, log=None, check=None, set_time=True):
+def sync(url=None, connect_ms=30000, log=None, check=None, set_time=True, http_ms=15000):
     """つなぐ → 時刻を合わせる → url を取る → 切る、をまとめてする。
 
     url を省くと /config/phone.json の url を使う（それも無ければ取らない）。
@@ -386,7 +386,7 @@ def sync(url=None, connect_ms=30000, log=None, check=None, set_time=True):
         except Exception:  # noqa: BLE001
             pass
         if url:
-            body = p.http(url)
+            body = p.http(url, timeout_ms=http_ms)
             try:
                 r["data"] = json.loads(body)
             except ValueError:

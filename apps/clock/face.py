@@ -18,6 +18,7 @@ import M5
 from launcher import gfx
 
 import conf as C
+import weather as W
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -80,6 +81,27 @@ LAYOUTS = (
      "words": (16, 372, 560, 156, "l", 3), "date": ("small", 940, 392, "r"), "bat": (940, 500, "r"),
      "bat_max": 1, "bat_short": True},
 )
+
+# 今日の天気の行（weather.py）を描く場所。日付のそばに置く。
+#   "below" / "above": 日付のすぐ下 / 上に、日付と同じ寄せで
+#   (x, y, 寄せ[, 行数]): その場所に（行数を 2 にすると、天気と数字を 2 行に分ける）
+#   "notes": 日付のそばに入りきらない配置。電池の行の上にもう 1 行として出す
+# 帯のある配置で帯に空きが無いときは、帯のすぐ外（背景画像の上）に出す（白い板を敷く）。
+# 部分だけ書き換えるとき、天気の行のまわりの四角（WEATHER_PAD）を背景で塗り直すので、
+# その四角が日付やほかの部品に重ならない場所にすること。
+WEATHER_POS = {
+    "center": "below", "date_top": "below", "big": (270, 770, "c"), "band": (520, 650, "r"),
+    "corner": "above", "landscape": "below", "land_left": "below", "land_big": (8, 8, "l", 2),
+    "land_band": (620, 500, "r"), "land_corner": "above",
+    "d_center": "below", "d_top": "below", "d_band": (520, 560, "r"), "d_land": "below",
+    "w_center": "below", "w_band": (520, 870, "r"), "w_top": "below", "w_big": "notes",
+    "w_corner": "above", "w_land": "below", "w_land_left": "below", "w_land_band": "below",
+}
+WEATHER_GAP = 20  # 日付との間（WEATHER_PAD より広くして、塗り直す四角が日付にかからないように）
+WEATHER_PAD = 16  # 白い板（14）と縁取り（2）の分
+
+# 今の天気（weather.load() の結果）。main.py が描く前に入れる。None なら天気は出さない
+weather_cache = None
 
 # 表示の種類（設定画面の「表示」）。配置はこの種類ごとに選ぶ
 STYLES = (("analog", "アナログ"), ("digital", "デジタル"), ("words", "言葉"))
@@ -413,7 +435,7 @@ def battery_note(cfg, usb, lay):
 class Frame:
     """1 枚の時計の絵の中身（start〜end は UTC の秒）。部分だけ描き直すときの比較にも使う。"""
 
-    def __init__(self, cfg, start, end, usb, notes=None):
+    def __init__(self, cfg, start, end, usb, notes=None, weather=None):
         self.lay = layout(cfg.get("layout"))
         self.start = start
         self.end = end
@@ -430,14 +452,23 @@ class Frame:
         self.minute = t0[4]
         self.width = max(1, (end - start) // 60)  # 範囲の長さ（分）
         if notes is None:
+            # 新しく描く絵。天気の行も、今の天気から作る
             notes = []
             if not C.clock_ok():
                 notes.append(["時刻が未設定（メニューで合わせる）", 1])
+            pos = WEATHER_POS.get(self.lay["id"], "notes")
+            two = isinstance(pos, tuple) and len(pos) > 3 and pos[3] == 2
+            lines = W.lines(weather_cache, "%04d-%02d-%02d" % self.day, two) if weather_cache else None
+            if lines and pos == "notes":
+                notes += [[line, 1] for line in lines]
+                lines = None
+            weather = lines
             b = battery_note(cfg, usb, self.lay)
             if b:
                 notes.append(b)
         # 前の版は文字だけを残していた
         self.notes = [[n, 1] if isinstance(n, str) else list(n) for n in notes]
+        self.weather = list(weather) if weather else None  # 日付のそばに出す天気の行
 
 
 class _Look:
@@ -517,6 +548,8 @@ def _draw_part(name, f, look):
         _draw_ruler(f, look)
     elif name == "words":
         _draw_words(f, look)
+    elif name == "weather":
+        _draw_weather(f, look)
     else:
         _draw_notes(f, look)
 
@@ -817,6 +850,71 @@ def _draw_date(f, look):
         _date(style, dx, dy, align, f.tm, look.plate and "band" not in f.lay, look.halo)
 
 
+def _date_size(lay, t):
+    """日付のかたまりの (幅, 高さ)。"""
+    lines = _date_runs(lay["date"][0], t)
+    dims = [_measure(runs) for runs in lines]
+    return max(d[0] for d in dims), sum(d[1] for d in dims) + 10 * (len(lines) - 1)
+
+
+def _weather_layout(f):
+    """天気の行の [(runs, 左, 上, 幅, 高さ)] と寄せ。出さないなら ([], None)。"""
+    if not f.weather:
+        return [], None
+    lay = f.lay
+    pos = WEATHER_POS.get(lay["id"])
+    runs_list = [[(line, "EFontJA24", 1)] for line in f.weather]
+    dims = [_measure(runs) for runs in runs_list]
+    total = sum(h for w, h in dims) + 6 * (len(dims) - 1)
+    if isinstance(pos, tuple):
+        x, y, align = pos[:3]
+    else:
+        style, x, y, align = lay["date"]
+        if pos == "below":
+            y += _date_size(lay, f.tm)[1] + WEATHER_GAP
+        else:  # above
+            y -= WEATHER_GAP + total
+    rows = []
+    for runs, (w, h) in zip(runs_list, dims):
+        left = x if align == "l" else (x - w if align == "r" else x - w // 2)
+        rows.append((runs, left, y, w, h))
+        y += h + 6
+    return rows, (x, align)
+
+
+def _draw_weather(f, look):
+    rows, at = _weather_layout(f)
+    if not rows:
+        return
+    x, align = at
+    band = f.lay.get("band")
+    inside = band and all(
+        band[0] <= r[1] and r[1] + r[3] <= band[0] + band[2] and band[1] <= r[2] and r[2] + r[4] <= band[1] + band[3]
+        for r in rows
+    )
+    if look.plate and not inside:
+        l = min(r[1] for r in rows)
+        t = rows[0][2]
+        _plate(l, t, max(r[1] + r[3] for r in rows) - l, rows[-1][2] + rows[-1][4] - t)
+    for runs, left, y, w, h in rows:
+        _text(runs, x, y, align, look.halo)
+
+
+def weather_box(frames):
+    """frames の天気の行（日付のそばのもの）がすべて入る四角。行が無ければ None。"""
+    l = t = 10000
+    r = b = -1
+    for f in frames:
+        for runs, left, y, w, h in _weather_layout(f)[0]:
+            l = min(l, left)
+            t = min(t, y)
+            r = max(r, left + w)
+            b = max(b, y + h)
+    if r < 0:
+        return None
+    return l - WEATHER_PAD, t - WEATHER_PAD, r - l + WEATHER_PAD * 2, b - t + WEATHER_PAD * 2
+
+
 def _notes_layout(f):
     """電池などの行の [(runs, 左, 上, 幅, 高さ)]。いちばん下の行の下端を bat の行の下端にそろえる。"""
     bx, by, balign = f.lay["bat"]
@@ -879,6 +977,7 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
         for name, box in parts(f.lay):
             _draw_part(name, f, look)
         _draw_date(f, look)
+        _draw_weather(f, look)
         _draw_notes(f, look)
         if overlay is not None:
             overlay(W, H)
@@ -890,7 +989,7 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
 
 
 def render_part(cfg, f, image, name, box, mode):
-    """f の絵のうち、部品 name（parts() の名前か "notes"）の四角 box の中だけを描き直す
+    """f の絵のうち、部品 name（parts() の名前か "notes"・"weather"）の四角 box の中だけを描き直す
     （電子ペーパーもその範囲だけ書き換わる）。
 
     日付は日付が変わったときに画面全体を描き直すので、ここでは描かない。
@@ -921,6 +1020,10 @@ def update(cfg, prev, f, image, prime, mode, log=None):
         nb = notes_box([prev, f])
         if nb is not None:
             targets.append(("notes", nb))
+    if prev.weather != f.weather:
+        wb = weather_box([prev, f])
+        if wb is not None:
+            targets.append(("weather", wb))
     for name, box in targets:
         if prime:
             # fast / fastest で描くと、M5GFX は灰色を白黒の網点にして送るので、チップが覚える絵が
