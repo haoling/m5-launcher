@@ -352,6 +352,39 @@ def take_saver_start():
     return go == 1
 
 
+def saver_power_on():
+    """セイバーのアプリ（時計）が出ている間に、電源ボタン（か USB）で電源を入れたなら True。
+
+    そのときはアプリを起動せずにランチャーを出す。以前はアプリ（時計）を起動してから、アプリが
+    「アラームではない」と見てランチャーへ戻していたが、それだと再起動を挟んで起動を 2 回する
+    ことになり、ランチャーが出るまで 6 秒ほど余計にかかっていた。
+    M5Paper の RTC（BM8563）の「アラームが鳴った」印で見分ける。鳴っていなければアラームを止める
+    （アプリの leave() と同じ）。M5.begin() の後、続きから起動する前に呼ぶ。
+    分からないとき（古いファームで印が消されている・ウォッチドッグのリセットなど）は False を返し、
+    これまでどおりアプリに任せる。
+    """
+    import esp32
+    import machine
+
+    try:
+        if machine.reset_cause() != machine.PWRON_RESET:
+            return False  # 時計ボタン（machine.reset）やウォッチドッグでの再起動
+        try:
+            if esp32.NVS(_NVS_NS).get_i32("saver_go") == 1:
+                return False
+        except OSError:
+            pass
+        i2c = machine.I2C(1, scl=machine.Pin(22), sda=machine.Pin(21), freq=100000)
+        ctl = i2c.readfrom_mem(0x51, 0x01, 1)[0]
+        if not ctl & 0x02 or ctl & 0x08:
+            return False  # 割り込みの設定ごと消されている（古いファーム）か、アラームが鳴った
+        i2c.writeto_mem(0x51, 0x01, b"\x00")  # アラームを止める
+        return True
+    except Exception as e:  # noqa: BLE001
+        print("launcher: saver power on:", e)
+        return False
+
+
 _resumed = False
 
 

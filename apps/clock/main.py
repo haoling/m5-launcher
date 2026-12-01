@@ -451,6 +451,8 @@ def main():
             return
     elif core.resumed() and saver_on():
         # 時計を出しているときに電源を入れた。時計セイバーモードなので、設定画面ではなくランチャーへ
+        # （ふつうはランチャーが時計を起動する前に見分けてランチャーを出す（launcher.core.saver_power_on）。
+        # ここへ来るのは、古いランチャーや、ランチャーで見分けられなかったとき）
         power.log("power on in saver mode, back to launcher")
         leave()
         return
