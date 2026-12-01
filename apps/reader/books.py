@@ -80,10 +80,34 @@ def _strip_notes_block(data):
     return data[: a + 1] + (data[e + 1 :] if e >= 0 else b"")
 
 
+def _strip_bar_ruby(data):
+    """小説投稿サイトの書き方の、半角 | で始まるルビ（|漢字《かんじ》）の | を外す。
+    すぐ後ろ（改行・| をはさまず 150 バイト以内）に《 が無い | は、本文の字として残す。"""
+    if b"|" not in data:
+        return data
+    rs = "《".encode()
+    out = []
+    i = 0
+    while True:
+        j = data.find(b"|", i)
+        if j < 0:
+            out.append(data[i:])
+            break
+        k = data.find(rs, j + 1, j + 151)
+        if k > j + 1 and b"\n" not in data[j + 1 : k] and b"|" not in data[j + 1 : k]:
+            out.append(data[i:j])
+            i = j + 1
+        else:
+            out.append(data[i : j + 1])
+            i = j + 1
+    return b"".join(out)
+
+
 def aozora(data):
     """青空文庫の書式を、読むのに邪魔にならない形にする。
 
     ルビ《》・ルビの始まり｜・注記［＃…］は外し、改ページの注記は改ページ（\\x0c）にする。
+    半角 | で始まるルビ（|漢字《かんじ》）の | も外す。
     冒頭の記号の説明も外す。
     """
     data = _strip_notes_block(data)
@@ -91,6 +115,7 @@ def aozora(data):
         note = note.encode()
         if note in data:
             data = data.replace(note, markup.PAGE_BREAK)
+    data = _strip_bar_ruby(data)
     data = _strip_between(data, "《".encode(), "》".encode(), 120)
     data = _strip_between(data, "［＃".encode(), "］".encode(), 300)
     if "｜".encode() in data:
