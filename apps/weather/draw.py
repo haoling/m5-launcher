@@ -84,6 +84,17 @@ def _fit(s, width, font=None):
     return gfx.fit(s, width)
 
 
+def _degc(x, y, color=None):
+    """「°C」を描く（日本語フォントに「℃」が無いので、丸を描いて ASCII の C を並べる）。
+    (x, y) は本文の字の左上。描き終わった右端を返す。"""
+    c = T.fg if color is None else color
+    r = max(2, T.txt_h // 9)
+    M5.Lcd.drawCircle(x + r + 1, y + r + 2, r, c)
+    if T.paper:
+        M5.Lcd.drawCircle(x + r + 1, y + r + 2, r - 1, c)
+    return _text("C", x + r * 2 + 3, y, color=c)
+
+
 def _thick(x0, y0, x1, y1, w, color):
     """太さ w の線（三角形 2 つで）。"""
     dx, dy = x1 - x0, y1 - y0
@@ -281,7 +292,7 @@ def day_card(day, today, x, y, w, h, show_head=True):
                     continue
                 nx = _text(label, nx, ty + 40 - T.txt_h, color=T.sub) + 6
                 nx = _text(v, nx, ty, T.num) + 4
-                nx = _text("℃", nx, ty + 40 - T.txt_h) + 24
+                nx = _degc(nx, ty + 40 - T.txt_h) + 24
         if wind:
             _text(_fit("風 " + wind, cw), cx, top + 106, color=T.sub)
         _pops(day, x + 12, y + h - 80, w - 24, 72)
@@ -302,7 +313,7 @@ def day_card(day, today, x, y, w, h, show_head=True):
     for v, color in ((hi, T.hi), (lo, T.lo)):
         if v != "-":
             nx = _text(v, nx, ty, T.num, color) + 2
-            nx = _text("℃", nx, ty + T.num_h - T.txt_h, color=color) + 12
+            nx = _degc(nx, ty + T.num_h - T.txt_h, color) + 12
     if wind:
         _text(_fit("風 " + wind, w - 16), x + 8, y + 92, color=T.sub)
     _pops(day, x + 4, y + 112, w - 8, 72)
@@ -335,10 +346,11 @@ def week(days, today, normal, x, y, w, h):
                 nx = _text(hi, tx, ny, T.num) + 2
                 nx = _text("/", nx + 4, ny, T.num, T.sub) + 6
                 nx = _text(lo, nx, ny, T.num) + 2
-                _text("℃", nx, ny + 40 - T.txt_h)
+                _degc(nx, ny + 40 - T.txt_h)
             hr, lr = day.get("hiR"), day.get("loR")
             if hr or lr:
-                rng = "%s/%s" % ("%d〜%d" % tuple(hr) if hr else "-", "%d〜%d" % tuple(lr) if lr else "-")
+                # 「〜」は日本語フォントに無いので ASCII の「~」
+                rng = "%s/%s" % ("%d~%d" % tuple(hr) if hr else "-", "%d~%d" % tuple(lr) if lr else "-")
                 _text(rng, tx, ny + 44, color=T.sub)  # 最高と最低の幅
             if pop is not None:
                 _text("%d%%" % pop, x + w - 16, ry + 14, T.num, align="r")
@@ -360,4 +372,4 @@ def week(days, today, normal, x, y, w, h):
     if normal:
         lo, hi = wx.num(normal.get("lo")), wx.num(normal.get("hi"))
         if lo is not None and hi is not None:
-            _text("平年 最高 %.1f℃ / 最低 %.1f℃" % (hi, lo), x + w // 2, y + h - foot + 8, color=T.sub, align="c")
+            _text("平年 最高 %.1f度 / 最低 %.1f度" % (hi, lo), x + w // 2, y + h - foot + 8, color=T.sub, align="c")
