@@ -15,11 +15,17 @@
 //   POST   /api/devices                     {"id", "key", "name", "dest"} 端末を登録する（同じ id と key なら名前・取り込み先の更新）
 //   GET    /api/devices/<id>                {"name", "dest"} 端末の名前と取り込み先（送信ページの表示用）
 //   GET    /api/devices/<id>/files          {"files": [{fid, name, dir, size, t, h}]} 箱の中身（h は中身の SHA-256）
-//   PUT    /api/devices/<id>/files?name=&dir=  本文をそのままファイルにする → {"fid", "name", "dir", "size", "t", "h", "replaced"}
+//   PUT    /api/devices/<id>/files?name=&dir=[&z=1&h=&size=]
+//                                           本文をそのままファイルにする → {"fid", "name", "dir", "size", "t", "h", "replaced"}
+//                                           z=1 なら本文は送る側で生の deflate に圧縮したもの。h と size は圧縮する前の
+//                                           SHA-256 と大きさ（Worker は確かめない。端末が戻したあとに確かめる）
 //                                           同じフォルダ・同じ名前でまだ受け取られていないものは消す（あとから送ったものだけ残す）
 //                                           端末が同じもの（名前と SHA-256 が同じ）を持っているとき（下の have）は、
 //                                           入れずに {"skipped": "device", …}。同じものが箱にあるときは {"skipped": "pending", …}
-//   GET    /api/devices/<id>/files/<fid>    中身（Authorization: Bearer <key> が要る）
+//   GET    /api/devices/<id>/files/<fid>    中身（Authorization: Bearer <key> が要る。圧縮して置いたものは戻して返す）
+//   POST   /api/devices/<id>/fetch          {"fids": [...], "inflate": true} 欲しいものをまとめて tar で返す（鍵が要る）
+//                                           下の「まとめて受け取る」を参照
+//   POST   /api/devices/<id>/received       {"fids": [...]} 受け取ったものをまとめて消す（鍵が要る）
 //   DELETE /api/devices/<id>/files/<fid>    消す（送った人の取り消し・端末の受け取り済み）
 //   GET    /api/devices/<id>/have           {"files": {"フォルダ/名前": SHA-256, …}, "t"} 端末が持っているファイル
 //   PUT    /api/devices/<id>/have           {"files": {…}} 端末が知らせる（Authorization: Bearer <key> が要る）
@@ -27,11 +33,22 @@
 //
 // KV のキー:
 //   dev:<id>          {"k": sha256(key), "name", "d": 取り込み先（"books" など。先頭の / なし）, "t"}
-//   f:<id>:<fid>      ファイルの中身。メタデータに {n: 名前, d: フォルダ, s: 大きさ, t: 時刻, h: SHA-256}
+//   f:<id>:<fid>      ファイルの中身。メタデータに {n: 名前, d: フォルダ, s: 大きさ, t: 時刻, h: SHA-256,
+//                     z: 1（圧縮して置いた）, c: 置いた大きさ（圧縮したもの）}。s と h は圧縮する前のもの
 //   have:<id>         端末が持っているファイル {"files": {"フォルダ/名前": SHA-256}, "t"}（パスは取り込み先から）
 //
 // 分けた本の中身（名前が .m5b1, .m5b2, … で終わるもの）は、箱の件数（MAX_FILES）に数えない
 // （連載中の小説を初めて送ると、数十個になるため）。
+//
+// まとめて受け取る（fetch）:
+//   端末は一覧（h）と手元のファイルを照らし合わせ、欲しい fid だけを取り込みたい順に送る。Worker はそれを
+//   1 本の tar（POSIX の pax 形式）にして、KV から 1 つずつ流す（Worker もファイルをまるごとはメモリに置かない）。
+//   大きさは先に全部分かるので、Content-Length の決まった本文になる（端末の HTTP/1.0 でも読める）。
+//   ファイルごとに pax の拡張ヘッダーを付ける: path（フォルダ/名前）, M5.fid, M5.h（圧縮する前の SHA-256）,
+//   M5.size（圧縮する前の大きさ）, M5.z=1（中身は生の deflate のまま。端末が戻す）。
+//   "inflate": false なら（deflate を戻せない端末）、圧縮したものも Worker が戻して入れる。
+//   一覧に無い fid（受け取り済み・期限切れ・一覧の遅れ）は入れない。端末は、入っていなかったものを次に回す。
+//   遅い回線でも Worker がまとめて圧縮しないで済むよう、圧縮は送る側がファイルごとにしておく（縮まないものはそのまま）。
 //
 // KV は結果整合なので、入れたファイルが一覧に出るまで・消したファイルが一覧から消えるまで
 // 最大 1 分ほどかかることがある。端末側は受け取った fid を覚えておき、二重に取り込まない。
@@ -42,6 +59,8 @@ const ID_RE = /^[0-9A-HJKMNP-TV-Z]{12}$/;
 const FID_RE = /^[a-z0-9]{8,40}$/;
 const PART_RE = /\.m5b\d+$/i; // 分けた本の中身
 const MAX_HAVE = 4000; // 端末が知らせるファイルの数の上限
+const MAX_FETCH = 100; // 1 回の fetch で返すファイルの数の上限（KV の読み出しの回数を抑える）
+const MAX_ORIG = 1024 * 1024 * 1024; // 圧縮して送るときの、圧縮する前の大きさの上限
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -135,7 +154,9 @@ async function listFiles(env, id) {
     const r = await env.INBOX.list({ prefix: `f:${id}:`, cursor });
     for (const k of r.keys) {
       const m = k.metadata || {};
-      files.push({ fid: k.name.slice(id.length + 3), name: m.n, dir: m.d || "", size: m.s, t: m.t, h: m.h });
+      const f = { fid: k.name.slice(id.length + 3), name: m.n, dir: m.d || "", size: m.s, t: m.t, h: m.h };
+      if (m.z) Object.assign(f, { z: 1, c: m.c });
+      files.push(f);
     }
     cursor = r.list_complete ? null : r.cursor;
   } while (cursor);
@@ -169,8 +190,19 @@ async function upload(request, env, id, dev, url) {
   const dir = cleanDir(url.searchParams.get("dir"));
   const len = request.headers.get("Content-Length");
   if (len === null || !/^\d+$/.test(len)) return error(411, "Content-Length が要ります");
-  const size = Number(len);
-  if (size > MAX_SIZE) return error(413, "1 ファイル 25 MiB までです");
+  const stored = Number(len);
+  if (stored > MAX_SIZE) return error(413, "1 ファイル 25 MiB までです（圧縮したあとの大きさ）");
+  // z=1: 送る側で生の deflate に圧縮してある。h と size は圧縮する前のもの
+  const z = url.searchParams.get("z") === "1";
+  let size = stored;
+  let h = null;
+  if (z) {
+    h = url.searchParams.get("h") || "";
+    const s = url.searchParams.get("size") || "";
+    if (!/^[0-9a-f]{64}$/.test(h)) return error(400, "z=1 のときは h（圧縮する前の SHA-256）が要ります");
+    if (!/^\d+$/.test(s) || Number(s) > MAX_ORIG) return error(400, "z=1 のときは size（圧縮する前の大きさ）が要ります");
+    size = Number(s);
+  }
   const maxFiles = Number(env.MAX_FILES || 50);
   const files = await listFiles(env, id);
   // 同じフォルダ・同じ名前のものは、新しいほうで置き換えるので数に入れない
@@ -182,7 +214,8 @@ async function upload(request, env, id, dev, url) {
     return error(429, `箱がいっぱいです（${maxFiles} 件まで）。端末で受け取ってから送ってください`);
   }
   const body = await request.arrayBuffer();
-  const h = await sha256(body);
+  if (body.byteLength !== stored) return error(400, "本文の長さが Content-Length と違います");
+  if (!z) h = await sha256(body);
   // 端末が同じものを持っていれば入れない（箱に残っている、同じ名前の古いものは消す）
   const have = await env.INBOX.get("have:" + id, { type: "json" });
   if (have && have.files && have.files[relPath(dir, name)] === h) {
@@ -201,7 +234,7 @@ async function upload(request, env, id, dev, url) {
   const ttl = Math.max(1, Number(env.TTL_DAYS || 3)) * 86400;
   await env.INBOX.put(`f:${id}:${fid}`, body, {
     expirationTtl: ttl,
-    metadata: { n: name, d: dir, s: size, t, h },
+    metadata: z ? { n: name, d: dir, s: size, t, h, z: 1, c: stored } : { n: name, d: dir, s: size, t, h },
   });
   await Promise.all(older.map((f) => env.INBOX.delete(`f:${id}:${f.fid}`)));
   return json({ fid, name, dir, size, t, h, replaced: older.length }, 201);
@@ -231,22 +264,155 @@ async function putHave(request, env, id, dev) {
   return json({ ok: true, files: n, t });
 }
 
+// 1 ファイルずつ受け取る（まとめて受け取る fetch より前の端末のため）。圧縮して置いたものは戻して返す
 async function download(request, env, id, dev, fid) {
   if (!(await authorized(env, request, dev))) return error(403, "受け取り鍵が違います");
-  const { value, metadata } = await env.INBOX.getWithMetadata(`f:${id}:${fid}`, { type: "arrayBuffer" });
+  const { value, metadata } = await env.INBOX.getWithMetadata(`f:${id}:${fid}`, { type: "stream" });
   if (value === null) return error(404, "ありません（受け取り済みか、期限切れ）");
+  const m = metadata || {};
   // 端末の HTTP クライアント（HTTP/1.0）でも読めるよう、長さの決まった本文で返す
-  return new Response(value, {
+  const { readable, writable } = new FixedLengthStream(m.s);
+  (m.z ? value.pipeThrough(new DecompressionStream("deflate-raw")) : value).pipeTo(writable).catch(() => {});
+  return new Response(readable, {
     headers: {
       "Content-Type": "application/octet-stream",
-      "Content-Length": String(value.byteLength),
-      "X-File-Name": encodeURIComponent((metadata && metadata.n) || fid),
+      "X-File-Name": encodeURIComponent(m.n || fid),
       ...CORS,
     },
   });
 }
 
-async function handle(request, env) {
+// ---------------------------------------------------------------- tar（pax 形式）
+
+const enc = new TextEncoder();
+const pad512 = (n) => (512 - (n % 512)) % 512;
+
+// ustar のヘッダー（512 バイト）。name は ASCII（本当の名前は pax の path に入れる）
+function tarHeader(name, size, type, mtime) {
+  const b = new Uint8Array(512);
+  const put = (off, text) => b.set(enc.encode(text), off);
+  const oct = (off, len, n) => put(off, n.toString(8).padStart(len - 1, "0") + "\0");
+  put(0, name.slice(0, 100));
+  oct(100, 8, 0o644);
+  oct(108, 8, 0);
+  oct(116, 8, 0);
+  oct(124, 12, size);
+  oct(136, 12, Math.floor(mtime / 1000));
+  put(148, "        ");
+  put(156, type);
+  put(257, "ustar\0");
+  put(263, "00");
+  let sum = 0;
+  for (const x of b) sum += x;
+  put(148, sum.toString(8).padStart(6, "0") + "\0 ");
+  return b;
+}
+
+// pax の拡張ヘッダーの中身。1 行は「長さ 鍵=値\n」で、長さは行全体（長さの数字も含む）のバイト数
+function paxRecords(attrs) {
+  const out = [];
+  for (const [k, v] of Object.entries(attrs)) {
+    const body = enc.encode(` ${k}=${v}\n`);
+    let n = body.length + 1;
+    while (String(n).length + body.length !== n) n = String(n).length + body.length;
+    out.push(enc.encode(String(n)), body);
+  }
+  const len = out.reduce((a, x) => a + x.length, 0);
+  const r = new Uint8Array(len);
+  let p = 0;
+  for (const x of out) {
+    r.set(x, p);
+    p += x.length;
+  }
+  return r;
+}
+
+// 1 ファイルの前に付けるもの（pax ヘッダー + 中身 + 詰め物 + ファイルのヘッダー）
+function entryHead(f, size, packed) {
+  const attrs = { path: relPath(f.dir, f.name), "M5.fid": f.fid, "M5.size": String(f.size) };
+  if (f.h) attrs["M5.h"] = f.h;
+  if (packed) attrs["M5.z"] = "1";
+  const pax = paxRecords(attrs);
+  const out = new Uint8Array(512 + pax.length + pad512(pax.length) + 512);
+  out.set(tarHeader("PaxHeaders/" + f.fid, pax.length, "x", f.t || 0), 0);
+  out.set(pax, 512);
+  out.set(tarHeader(f.fid, size, "0", f.t || 0), out.length - 512);
+  return out;
+}
+
+// 欲しいものをまとめて tar で返す。KV から 1 つずつ流すので、Worker もまるごとはメモリに置かない
+async function fetchFiles(request, env, ctx, id, dev) {
+  if (!(await authorized(env, request, dev))) return error(403, "受け取り鍵が違います");
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return error(400, "JSON で送ってください");
+  }
+  const fids = Array.isArray(body && body.fids) ? body.fids : null;
+  if (!fids || fids.length > MAX_FETCH) return error(400, `fids は ${MAX_FETCH} 件までの配列です`);
+  const canInflate = body.inflate !== false;
+  const byFid = new Map((await listFiles(env, id)).map((f) => [f.fid, f]));
+  const entries = [];
+  const used = new Set();
+  for (const fid of fids) {
+    const f = byFid.get(fid);
+    if (!f || used.has(fid)) continue;
+    used.add(fid);
+    const packed = !!f.z && canInflate; // 圧縮したまま入れる
+    const size = packed ? f.c : f.size;
+    entries.push({ f, packed, size, head: entryHead(f, size, packed) });
+  }
+  const total = entries.reduce((a, e) => a + e.head.length + e.size + pad512(e.size), 0) + 1024;
+  const { readable, writable } = new FixedLengthStream(total);
+  const write = async (bytes) => {
+    const w = writable.getWriter();
+    try {
+      await w.write(bytes);
+    } finally {
+      w.releaseLock();
+    }
+  };
+  const produce = async () => {
+    try {
+      for (const e of entries) {
+        await write(e.head);
+        const value = await env.INBOX.get(`f:${id}:${e.f.fid}`, { type: "stream" });
+        // 一覧を取ったあとに消えた（取り消し・期限切れ）。長さを約束しているので、ここで打ち切る
+        if (value === null) throw new Error("消えたファイルがあります: " + e.f.fid);
+        const src = e.f.z && !e.packed ? value.pipeThrough(new DecompressionStream("deflate-raw")) : value;
+        await src.pipeTo(writable, { preventClose: true });
+        if (pad512(e.size)) await write(new Uint8Array(pad512(e.size)));
+      }
+      await write(new Uint8Array(1024)); // tar の終わり
+      await writable.close();
+    } catch (err) {
+      console.error(err);
+      await writable.abort(err).catch(() => {});
+    }
+  };
+  ctx.waitUntil(produce());
+  return new Response(readable, {
+    headers: { "Content-Type": "application/x-tar", "X-Files": String(entries.length), ...CORS },
+  });
+}
+
+// 受け取ったものをまとめて消す
+async function received(request, env, id, dev) {
+  if (!(await authorized(env, request, dev))) return error(403, "受け取り鍵が違います");
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return error(400, "JSON で送ってください");
+  }
+  const fids = Array.isArray(body && body.fids) ? body.fids.filter((f) => FID_RE.test(String(f))) : null;
+  if (!fids || fids.length > MAX_FETCH) return error(400, `fids は ${MAX_FETCH} 件までの配列です`);
+  await Promise.all(fids.map((fid) => env.INBOX.delete(`f:${id}:${fid}`)));
+  return json({ ok: true, deleted: fids.length });
+}
+
+async function handle(request, env, ctx) {
   const url = new URL(request.url);
   const method = request.method;
   if (method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -279,6 +445,10 @@ async function handle(request, env) {
     if (method === "PUT") return putHave(request, env, id, dev);
     return error(405, "使えないメソッドです");
   }
+  if ((parts[3] === "fetch" || parts[3] === "received") && parts.length === 4) {
+    if (method !== "POST") return error(405, "使えないメソッドです");
+    return parts[3] === "fetch" ? fetchFiles(request, env, ctx, id, dev) : received(request, env, id, dev);
+  }
   if (parts[3] !== "files") return error(404, "ありません");
 
   if (parts.length === 4) {
@@ -298,9 +468,9 @@ async function handle(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
-      return await handle(request, env);
+      return await handle(request, env, ctx);
     } catch (e) {
       console.error(e);
       return error(500, "サーバーのエラー: " + (e && e.message));

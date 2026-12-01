@@ -16,6 +16,15 @@
 # 別の端末の microSD にこのファイルを写すときは、id と key の行を消すこと（同じ箱を取り合ってしまう）。
 #
 # Wi-Fi の設定は同期アプリと同じ（/sd/config/wifi.json、無ければ UIFlow2 の設定）。
+#
+# 受け取り方（git の fetch に近い）:
+#   1. 箱の一覧（fid・名前・SHA-256）を取る
+#   2. 手元のファイルと照らし合わせ、欲しい fid だけを取り込みたい順に POST /fetch で頼む
+#   3. Worker が tar（pax 形式）にして流すので、受け取りながら 1 ファイルずつ microSD に書く
+#      （送る側で圧縮してあるファイルは、ここで deflate を戻す）。まるごとはメモリに置かない
+#   4. 取り込めたもの（と、手元と同じだったもの）を POST /received でまとめて箱から消す
+#   途中で切れても、取り込み終わったファイルは残り、残りは次に起動したときに取る。
+#   fetch の無い古い受け取り箱のときは、1 ファイルずつ GET する。
 
 import gc
 import json
@@ -368,6 +377,201 @@ class Progress:
         set_last_line("  %d%%（%s / %s）" % (pct, human(got), human(size)))
 
 
+# ---------------------------------------------------------------- まとめて受け取る（tar）
+
+FETCH_MAX = 50  # 1 回の fetch で頼む数
+
+
+class Stream:
+    """HTTP の本文（ソケット）から、決まった長さを読む・読み飛ばす。"""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.buf = bytearray(4096)
+        self.mv = memoryview(self.buf)
+
+    def exact(self, n):
+        out = bytearray(n)
+        mv = memoryview(out)
+        got = 0
+        while got < n:
+            k = self.raw.readinto(mv[got:])
+            if not k:
+                raise OSError("途中で切れました")
+            got += k
+        return out
+
+    def copy(self, n, out, h, progress, size):
+        """n バイトを out（ファイル）へ書き、h（SHA-256）にも足す。"""
+        got = 0
+        while got < n:
+            k = self.raw.readinto(self.mv[: min(4096, n - got)])
+            if not k:
+                raise OSError("途中で切れました")
+            out.write(self.mv[:k])
+            h.update(self.mv[:k])
+            got += k
+            if progress:
+                progress(got, size)
+
+    def skip(self, n):
+        while n > 0:
+            k = self.raw.readinto(self.mv[: min(4096, n)])
+            if not k:
+                raise OSError("途中で切れました")
+            n -= k
+
+
+def can_inflate():
+    try:
+        import deflate  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+def inflate_copy(raw, out, h, progress, size):
+    """生の deflate をソケットから直に戻して out へ書く。戻したバイト数を返す。
+    DeflateIO は deflate の終わりまでしか読まないので、続きの tar はそのまま読める。"""
+    import deflate
+
+    d = deflate.DeflateIO(raw, deflate.RAW, 15)
+    buf = bytearray(4096)
+    mv = memoryview(buf)
+    n = 0
+    while True:
+        k = d.readinto(buf)
+        if not k:
+            return n
+        out.write(mv[:k])
+        h.update(mv[:k])
+        n += k
+        if progress:
+            progress(n, size)
+
+
+def tar_size(hdr):
+    t = bytes(hdr[124:136]).split(b"\0")[0].strip().decode()
+    return int(t, 8) if t else 0
+
+
+def parse_pax(data):
+    """「長さ 鍵=値\n」の並びを dict に。"""
+    data = bytes(data)
+    attrs = {}
+    p = 0
+    while p < len(data):
+        sp = data.find(b" ", p)
+        if sp < 0:
+            break
+        n = int(data[p:sp].decode())
+        rec = data[sp + 1 : p + n - 1]
+        eq = rec.find(b"=")
+        if eq > 0:
+            attrs[rec[:eq].decode()] = rec[eq + 1 :].decode()
+        p += n
+    return attrs
+
+
+def fetch_tar(conf, batch, on_file):
+    """batch（一覧の項目の並び）をまとめて受け取る。1 ファイル取り込むたびに on_file(f, 結果) を呼ぶ。
+    結果は "ok"（取り込んだ）か "bad"（ハッシュが合わない）。fetch の無い古い受け取り箱なら False を返す。"""
+    import binascii
+    import hashlib
+
+    url = conf["server"] + "api/devices/" + conf["id"] + "/fetch"
+    inflate = can_inflate()
+    body = json.dumps({"fids": [f["fid"] for f in batch], "inflate": inflate})
+    r = request(
+        "POST",
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + conf["key"]},
+    )
+    if r.status_code in (404, 405):
+        r.close()
+        return False
+    if r.status_code != 200:
+        fail(r)
+    by_fid = {f["fid"]: f for f in batch}
+    s = Stream(r.raw)
+    try:
+        pax = {}
+        while True:
+            hdr = s.exact(512)
+            if not any(hdr):
+                break  # tar の終わり
+            if bytes(hdr[257:262]) != b"ustar":
+                raise OSError("受け取ったものが壊れています")
+            size = tar_size(hdr)
+            kind = bytes(hdr[156:157])
+            if kind == b"x":
+                pax = parse_pax(s.exact(size))
+                s.skip((512 - size % 512) % 512)
+                continue
+            attrs, pax = pax, {}
+            f = by_fid.get(attrs.get("M5.fid"))
+            packed = attrs.get("M5.z") == "1"
+            if kind not in (b"0", b"\0") or f is None:
+                if packed:
+                    raise OSError("知らない圧縮ファイルがあります")
+                s.skip(size + (512 - size % 512) % 512)
+                continue
+            path = f["path"]
+            orig = f.get("size")
+            con.print("↓ %s (%s)" % (path[3:], human(orig)))
+            makedirs(path.rsplit("/", 1)[0])
+            gc.collect()
+            progress = Progress()
+            h = hashlib.sha256()
+            tmp = path + ".part"
+            try:
+                with open(tmp, "wb") as out:
+                    if packed:
+                        inflate_copy(r.raw, out, h, progress, orig)
+                    else:
+                        s.copy(size, out, h, progress, orig)
+            except BaseException:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            s.skip((512 - size % 512) % 512)
+            sha = binascii.hexlify(h.digest()).decode()
+            if (f.get("h") and sha != f["h"]) or (orig is not None and file_size(tmp) != orig):
+                os.remove(tmp)
+                con.print("  中身が合わないので捨てました")
+                on_file(f, "bad", None)
+                continue
+            if exists(path):
+                os.remove(path)
+            os.rename(tmp, path)
+            on_file(f, "ok", sha)
+    finally:
+        r.close()
+    return True
+
+
+def ack(conf, fids):
+    """受け取ったものをまとめて箱から消す（消せなくても、期限が来れば消える）。"""
+    if not fids:
+        return
+    base = conf["server"] + "api/devices/" + conf["id"]
+    for i in range(0, len(fids), FETCH_MAX):
+        part = fids[i : i + FETCH_MAX]
+        try:
+            api("POST", base + "/received", {"fids": part}, {"Authorization": "Bearer " + conf["key"]})
+        except Exception as e:  # noqa: BLE001  古い受け取り箱なら 1 つずつ消す
+            print("received:", e)
+            for fid in part:
+                try:
+                    api("DELETE", base + "/files/" + fid)
+                except Exception as e2:  # noqa: BLE001
+                    print("delete:", e2)
+
+
 # ---------------------------------------------------------------- 受け取り
 
 
@@ -378,36 +582,67 @@ def receive(conf, seen, hashes):
     端末にある本と、名前も中身（SHA-256）も同じものは、受け取らずに箱から消す。"""
     base = conf["server"] + "api/devices/" + conf["id"] + "/files"
     files = api("GET", base).get("files", [])
-    got = same = 0
     books = hashes.setdefault("files", {})
+    dest = conf.get("dest") or "/books"
+    want = []
+    done = []  # 箱から消す fid
+    same = 0
     for f in sorted(files, key=lambda f: (0 if is_part(f.get("name") or "") else 1, f.get("t") or 0)):
         fid = f["fid"]
         if fid in seen:
+            done.append(fid)  # 前に取り込んだのに、消せていなかったもの
             continue
-        name = f.get("name") or fid
-        path = dest_path(conf.get("dest") or "/books", f.get("dir"), name)
+        f["path"] = path = dest_path(dest, f.get("dir"), f.get("name") or fid)
         rec = books.get(path)
         if f.get("h") and rec and rec[0] == f["h"] and file_size(path) == rec[1]:
             same += 1
             print("inbox: same", path)
-        else:
-            con.print("↓ %s (%s)" % (path[3:], human(f.get("size"))))
-            makedirs(path.rsplit("/", 1)[0])
-            gc.collect()
-            sha = download(base + "/" + fid, conf["key"], path, f.get("size"), Progress())
-            if sha is None:
-                con.print("  （もうありません）")
-            else:
-                got += 1
-                if is_book(name):
-                    books[path] = [sha, file_size(path)]
-                    save_json(HASHES, hashes)
-        seen[fid] = f.get("t") or 0
+            done.append(fid)
+            continue
+        want.append(f)
+
+    got = 0
+
+    def on_file(f, result, sha):
+        nonlocal got
+        if result == "ok":
+            got += 1
+            if is_book(f.get("name") or ""):
+                books[f["path"]] = [sha, file_size(f["path"])]
+                save_json(HASHES, hashes)
+        seen[f["fid"]] = f.get("t") or 0
         save_json(SEEN, seen)
-        try:
-            api("DELETE", base + "/" + fid)
-        except Exception as e:  # noqa: BLE001  消せなくても、期限が来れば消える
-            print("delete:", e)
+        done.append(f["fid"])
+
+    if want:
+        total = sum(f.get("size") or 0 for f in want)
+        con.print("%d 件（%s）を受け取ります" % (len(want), human(total)))
+    try:
+        i = 0
+        while i < len(want):
+            batch = want[i : i + FETCH_MAX]
+            if not fetch_tar(conf, batch, on_file):
+                # fetch の無い古い受け取り箱: 1 ファイルずつ
+                for f in want[i:]:
+                    con.print("↓ %s (%s)" % (f["path"][3:], human(f.get("size"))))
+                    makedirs(f["path"].rsplit("/", 1)[0])
+                    gc.collect()
+                    sha = download(base + "/" + f["fid"], conf["key"], f["path"], f.get("size"), Progress())
+                    if sha is None:
+                        con.print("  （もうありません）")
+                        seen[f["fid"]] = f.get("t") or 0
+                        save_json(SEEN, seen)
+                        done.append(f["fid"])
+                    else:
+                        on_file(f, "ok", sha)
+                break
+            i += len(batch)
+    finally:
+        # 途中で切れても、取り込めた分は箱から消す
+        ack(conf, done)
+    missing = len(want) - sum(1 for f in want if f["fid"] in seen)
+    if missing:
+        con.print("（%d 件は箱に見当たらなかったので、次に回します）" % missing)
     return got, same
 
 
