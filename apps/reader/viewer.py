@@ -177,8 +177,13 @@ class Reader:
         # （startWrite 中）に microSD を読むと、画面と同じ SPI バスを取り合って止まるため
         ui.utc_offset()
         self.clock = None
-        if not self._try_font(fonts.pick(self.opts, key, 24 if ui.PAPER else 16)):
+        first = fonts.pick(self.opts, key, 24 if ui.PAPER else 16)
+        if not self._try_font(first):
             # 同梱フォントを読み込めなければ、内蔵フォントの横書きにする
+            if getattr(first, "error", None):
+                # 共通フォントが無いときは、わけを出す
+                ui.message(first.error + ["", "内蔵フォントで開きます"])
+                time.sleep(3)
             self.vertical = False
             self.opts = [fonts.Builtin(size) for size in fonts.BUILTIN_SIZES]
             self._try_font(fonts.pick(self.opts, "builtin:16", 16))
@@ -266,7 +271,10 @@ class Reader:
         if self._try_font(f):
             state.put("font_key", f.key)
         else:
-            ui.message(["フォント「%s」を読み込めませんでした" % f.label, "（メモリが足りないかもしれません）"])
+            ui.message(
+                getattr(f, "error", None)
+                or ["フォント「%s」を読み込めませんでした" % f.label, "（メモリが足りないかもしれません）"]
+            )
             ui.wait_release()
             ui.event()
 

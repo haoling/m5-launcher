@@ -7,7 +7,7 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   本文   UTF-8。\\x01 画像番号 \\x02 は画像のページ、\\x0c は改ページ、
          \\x03 親文字 \\x04 ふりがな \\x05 はふりがな（ルビ）
   画像   端末の画面に収まる大きさのベースライン JPEG
-  フォント VLW 形式（本で使う字だけ。8 ビットの濃淡つき）
+  フォント VLW 形式（本で使う字だけ。8 ビットの濃淡つき）。JIS 第1水準の字は共通フォント（下を参照）
 
 いるもの:
   Python 3.8 以上と Pillow（pip install pillow）
@@ -22,6 +22,7 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   python3 m5book-convert.py --font Mincho=/path/to/mincho.ttf --font Gothic=gothic.ttc#1 book.txt
   python3 m5book-convert.py --no-fonts book.txt           # フォントを入れない（端末の内蔵フォントだけ）
   python3 m5book-convert.py --ruby off book.txt           # ふりがなを出さない
+  python3 m5book-convert.py --no-shared book.txt          # 共通フォントを使わず、本で使う字を全部入れる
 
 フォント:
   --font 名前=ファイル を何度でも指定できる（名前は端末のメニューに出る）。ファイルは TTF / OTF / TTC。
@@ -30,6 +31,14 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   指定しなければ、明朝とゴシックを OS のフォント（Windows・macOS の標準フォントか、fontconfig）から探す。
   --family mincho（明朝）/ --family gothic（ゴシック）で、探して入れるものをどちらかに絞れる。
   端末のメニューには「明朝」「ゴシック」と出る。--font と一緒に使うと両方入れる。
+
+共通フォント:
+  JIS 第1水準の字（ASCII・かな・記号と第1水準の漢字、約 3500 字）は、本には入れず、共通フォント
+  （出力先の fonts/jis1-大きさh-xxxxxxxx.vlw。縦書きは v）にまとめて出す。本には、それ以外の字だけを入れる。
+  共通フォントは microSD の /fonts か、本のあるフォルダ（か、その上のフォルダ）の fonts/ に入れておく
+  （受け取り箱の既定なら /books/fonts でもよい）。同じフォント・大きさ・書き方なら、どの本でも同じものを使う
+  （名前の xxxxxxxx は中身から決まるので、作り直して中身が変わると別の名前になる）。
+  --no-shared を付けると、今までどおり本で使う字を全部本に入れる（共通フォントは要らない）。
 
 ふりがな:
   青空文庫の《》（｜親文字《ふりがな》・漢字《ふりがな》）、小説投稿サイトの |親文字《ふりがな》、
@@ -42,6 +51,7 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
 """
 
 import argparse
+import hashlib
 import html.parser
 import io
 import json
@@ -62,6 +72,7 @@ except ImportError:
     sys.exit("Pillow が必要です: pip install pillow")
 
 MAGIC = b"M5BOOK\x00\x01"
+MAGIC2 = b"M5BOOK\x00\x02"  # 共通フォントを使う本（古いリーダーでは開けないようにする）
 DEVICES = {"paper": (540, 960), "core2": (320, 240)}
 DEFAULT_SIZES = {"paper": [20, 24, 28], "core2": [12, 16, 20]}
 
@@ -479,6 +490,33 @@ def chars_of(sections):
     return sorted(s)
 
 
+def jis1_codes():
+    """共通フォントに入れる字: ASCII と、JIS X 0208 の 1〜47 区（記号・英数字・かな・ギリシャ・キリル・
+    罫線・第1水準の漢字）。Shift_JIS（CP932）の 0x8140〜0x9872 を 1 字ずつ読んで決める
+    （ブラウザ版の jis1Codes() と同じ手順）。〜 などは読み方で字が変わるので、両方入れる。"""
+    s = set(range(0x20, 0x7F))
+    for hi in range(0x81, 0x99):
+        for lo in range(0x40, 0xFD):
+            if lo == 0x7F or (hi << 8 | lo) > 0x9872:
+                continue
+            try:
+                ch = bytes((hi, lo)).decode("cp932")
+            except UnicodeDecodeError:
+                continue
+            if len(ch) == 1 and ord(ch) != 0xFFFD:
+                s.add(ord(ch))
+    s.update(map(ord, "〜～‖∥－−￢¬—―"))
+    return s
+
+
+JIS1 = jis1_codes()
+
+
+def shared_name(size, vertical, data):
+    """共通フォントのファイル名（中身のハッシュ入り。違う中身を取り違えないように）"""
+    return "jis1-%d%s-%s.vlw" % (size, "v" if vertical else "h", hashlib.sha1(data).hexdigest()[:8])
+
+
 # 縦書きで横に寝かせて置く字（英数字・長音・ダッシュ・リーダー・かっこなど）
 SIDEWAYS = set("ー―—‐－─…‥～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←⇒")
 # 縦書きで字の枠の右上に寄せる字と、少し右上に寄せる字（小さい仮名）
@@ -648,11 +686,14 @@ def pack(book, fonts):
         meta["images"].append([add(im["data"]), len(im["data"]), im["w"], im["h"]])
     for f in fonts:
         e = {"name": f["name"], "size": f["size"], "off": add(f["data"]), "len": len(f["data"])}
+        if f.get("base"):
+            e["base"] = f["base"]  # 共通フォント（この本のフォントは、それに無い字だけ）
         if f.get("ruby"):
             e["ruby"] = True  # ふりがな用（本文のフォントには選ばない）
         meta["fonts"].append(e)
     head = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return MAGIC + struct.pack("<I", len(head)) + head + b"".join(parts)
+    magic = MAGIC2 if any(f.get("base") for f in fonts) else MAGIC
+    return magic + struct.pack("<I", len(head)) + head + b"".join(parts)
 
 
 def convert(path, opt):
@@ -670,10 +711,22 @@ def convert(path, opt):
     codes = chars_of([drop_ruby(s) for s in book["sections"]])
     rcodes = ruby_chars(book["sections"]) if mode == "font" else []
     fonts = []
+    shared = {}  # この本で使う共通フォント（ファイル名 → 中身）
+    cache = opt.setdefault("shared_cache", {})  # 何冊も変換するとき、共通フォントは 1 度だけ作る
+    own = [c for c in codes if c not in JIS1] if opt.get("shared") else codes
     for name, specs in opt["fonts"]:
         for size in opt["sizes"]:
-            log(f"フォント {name} {size}（{len(codes)} 字）")
-            fonts.append({"name": name, "size": size, "data": make_vlw(codes, specs, size, opt["vertical"])})
+            f = {"name": name, "size": size}
+            if opt.get("shared"):
+                key = (tuple(specs), size, opt["vertical"])
+                if key not in cache:
+                    log(f"共通フォント {name} {size}（{len(JIS1)} 字）")
+                    data = make_vlw(sorted(JIS1), specs, size, opt["vertical"])
+                    cache[key] = (shared_name(size, opt["vertical"], data), data)
+                f["base"], shared[f["base"]] = cache[key]
+            log(f"フォント {name} {size}（{len(own)} 字）")
+            f["data"] = make_vlw(own, specs, size, opt["vertical"])
+            fonts.append(f)
         # ふりがな用のフォント（本文の半分の大きさ。ふりがなに使う字だけ）
         for size in ruby_sizes(opt["sizes"], len(rcodes)):
             log(f"ふりがな用のフォント {name} {size}（{len(rcodes)} 字）")
@@ -685,6 +738,7 @@ def convert(path, opt):
         "rubies": sum(len(RUBY_RE.findall(s)) for s in book["sections"]),
         "fonts": len(fonts),
         "font_bytes": sum(len(f["data"]) for f in fonts),
+        "shared": shared,
     }
     return pack(book, fonts), info
 
@@ -738,6 +792,10 @@ def main():
         "--ruby", choices=("font", "builtin", "off"), default="font",
         help="ふりがな（font＝本文の半分の大きさのフォントも入れる・builtin＝端末の内蔵 12 ドットで描く・off＝出さない。既定 font）",
     )
+    ap.add_argument(
+        "--no-shared", action="store_true",
+        help="共通フォント（JIS 第1水準の字）を使わず、本で使う字を全部本に入れる",
+    )
     ap.add_argument("--pdf-images", action="store_true", help="PDF はすべてのページを画像にする（図や表が多いとき）")
     args = ap.parse_args()
 
@@ -784,10 +842,11 @@ def main():
         log(f"フォント {name}: {', '.join(specs)}")
 
     w, h = DEVICES[args.device]
-    opt = {"max_w": w, "max_h": h, "sizes": sizes, "fonts": fonts, "vertical": args.vertical, "pdf_images": args.pdf_images, "ruby": args.ruby}
+    opt = {"max_w": w, "max_h": h, "sizes": sizes, "fonts": fonts, "vertical": args.vertical, "pdf_images": args.pdf_images, "ruby": args.ruby, "shared": not args.no_shared}
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
     failed = 0
+    new_shared = 0
     for path in args.files:
         log(f"--- {path}")
         try:
@@ -796,6 +855,13 @@ def main():
             if dest.resolve() == path.resolve():
                 raise ValueError("元のファイルと同じ名前になるので、-o で別のフォルダを指定してください")
             dest.write_bytes(data)
+            for fname, fdata in info["shared"].items():
+                fdest = dest.parent / "fonts" / fname
+                if not fdest.exists():
+                    fdest.parent.mkdir(parents=True, exist_ok=True)
+                    fdest.write_bytes(fdata)
+                    log(f"共通フォント: {fdest}（{human(len(fdata))}）")
+                    new_shared += 1
             log(
                 f"できました: {dest}（{human(len(data))}。章 {info['sections']}・画像 {info['images']}・"
                 f"字 {info['chars']} 種・" + (f"ふりがな {info['rubies']} 個・" if info["rubies"] else "") + f"フォント {info['fonts']} 個 {human(info['font_bytes'])}）"
@@ -803,6 +869,8 @@ def main():
         except Exception as e:
             failed += 1
             log(f"エラー: {e}")
+    if new_shared:
+        log("共通フォント（fonts/ の .vlw）は、microSD の /fonts か、本を入れるフォルダの fonts/ に入れてください")
     sys.exit(1 if failed else 0)
 
 

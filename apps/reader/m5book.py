@@ -2,7 +2,7 @@
 #
 # 端末で解析しなくて済むよう、ブラウザで本文・画像・フォントに分けておいた形式。
 #
-#   "M5BOOK" 00 01                 合言葉と版（8 バイト）
+#   "M5BOOK" 00 01                 合言葉と版（8 バイト）。共通フォントを使う本は 00 02
 #   見出しの長さ（4 バイト、リトルエンディアン）
 #   見出し（UTF-8 の JSON）
 #     {"title": 題名, "rtl": 右開きか, "source": 元の種類（"txt" / "epub" / "pdf"）,
@@ -14,6 +14,9 @@
 #                                              縦書き用（漢字などを左に 90 度回した字形）。
 #                                              "ruby": true のものは、ふりがな用（本文の半分の
 #                                              大きさで、ふりがなに使う字だけ。本文には使わない）
+#                                              "base": ファイル名 のものは、共通フォント（JIS 第1水準の
+#                                              字を入れた VLW。microSD の fonts/ に置く）に無い字だけ。
+#                                              読むときに共通フォントと合わせる（fonts.py）
 #      "ruby": true / false（本文にふりがながあるか）
 #   本文の中の \x03 親文字 \x04 ふりがな \x05 はふりがな（ルビ）
 #   中身（位置は見出しの後ろからのバイト数）
@@ -22,15 +25,17 @@ import json
 import struct
 
 MAGIC = b"M5BOOK\x00\x01"
+MAGIC2 = b"M5BOOK\x00\x02"  # 共通フォントを使う本
 
 
 class M5Book:
     kind = "m5b"
 
     def __init__(self, path):
+        self.path = path
         self.f = open(path, "rb")
         head = self.f.read(12)
-        if head[:8] != MAGIC:
+        if head[:8] not in (MAGIC, MAGIC2):
             raise ValueError("変換した本（.m5b）ではないか、版が違います")
         (n,) = struct.unpack("<I", head[8:12])
         meta = json.loads(self.f.read(n).decode())

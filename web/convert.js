@@ -8,6 +8,7 @@
 //          \x03 親文字 \x04 ふりがな \x05 はふりがな（ルビ）
 //   画像   端末の画面に収まる大きさのベースライン JPEG（端末はプログレッシブ JPEG を描けない）
 //   フォント VLW 形式（M5GFX の loadFont() で読める、8 ビットの濃淡つき）
+//          JIS 第1水準の字は、本に入れずに共通フォント（fonts/jis1-…vlw）にまとめられる
 
 const JSZIP_URL = "https://unpkg.com/jszip@3.10.1/dist/jszip.min.js";
 const PDFJS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/build/pdf.min.mjs";
@@ -22,6 +23,7 @@ export const FAMILIES = {
 };
 
 const MAGIC = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x01]); // "M5BOOK" 00 01
+const MAGIC2 = new Uint8Array([0x4d, 0x35, 0x42, 0x4f, 0x4f, 0x4b, 0x00, 0x02]); // 共通フォントを使う本
 const enc = new TextEncoder();
 
 // ---------------------------------------------------------------- 読み込み
@@ -405,6 +407,34 @@ function charsOf(sections) {
   return [...set].sort((a, b) => a - b);
 }
 
+// 共通フォントに入れる字: ASCII と、JIS X 0208 の 1〜47 区（記号・英数字・かな・ギリシャ・キリル・罫線・
+// 第1水準の漢字）。Shift_JIS の 0x8140〜0x9872 を 1 字ずつ読んで決める（コマンド版の jis1_codes() と同じ手順）。
+// 〜 などは読み方で字が変わるので、両方入れる。
+let jis1 = null;
+export function jis1Codes() {
+  if (jis1) return jis1;
+  const set = new Set();
+  for (let c = 0x20; c < 0x7f; c++) set.add(c);
+  const dec = new TextDecoder("shift_jis");
+  for (let hi = 0x81; hi <= 0x98; hi++) {
+    for (let lo = 0x40; lo <= 0xfc; lo++) {
+      if (lo === 0x7f || ((hi << 8) | lo) > 0x9872) continue;
+      const ch = dec.decode(new Uint8Array([hi, lo]));
+      if (ch.length === 1 && ch !== "\ufffd") set.add(ch.charCodeAt(0));
+    }
+  }
+  for (const ch of "〜～‖∥－−￢¬—―") set.add(ch.charCodeAt(0));
+  jis1 = set;
+  return set;
+}
+
+// 共通フォントのファイル名（中身のハッシュ入り。違う中身を取り違えないように）
+async function sharedName(size, vertical, data) {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-1", data));
+  const hex = [...h.slice(0, 4)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `jis1-${size}${vertical ? "v" : "h"}-${hex}.vlw`;
+}
+
 // 縦書きで横に寝かせて置く字（英数字・長音・ダッシュ・リーダー・かっこなど）。
 // これ以外の字（漢字・かななど）は立てて置く。
 const SIDEWAYS = new Set([..."ー―—‐－─…‥～〜「」『』（）【】［］〔〕｛｝〈〉《》＜＞＝→←⇒"]);
@@ -591,13 +621,14 @@ function pack(book, fonts) {
   for (const im of book.images) meta.images.push([add(im.data), im.data.length, im.w, im.h]);
   for (const f of fonts) {
     const e = { name: f.name, size: f.size, off: add(f.data), len: f.data.length };
+    if (f.base) e.base = f.base; // 共通フォント（この本のフォントは、それに無い字だけ）
     if (f.ruby) e.ruby = true; // ふりがな用（本文のフォントには選ばない）
     meta.fonts.push(e);
   }
   const head = enc.encode(JSON.stringify(meta));
   const len = new Uint8Array(4);
   new DataView(len.buffer).setUint32(0, head.length, true);
-  return new Blob([MAGIC, len, head, ...parts], { type: "application/octet-stream" });
+  return new Blob([fonts.some((f) => f.base) ? MAGIC2 : MAGIC, len, head, ...parts], { type: "application/octet-stream" });
 }
 
 // ふりがな用のフォントの大きさ（本文の大きさの半分。小さすぎると読めないので 8 から）
@@ -610,8 +641,12 @@ function rubySizes(sizes, nchars) {
  * opt: { maxW, maxH, pdfImages, writing: "horizontal" | "vertical", fonts: [{ name, family }], sizes: [16, 24, …],
  *        ruby: "font"（ふりがなを出し、本文の半分の大きさのフォントも入れる。既定）
  *            | "builtin"（ふりがなを出す。フォントは入れず、端末の内蔵 12 ドットで描く。横書きだけ）
- *            | "off"（ふりがなを出さない） }
- * 戻り値: { blob, name, info }
+ *            | "off"（ふりがなを出さない）,
+ *        shared: true なら JIS 第1水準の字は共通フォントにして、本には残りの字だけ入れる,
+ *        sharedKnown(key): 前に作った共通フォントのファイル名（作り直さなくてよいもの）か null。
+ *                          key は書体・大きさ・書き方で決まる }
+ * 戻り値: { blob, name, info, shared: [{ key, name, data }]（この本で使う共通フォント。
+ *          sharedKnown で分かったものは data が null） }
  */
 export async function convert(file, opt, log = () => {}) {
   const ext = (file.name.match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
@@ -627,12 +662,30 @@ export async function convert(file, opt, log = () => {}) {
   const rcodes = rubyMode === "font" ? rubyChars(book.sections) : [];
   const vertical = book.writing === "vertical";
   const fonts = [];
+  const shared = new Map(); // ファイル名 → { key, name, data }
+  const base = opt.shared ? jis1Codes() : null;
+  const own = base ? codes.filter((c) => !base.has(c)) : codes;
   for (const f of opt.fonts) {
     await document.fonts.load(`24px ${f.family}`, "あ漢A").catch(() => {});
     for (const size of opt.sizes) {
-      log(`フォント ${f.name} ${size}（${codes.length} 字）`);
+      const e = { name: f.name, size };
+      if (base) {
+        const key = `${f.family}|${size}|${vertical ? "v" : "h"}`;
+        let name = opt.sharedKnown?.(key) || null;
+        let data = null;
+        if (!name) {
+          log(`共通フォント ${f.name} ${size}（${base.size} 字）`);
+          await new Promise((r) => setTimeout(r));
+          data = makeVlw([...base].sort((a, b) => a - b), f.family, size, vertical);
+          name = await sharedName(size, vertical, data);
+        }
+        e.base = name;
+        if (!shared.has(name)) shared.set(name, { key, name, data });
+      }
+      log(`フォント ${f.name} ${size}（${own.length} 字）`);
       await new Promise((r) => setTimeout(r)); // 画面の更新を挟む
-      fonts.push({ name: f.name, size, data: makeVlw(codes, f.family, size, vertical) });
+      e.data = makeVlw(own, f.family, size, vertical);
+      fonts.push(e);
     }
     // ふりがな用のフォント（本文の半分の大きさ。ふりがなに使う字だけ）
     for (const size of rubySizes(opt.sizes, rcodes.length)) {
@@ -646,6 +699,7 @@ export async function convert(file, opt, log = () => {}) {
   return {
     blob,
     name: file.name.replace(/\.[^.]+$/, "") + ".m5b",
+    shared: [...shared.values()],
     info: {
       title: book.title,
       sections: book.sections.length,
