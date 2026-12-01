@@ -137,7 +137,7 @@ microSD のテキスト・EPUB・PDF・画像を読むアプリです。一覧�
 - ファイルの代わりに、文章を貼り付けて変換することもできる。
 - 形式は `apps/reader/m5book.py` の先頭に書いてある。
 
-PC のコマンドでも同じように変換できます（`tools/m5book-convert.py`。変換ページからもダウンロードできます）。Python 3.8 以上と Pillow が要り、PDF には PyMuPDF も使います。フォントは指定しなければ OS の明朝・ゴシックを探し、`--font 名前=ファイル`（TTC は `ファイル#番号`。`,` で並べると無い字を後ろのファイルから取る）で選べます。
+PC のコマンドでも同じように変換できます（`tools/m5book-convert.py`。変換ページからもダウンロードできます）。Python 3.8 以上と Pillow が要り、PDF には PyMuPDF も使います。フォントは指定しなければ OS の明朝・ゴシックを探して両方入れ（`--family mincho` / `--family gothic` でどちらかに絞れる。Ubuntu などは `fonts-noto-cjk` を入れておく）、ほかのフォントは`--font 名前=ファイル`（TTC は `ファイル#番号`。`,` で並べると無い字を後ろのファイルから取る）で指定できます。
 
 ```bash
 pip install pillow pymupdf
