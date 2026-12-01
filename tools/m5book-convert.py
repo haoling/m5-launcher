@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pillow>=12.3.0",
+# ]
+# ///
 """リーダー用に本を変換する（.txt / .epub / .pdf → .m5b）。変換ページ（web/convert.html）のコマンド版。
 
 m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ページからもダウンロードできる。
