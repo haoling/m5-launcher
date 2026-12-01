@@ -41,16 +41,30 @@ class Console:
         lcd.setTextColor(self.fg, self.bg)
         for line in gfx.wrap(str(text), self.w - self.margin * 2):
             if len(self.lines) >= self.rows:
-                # 画面の下まで来たら 1 行ずつ上へ送る（タイトルは残す）
-                self.lines.pop(0)
-                self.lines.append(line)
-                lcd.fillRect(0, self.top, self.w, self.h - self.top, self.bg)
-                for i, s in enumerate(self.lines):
-                    lcd.drawString(s, self.margin, self.top + i * self.line_h)
-            else:
-                lcd.drawString(line, self.margin, self.top + len(self.lines) * self.line_h)
-                self.lines.append(line)
+                self._scroll()
+            lcd.drawString(line, self.margin, self.top + len(self.lines) * self.line_h)
+            self.lines.append(line)
+        # grovelog の print は書き込み中（startWrite〜endWrite）に呼ぶと固まることがあるので、
+        # 描き終わってから出す
         print(text)
+
+    def _scroll(self):
+        """画面の下まで来たら上へ送る（タイトルは残す）。
+
+        電子ペーパーは描くたびに書き換えが走り、1 行ずつ描き直すととても遅い。
+        startWrite〜endWrite で 1 回の書き換えにまとめ、さらに Paper では半画面ずつ
+        送って、描き直す回数そのものを減らす。
+        """
+        lcd = M5.Lcd
+        drop = max(1, self.rows // 2) if self.paper else 1
+        self.lines = self.lines[drop:]
+        lcd.startWrite()
+        try:
+            lcd.fillRect(0, self.top, self.w, self.h - self.top, self.bg)
+            for i, s in enumerate(self.lines):
+                lcd.drawString(s, self.margin, self.top + i * self.line_h)
+        finally:
+            lcd.endWrite()
 
     def wait_input(self, timeout_ms=None):
         """ボタンかタッチが来るまで待つ。来たら True、時間切れなら False。"""
