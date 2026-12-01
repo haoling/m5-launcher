@@ -1,0 +1,6 @@
+{
+  "networks": [
+    { "ssid": "自宅の Wi-Fi", "password": "パスワード1" },
+    { "ssid": "職場の Wi-Fi", "password": "パスワード2" }
+  ]
+}
