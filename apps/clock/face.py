@@ -94,7 +94,7 @@ WEATHER_POS = {
     "corner": "above", "landscape": "below", "land_left": "below", "land_big": (8, 8, "l", 2),
     "land_band": (620, 500, "r"), "land_corner": "above",
     "d_center": "below", "d_top": "below", "d_band": (520, 560, "r"), "d_land": "below",
-    "w_center": "below", "w_band": (520, 870, "r"), "w_top": "below", "w_big": "notes",
+    "w_center": "below", "w_band": (520, 862, "r"), "w_top": "below", "w_big": "notes",
     "w_corner": "above", "w_land": "below", "w_land_left": "below", "w_land_band": "below",
 }
 WEATHER_GAP = 20  # 日付との間（WEATHER_PAD より広くして、塗り直す四角が日付にかからないように）
@@ -237,6 +237,102 @@ def _arc(cx, cy, r0, r1, a0, a1, color):
 # ---------------------------------------------------------------- 文字
 
 
+# ---------------------------------------------------------------- 天気の記号
+#
+# 天気の行の頭の "{晴>曇}" のような印（weather.icon_token）を、図形で描く（日本語フォントに
+# 天気の記号は無い）。">" は「のち」で矢印、"/" は「時々」で斜線をはさんで 2 つ並べる。
+# 文字の並び（runs）の中では (印, "ICON", 倍率) として、字と同じように幅と高さを持つ。
+
+ICON_S = 32  # 記号 1 つの大きさ（倍率 1 のとき）
+ICON_GAP = 12  # 2 つの記号の間（矢印・斜線を描く）
+SUN_FILL = 0xAAAAAA
+CLOUD_FILL = 0xDDDDDD
+
+
+def _icon_parts(tok):
+    inner = tok[1:-1]
+    for sep in (">", "/"):
+        if sep in inner:
+            a, b = inner.split(sep, 1)
+            return a, sep, b
+    return inner, "", ""
+
+
+def _icon_size(tok, scale):
+    s = ICON_S * scale
+    a, sep, b = _icon_parts(tok)
+    return (s * 2 + ICON_GAP * scale if b else s), s
+
+
+def _line_runs(text, scale=1):
+    """行の文字を runs にする。頭に天気の印があれば、それを記号の run にする。"""
+    if text.startswith("{") and "}" in text:
+        k = text.index("}") + 1
+        runs = [(text[:k], "ICON", scale)]
+        if text[k:]:
+            runs.append((text[k:], "EFontJA24", scale))
+        return runs
+    return [(text, "EFontJA24", scale)]
+
+
+def _wx_cloud(cx, cy, s):
+    lcd = M5.Lcd
+    parts = ((-0.20, 0.06, 0.19), (0.02, -0.08, 0.26), (0.24, 0.08, 0.17))
+    for grow, color in ((2, BLACK), (0, CLOUD_FILL)):
+        for px, py, pr in parts:
+            lcd.fillCircle(int(cx + px * s), int(cy + py * s), int(pr * s) + grow, color)
+        lcd.fillRect(int(cx - s * 0.20) - grow, int(cy + s * 0.06) - grow, int(s * 0.44) + grow * 2, int(s * 0.19) + grow * 2, color)
+
+
+def _wx(kind, cx, cy, s):
+    """天気 1 つの記号を、(cx, cy) を中心に大きさ s で描く。"""
+    lcd = M5.Lcd
+    lw = max(2, s // 14)
+    if kind == "晴":
+        r = s * 0.22
+        for i in range(8):
+            _line(_pt(cx, cy, i * 45, r * 1.45), _pt(cx, cy, i * 45, r * 2.05), lw, BLACK)
+        lcd.fillCircle(cx, cy, int(r) + 2, BLACK)
+        lcd.fillCircle(cx, cy, int(r), SUN_FILL)
+    elif kind == "曇":
+        _wx_cloud(cx, cy, s)
+    elif kind in ("雨", "雪"):
+        _wx_cloud(cx, int(cy - s * 0.14), s)
+        for i in (-1, 0, 1):
+            x = cx + i * s * 0.22
+            if kind == "雨":
+                _line((int(x + s * 0.05), int(cy + s * 0.22)), (int(x - s * 0.05), int(cy + s * 0.42)), lw, BLACK)
+            else:
+                lcd.fillCircle(int(x), int(cy + (0.30 if i else 0.40) * s), max(2, s // 12), BLACK)
+
+
+def _icon_at(tok, x, y, scale):
+    s = ICON_S * scale
+    a, sep, b = _icon_parts(tok)
+    _wx(a, x + s // 2, y + s // 2, s)
+    if not b:
+        return
+    g = ICON_GAP * scale
+    mx, my = x + s + g // 2, y + s // 2
+    if sep == ">":
+        M5.Lcd.fillTriangle(mx - g // 3, my - g // 2, mx - g // 3, my + g // 2, mx + g // 2, my, BLACK)
+    else:
+        _line((mx + g // 3, my - g // 2), (mx - g // 3, my + g // 2), max(2, scale * 2), BLACK)
+    _wx(b, x + s + g + s // 2, y + s // 2, s)
+
+
+# ---------------------------------------------------------------- 文字
+
+
+def _run_size(text, fname, scale):
+    if fname == "ICON":
+        return _icon_size(text, scale)
+    lcd = M5.Lcd
+    lcd.setFont(_font(fname))
+    lcd.setTextSize(scale)
+    return lcd.textWidth(text), lcd.fontHeight()
+
+
 def _text(runs, x, y, align, halo):
     """runs（(文字, フォント名, 倍率) の並び）を 1 行に並べる。y は行の上端。
 
@@ -244,11 +340,7 @@ def _text(runs, x, y, align, halo):
     返り値は (左, 上, 幅, 高さ)。
     """
     lcd = M5.Lcd
-    sizes = []
-    for text, fname, scale in runs:
-        lcd.setFont(_font(fname))
-        lcd.setTextSize(scale)
-        sizes.append((lcd.textWidth(text), lcd.fontHeight()))
+    sizes = [_run_size(text, fname, scale) for text, fname, scale in runs]
     w = sum(s[0] for s in sizes)
     h = max(s[1] for s in sizes)
     left = x if align == "l" else (x - w if align == "r" else x - w // 2)
@@ -269,6 +361,15 @@ def _runs_at(runs, sizes, left, y, h, color, spread):
     for dx, dy in offsets:
         cx = left
         for (text, fname, scale), (tw, th) in zip(runs, sizes):
+            if fname == "ICON":
+                ty = y + (h - th) // 2
+                if spread:
+                    if (dx, dy) == offsets[0]:  # 縁取り: 記号の下に白い板を 1 回だけ
+                        lcd.fillRoundRect(cx - 3, ty - 3, tw + 6, th + 6, 6, WHITE)
+                else:
+                    _icon_at(text, cx, ty, scale)
+                cx += tw
+                continue
             lcd.setFont(_font(fname))
             lcd.setTextSize(scale)
             lcd.drawString(text, cx + dx, y + (h - th) // 2 + dy)
@@ -276,14 +377,12 @@ def _runs_at(runs, sizes, left, y, h, color, spread):
 
 
 def _measure(runs):
-    lcd = M5.Lcd
     w = h = 0
     for text, fname, scale in runs:
-        lcd.setFont(_font(fname))
-        lcd.setTextSize(scale)
-        w += lcd.textWidth(text)
-        h = max(h, lcd.fontHeight())
-    lcd.setTextSize(1)
+        tw, th = _run_size(text, fname, scale)
+        w += tw
+        h = max(h, th)
+    M5.Lcd.setTextSize(1)
     return w, h
 
 
@@ -863,7 +962,7 @@ def _weather_layout(f):
         return [], None
     lay = f.lay
     pos = WEATHER_POS.get(lay["id"])
-    runs_list = [[(line, "EFontJA24", 1)] for line in f.weather]
+    runs_list = [_line_runs(line) for line in f.weather]
     dims = [_measure(runs) for runs in runs_list]
     total = sum(h for w, h in dims) + 6 * (len(dims) - 1)
     if isinstance(pos, tuple):
@@ -921,7 +1020,7 @@ def _notes_layout(f):
     rows = []
     bottom = by + 24
     for text, scale in reversed(f.notes):
-        runs = [(text, "EFontJA24", scale)]
+        runs = _line_runs(text, scale)  # 天気の行なら頭が記号
         w, h = _measure(runs)
         left = bx if balign == "l" else (bx - w if balign == "r" else bx - w // 2)
         rows.insert(0, (runs, left, bottom - h, w, h))
