@@ -1,0 +1,500 @@
+# 時計: 配置（レイアウト）のファイル
+#
+# 配置は microSD の /clock/layouts/<表示>-<名前>.json に 1 つずつ置く（例: 言葉-右に寄せる.json）。
+# <表示> は「アナログ」「デジタル」「言葉」のどれかで、これで表示の種類が決まる。
+# フォルダが無いか空なら、内蔵の配置をすべて書き出す（export_builtin）。
+#
+# ファイルの中身（例: 言葉の配置。数は画面の点。縦は 540x960、横向きは 960x540）:
+#
+#   {
+#     "land": true,                               横向き（省略すると縦）
+#     "band": {"x": 0, "y": 360, "w": 960, "h": 180, "color": "#FFFFFF", "line": "#000000"},
+#                                                 白い帯（背景画像に白い板を敷くときだけ描く。省略可）
+#     "words": {"x": 560, "y": 40, "w": 380, "h": 320, "align": "center", "size": 72, "color": "#000000"},
+#                                                 言葉の欄。size は字のいちばん大きい高さ（欄に入るまで小さくする）
+#     "date": {"style": "1line", "x": 750, "y": 400, "align": "center", "size": 24, "color": "#000000"},
+#                                                 日付と曜日。style は "2lines"（数字を大きく 2 行）・"1line"（1 行）・
+#                                                 "window"（アナログの文字盤の中の小窓）・"none"（出さない）
+#     "weather": {"at": "below", "size": 24, "color": "#000000"},
+#                                                 天気。at は "below" / "above"（日付のすぐ下 / 上）・"notes"（電池の行の上）・
+#                                                 "none"（出さない）。at の代わりに "x" "y" "align" と "lines"（1 か 2）で場所を決めてもよい
+#     "battery": {"x": 750, "bottom": 528, "align": "center", "size": 24, "max_size": 24, "short": false, "color": "#000000"}
+#                                                 電池の行。bottom は下の端。max_size は「減ると大きく」のときの字の高さの上限、
+#                                                 short なら「（充電してください）」を付けない
+#   }
+#
+# アナログは "dial": {"x", "y", "r"（半径）, "numerals"（"all" / "quarter" / "none"）, "color", "fan"（分針の帯の色）}、
+# デジタルは "hour": {"x", "y", "h"（数字の高さ）, "align", "color"} と
+# "ruler": {"x", "y", "w", "h", "color", "fill"（今の範囲の帯の色）} を使う。
+# 寄せ（align）は "left" / "center" / "right"。色は "#RRGGBB"（灰色 16 段で描く）か "black" "white" "gray"。
+# 字の大きさ（size）は、日付の "2lines" なら数字の高さ（24・40・56・72）、ほかは 24 の倍数（24・48・72…）。
+#
+# 読むのは描き始める前（microSD は画面と同じ SPI バス）。壊れていたら LayoutError。
+
+import json
+import os
+
+DIR = "/sd/clock/layouts"
+
+# 表示の種類（設定画面の「表示」）と、ファイル名の頭
+STYLES = (("analog", "アナログ"), ("digital", "デジタル"), ("words", "言葉"))
+
+
+class LayoutError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- 内蔵の配置
+#
+# 前の版の書き方のまま持っておき、書き出すときにファイルの形にする（id は前の版の設定を読み替えるため）。
+# dial は (中心 x, 中心 y, 半径)、date は (書き方, x, y, 寄せ)、bat は電池の (x, y（1 倍の行の上端）, 寄せ)。
+# band は白い帯 (x, y, w, h)。bat_max は「減ると大きく」の倍率の上限、bat_short は「（充電してください）」を付けない。
+# hour は時の数字 (x, y, 高さ, 寄せ)、ruler は分の目盛り (x, y, 幅, 高さ)、words は (x, y, 幅, 高さ, 寄せ, 字の倍率)。
+# 天気（wx）は "below" / "above" / "notes" か (x, y, 寄せ[, 行数])。
+BUILTIN = (
+    {"id": "center", "name": "標準", "dial": (270, 380, 240), "nums": "all",
+     "date": ("big", 270, 650, "c"), "bat": (520, 920, "r"), "wx": "below"},
+    {"id": "date_top", "name": "日付が上", "dial": (270, 595, 245), "nums": "all",
+     "date": ("big", 270, 40, "c"), "bat": (520, 920, "r"), "wx": "below"},
+    {"id": "big", "name": "大きく", "dial": (270, 460, 262), "nums": "all",
+     "date": ("window", 0, 0, "c"), "bat": (520, 920, "r"), "wx": (270, 770, "c")},
+    {"id": "band", "name": "下に帯", "dial": (135, 830, 112), "nums": "quarter",
+     "band": (0, 700, 540, 260), "date": ("mid", 270, 742, "l"), "bat": (520, 920, "r"), "bat_max": 2,
+     "wx": (520, 650, "r")},
+    {"id": "corner", "name": "右下に小さく", "dial": (425, 835, 105), "nums": None,
+     "date": ("small", 520, 676, "r"), "bat": (20, 920, "l"), "bat_max": 2, "wx": "above"},
+    {"id": "landscape", "name": "横向き", "land": True, "dial": (280, 270, 240), "nums": "all",
+     "date": ("big", 730, 150, "c"), "bat": (940, 500, "r"), "wx": "below"},
+    {"id": "land_left", "name": "横向き・日付が左", "land": True, "dial": (680, 270, 240), "nums": "all",
+     "date": ("big", 230, 150, "c"), "bat": (20, 500, "l"), "wx": "below"},
+    {"id": "land_big", "name": "横向き・大きく", "land": True, "dial": (480, 270, 258), "nums": "all",
+     "date": ("window", 0, 0, "c"), "bat": (940, 500, "r"), "bat_max": 1,
+     "bat_short": True, "wx": (8, 8, "l", 2)},
+    {"id": "land_band", "name": "横向き・右に帯", "land": True, "dial": (800, 180, 130), "nums": "quarter",
+     "band": (640, 0, 320, 540), "date": ("mid", 800, 340, "c"), "bat": (940, 500, "r"), "bat_max": 2,
+     "wx": (620, 500, "r")},
+    {"id": "land_corner", "name": "横向き・右下に小さく", "land": True, "dial": (840, 425, 100), "nums": None,
+     "date": ("small", 940, 270, "r"), "bat": (20, 500, "l"), "wx": "above"},
+    {"id": "land_r", "name": "横向き・右に寄せる", "land": True, "dial": (750, 195, 180), "nums": "all",
+     "date": ("small", 750, 400, "c"), "bat": (750, 504, "c"), "bat_max": 1, "wx": "below"},
+    {"id": "land_l", "name": "横向き・左に寄せる", "land": True, "dial": (210, 195, 180), "nums": "all",
+     "date": ("small", 210, 400, "c"), "bat": (210, 504, "c"), "bat_max": 1, "wx": "below"},
+    {"id": "land_top", "name": "横向き・上に帯", "land": True, "dial": (100, 90, 76), "nums": None,
+     "band": (0, 0, 960, 180), "date": ("mid", 200, 30, "l"), "bat": (940, 140, "r"), "bat_max": 1,
+     "bat_short": True, "wx": (940, 40, "r")},
+    {"id": "d_center", "kind": "digital", "name": "標準", "hour": (270, 110, 280, "c"),
+     "ruler": (40, 450, 460, 56), "date": ("big", 270, 640, "c"), "bat": (520, 920, "r"), "wx": "below"},
+    {"id": "d_top", "kind": "digital", "name": "日付が上", "hour": (270, 260, 280, "c"),
+     "ruler": (40, 600, 460, 56), "date": ("big", 270, 40, "c"), "bat": (520, 920, "r"), "wx": "below"},
+    {"id": "d_band", "kind": "digital", "name": "下に帯", "band": (0, 600, 540, 360),
+     "hour": (24, 632, 130, "l"), "ruler": (30, 800, 480, 44),
+     "date": ("mid", 270, 640, "l"), "bat": (520, 920, "r"), "bat_max": 1, "wx": (520, 560, "r")},
+    {"id": "d_land", "kind": "digital", "name": "横向き", "land": True, "hour": (60, 60, 280, "l"),
+     "ruler": (60, 390, 840, 50), "date": ("big", 730, 90, "c"), "bat": (940, 500, "r"), "bat_max": 1,
+     "wx": "below"},
+    {"id": "d_land_r", "kind": "digital", "name": "横向き・右に寄せる", "land": True, "hour": (746, 40, 180, "c"),
+     "ruler": (576, 280, 340, 44), "date": ("small", 746, 400, "c"), "bat": (746, 504, "c"), "bat_max": 1,
+     "wx": "below"},
+    {"id": "d_land_l", "kind": "digital", "name": "横向き・左に寄せる", "land": True, "hour": (214, 40, 180, "c"),
+     "ruler": (44, 280, 340, 44), "date": ("small", 214, 400, "c"), "bat": (214, 504, "c"), "bat_max": 1,
+     "wx": "below"},
+    {"id": "d_land_top", "kind": "digital", "name": "横向き・上に帯", "land": True, "band": (0, 0, 960, 180),
+     "hour": (24, 20, 140, "l"), "ruler": (300, 30, 360, 44), "date": ("small", 480, 132, "c"),
+     "bat": (940, 140, "r"), "bat_max": 1, "bat_short": True, "wx": (940, 24, "r", 2)},
+    {"id": "w_center", "kind": "words", "name": "標準", "words": (20, 170, 500, 320, "c", 3),
+     "date": ("big", 270, 620, "c"), "bat": (520, 920, "r"), "wx": "below"},
+    {"id": "w_band", "kind": "words", "name": "下に帯", "band": (0, 640, 540, 320),
+     "words": (20, 656, 500, 180, "l", 2), "date": ("small", 30, 880, "l"), "bat": (520, 920, "r"),
+     "bat_max": 1, "wx": (520, 862, "r")},
+    {"id": "w_top", "kind": "words", "name": "日付が上", "words": (20, 250, 500, 380, "c", 3),
+     "date": ("big", 270, 40, "c"), "bat": (520, 920, "r"), "wx": "below"},
+    {"id": "w_big", "kind": "words", "name": "大きく", "words": (10, 170, 520, 520, "c", 4),
+     "date": ("mid", 270, 730, "c"), "bat": (520, 920, "r"), "bat_max": 2, "wx": "notes"},
+    {"id": "w_corner", "kind": "words", "name": "右下に小さく", "words": (220, 750, 310, 150, "r", 2),
+     "date": ("small", 520, 712, "r"), "bat": (20, 920, "l"), "bat_max": 2, "wx": "above"},
+    {"id": "w_land", "kind": "words", "name": "横向き", "land": True, "words": (40, 110, 560, 280, "l", 3),
+     "date": ("big", 790, 150, "c"), "bat": (940, 500, "r"), "wx": "below"},
+    {"id": "w_land_left", "kind": "words", "name": "横向き・日付が左", "land": True,
+     "words": (420, 110, 520, 280, "l", 3), "date": ("big", 220, 150, "c"), "bat": (20, 500, "l"),
+     "wx": "below"},
+    {"id": "w_land_band", "kind": "words", "name": "横向き・下に帯", "land": True, "band": (0, 360, 960, 180),
+     "words": (16, 372, 560, 156, "l", 3), "date": ("small", 940, 392, "r"), "bat": (940, 500, "r"),
+     "bat_max": 1, "bat_short": True, "wx": "below"},
+    {"id": "w_land_r", "kind": "words", "name": "横向き・右に寄せる", "land": True,
+     "words": (560, 40, 380, 320, "c", 3), "date": ("small", 750, 400, "c"), "bat": (750, 504, "c"),
+     "bat_max": 1, "wx": "below"},
+    {"id": "w_land_l", "kind": "words", "name": "横向き・左に寄せる", "land": True,
+     "words": (20, 40, 380, 320, "c", 3), "date": ("small", 210, 400, "c"), "bat": (210, 504, "c"),
+     "bat_max": 1, "wx": "below"},
+    {"id": "w_land_top", "kind": "words", "name": "横向き・上に帯", "land": True, "band": (0, 0, 960, 180),
+     "words": (16, 12, 560, 156, "l", 3), "date": ("small", 940, 32, "r"), "bat": (940, 140, "r"),
+     "bat_max": 1, "bat_short": True, "wx": "below"},
+)
+
+_ALIGN_OUT = {"l": "left", "c": "center", "r": "right"}
+_DATE_OUT = {"big": ("2lines", 72), "mid": ("2lines", 56), "small": ("1line", 24), "window": ("window", 24)}
+INK = "#000000"
+
+
+def style_name(kind):
+    for k, name in STYLES:
+        if k == kind:
+            return name
+    return STYLES[0][1]
+
+
+def builtin_id(old):
+    """前の版の配置の id（"w_center" など）を、ファイルの名前（"言葉-標準"）にする。無ければ None。"""
+    for b in BUILTIN:
+        if b["id"] == old:
+            return style_name(b.get("kind", "analog")) + "-" + b["name"]
+    return None
+
+
+def _builtin_pairs(b):
+    """内蔵の配置を、ファイルに書く形（(キー, 値) の並び。値が並びなら中の dict）にする。"""
+    k = b.get("kind", "analog")
+    out = []
+    if b.get("land"):
+        out.append(("land", True))
+    if "band" in b:
+        x, y, w, h = b["band"]
+        out.append(("band", [("x", x), ("y", y), ("w", w), ("h", h), ("color", "#FFFFFF"), ("line", INK)]))
+    if k == "analog":
+        x, y, r = b["dial"]
+        out.append(("dial", [("x", x), ("y", y), ("r", r), ("numerals", b["nums"] or "none"),
+                             ("color", INK), ("fan", "#AAAAAA")]))
+    elif k == "digital":
+        x, y, h, a = b["hour"]
+        out.append(("hour", [("x", x), ("y", y), ("h", h), ("align", _ALIGN_OUT[a]), ("color", INK)]))
+        x, y, w, h = b["ruler"]
+        out.append(("ruler", [("x", x), ("y", y), ("w", w), ("h", h), ("color", INK), ("fill", "#AAAAAA")]))
+    else:
+        x, y, w, h, a, s = b["words"]
+        out.append(("words", [("x", x), ("y", y), ("w", w), ("h", h), ("align", _ALIGN_OUT[a]),
+                              ("size", 24 * s), ("color", INK)]))
+    style, x, y, a = b["date"]
+    st, size = _DATE_OUT[style]
+    if st == "window":
+        out.append(("date", [("style", st), ("color", INK)]))
+    else:
+        out.append(("date", [("style", st), ("x", x), ("y", y), ("align", _ALIGN_OUT[a]), ("size", size),
+                             ("color", INK)]))
+    wx = b["wx"]
+    if isinstance(wx, tuple):
+        out.append(("weather", [("x", wx[0]), ("y", wx[1]), ("align", _ALIGN_OUT[wx[2]]),
+                                ("lines", wx[3] if len(wx) > 3 else 1), ("size", 24), ("color", INK)]))
+    else:
+        out.append(("weather", [("at", wx), ("size", 24), ("color", INK)]))
+    x, y, a = b["bat"]
+    out.append(("battery", [("x", x), ("bottom", y + 24), ("align", _ALIGN_OUT[a]), ("size", 24),
+                            ("max_size", 24 * b.get("bat_max", 3)), ("short", bool(b.get("bat_short"))),
+                            ("color", INK)]))
+    return out
+
+
+def dumps(pairs):
+    """(キー, 値) の並びを、人が書き直しやすい JSON にする（部品ごとに 1 行。順番を保つ）。"""
+    rows = []
+    for key, val in pairs:
+        if isinstance(val, list):
+            inner = ", ".join("%s: %s" % (json.dumps(k), json.dumps(v)) for k, v in val)
+            text = "{" + inner + "}"
+        else:
+            text = json.dumps(val)
+        rows.append("  %s: %s" % (json.dumps(key), text))
+    return "{\n" + ",\n".join(rows) + "\n}\n"
+
+
+def export_builtin(log=None):
+    """内蔵の配置をすべて /clock/layouts に書き出す。"""
+    for d in ("/sd/clock", DIR):
+        try:
+            os.mkdir(d)
+        except OSError:
+            pass
+    for b in BUILTIN:
+        name = style_name(b.get("kind", "analog")) + "-" + b["name"]
+        path = "%s/%s.json" % (DIR, name)
+        try:
+            with open(path, "w") as f:
+                f.write(dumps(_builtin_pairs(b)))
+        except OSError as e:
+            print("clock: export", path, e)
+    if log:
+        log("layouts exported (%d)" % len(BUILTIN))
+
+
+def _listdir():
+    try:
+        return os.listdir(DIR)
+    except OSError:
+        return None
+
+
+def ensure(log=None):
+    """フォルダが無いか空なら、内蔵の配置を書き出す。"""
+    names = _listdir()
+    if not names:
+        export_builtin(log)
+
+
+# ---------------------------------------------------------------- 一覧
+
+
+def kind_of(lid):
+    """ファイルの名前（拡張子なし）の頭から、表示の種類。分からなければ None。"""
+    head = lid.split("-", 1)[0]
+    for k, name in STYLES:
+        if name == head and "-" in lid:
+            return k
+    return None
+
+
+def name_of(lid):
+    """設定画面に出す配置の名前（ファイルの名前の「-」より後ろ）。"""
+    return lid.split("-", 1)[1] if "-" in lid else lid
+
+
+def ids(kind=None):
+    """置いてある配置の名前（拡張子なし）。内蔵と同じ名前のものを内蔵の順に、残りは名前の順に並べる。"""
+    found = []
+    for n in _listdir() or ():
+        if n.startswith(".") or not n.lower().endswith(".json"):
+            continue
+        lid = n[:-5]
+        k = kind_of(lid)
+        if k is not None and (kind is None or k == kind):
+            found.append(lid)
+    order = [style_name(b.get("kind", "analog")) + "-" + b["name"] for b in BUILTIN]
+    head = [lid for lid in order if lid in found]
+    return head + sorted(lid for lid in found if lid not in head)
+
+
+def exists(lid):
+    try:
+        os.stat("%s/%s.json" % (DIR, lid))
+        return True
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------- 読む
+
+
+def _sig(data):
+    h = 5381
+    for b in data:
+        h = (h * 33 + b) & 0xFFFFFFF
+    return h
+
+
+def _shown(path):
+    """画面に出すパス（microSD の /sd は付けない）。"""
+    return path[3:] if path.startswith("/sd/") else path
+
+
+def load(lid):
+    """配置を読んで、描くときの形（足りないところは既定で埋める）にする。壊れていたら LayoutError。"""
+    path = _shown("%s/%s.json" % (DIR, lid))
+    kind = kind_of(lid)
+    if kind is None:
+        raise LayoutError("%s: 名前の頭が「アナログ-」「デジタル-」「言葉-」ではありません" % path)
+    try:
+        with open("%s/%s.json" % (DIR, lid), "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise LayoutError("%s が読めません（%s）" % (path, e))
+    try:
+        raw = json.loads(data.decode())
+    except (ValueError, UnicodeError) as e:
+        raise LayoutError("%s が JSON として読めません（%s）" % (path, e))
+    if not isinstance(raw, dict):
+        raise LayoutError("%s: 中身が {...} ではありません" % path)
+    try:
+        lay = normalize(raw, kind)
+    except LayoutError as e:
+        raise LayoutError("%s: %s" % (path, e))
+    lay["id"] = lid
+    lay["name"] = name_of(lid)
+    lay["sig"] = _sig(data)
+    return lay
+
+
+_COLORS = {"black": 0x000000, "white": 0xFFFFFF, "gray": 0x888888, "grey": 0x888888,
+           "lightgray": 0xCCCCCC, "darkgray": 0x555555}
+_ALIGNS = {"left": "l", "center": "c", "right": "r", "l": "l", "c": "c", "r": "r"}
+_REQ = object()
+
+
+class _Part:
+    """部品 1 つ（"words" など）の中身を読む。間違いは、どの部品のどのキーかを添えて LayoutError にする。"""
+
+    def __init__(self, raw, key, required=True):
+        self.key = key
+        v = raw.get(key)
+        if v is None:
+            if required:
+                raise LayoutError("「%s」がありません" % key)
+            v = {}
+        if not isinstance(v, dict):
+            raise LayoutError("「%s」が {...} ではありません" % key)
+        self.d = v
+
+    def _bad(self, k, what):
+        return LayoutError("%s の %s が%s" % (self.key, k, what))
+
+    def num(self, k, default=_REQ, lo=-2000, hi=4000):
+        v = self.d.get(k)
+        if v is None:
+            if default is _REQ:
+                raise self._bad(k, "ありません")
+            return default
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise self._bad(k, "数ではありません")
+        if not lo <= v <= hi:
+            raise self._bad(k, " %d〜%d の外です" % (lo, hi))
+        return int(v)
+
+    def color(self, k, default):
+        v = self.d.get(k)
+        if v is None:
+            return default
+        if isinstance(v, str):
+            s = v.strip().lower()
+            if s in _COLORS:
+                return _COLORS[s]
+            if s.startswith("#") and len(s) == 7:
+                try:
+                    return int(s[1:], 16)
+                except ValueError:
+                    pass
+        raise self._bad(k, "色（\"#RRGGBB\" か black / white / gray）ではありません")
+
+    def align(self, k="align", default="c"):
+        v = self.d.get(k)
+        if v is None:
+            return default
+        if v not in _ALIGNS:
+            raise self._bad(k, " left / center / right ではありません")
+        return _ALIGNS[v]
+
+    def choice(self, k, options, default=_REQ):
+        v = self.d.get(k)
+        if v is None:
+            if default is _REQ:
+                raise self._bad(k, "ありません")
+            return default
+        if v not in options:
+            raise self._bad(k, " %s のどれでもありません" % " / ".join(options))
+        return v
+
+    def flag(self, k, default=False):
+        v = self.d.get(k, default)
+        if not isinstance(v, bool):
+            raise self._bad(k, " true か false ではありません")
+        return v
+
+
+def normalize(raw, kind):
+    """ファイルの中身（dict）を描くときの形にする。"""
+    land = raw.get("land", False)
+    if not isinstance(land, bool):
+        raise LayoutError("land が true か false ではありません")
+    W, H = (960, 540) if land else (540, 960)
+    lay = {"kind": kind, "land": land, "band": None}
+    if raw.get("band") is not None:
+        p = _Part(raw, "band")
+        lay["band"] = {"x": p.num("x"), "y": p.num("y"), "w": p.num("w", lo=1), "h": p.num("h", lo=1),
+                       "color": p.color("color", 0xFFFFFF), "line": p.color("line", 0x000000)}
+    if kind == "analog":
+        p = _Part(raw, "dial")
+        nums = p.choice("numerals", ("all", "quarter", "none"), "all")
+        lay["dial"] = {"x": p.num("x"), "y": p.num("y"), "r": p.num("r", lo=20, hi=1000),
+                       "numerals": None if nums == "none" else nums,
+                       "color": p.color("color", 0x000000), "fan": p.color("fan", 0xAAAAAA)}
+    elif kind == "digital":
+        p = _Part(raw, "hour")
+        lay["hour"] = {"x": p.num("x"), "y": p.num("y"), "h": p.num("h", lo=20, hi=1000), "align": p.align(),
+                       "color": p.color("color", 0x000000)}
+        p = _Part(raw, "ruler")
+        lay["ruler"] = {"x": p.num("x"), "y": p.num("y"), "w": p.num("w", lo=60), "h": p.num("h", lo=8),
+                        "color": p.color("color", 0x000000), "fill": p.color("fill", 0xAAAAAA)}
+    else:
+        p = _Part(raw, "words")
+        lay["words"] = {"x": p.num("x"), "y": p.num("y"), "w": p.num("w", lo=40), "h": p.num("h", lo=24),
+                        "align": p.align(), "size": p.num("size", 72, lo=24, hi=400),
+                        "color": p.color("color", 0x000000)}
+
+    p = _Part(raw, "date", False)
+    style = p.choice("style", ("2lines", "1line", "window", "none"), "none" if not p.d else _REQ)
+    if style == "window" and kind != "analog":
+        raise LayoutError("date の style \"window\" はアナログの配置でだけ使えます")
+    date = {"style": style, "color": p.color("color", 0x000000)}
+    if style in ("2lines", "1line"):
+        date["x"] = p.num("x")
+        date["y"] = p.num("y")
+        date["align"] = p.align()
+        date["size"] = p.num("size", 72 if style == "2lines" else 24, lo=9, hi=400)
+    lay["date"] = date
+
+    p = _Part(raw, "weather", False)
+    wx = {"size": p.num("size", 24, lo=24, hi=400), "color": p.color("color", 0x000000)}
+    if "x" in p.d or "y" in p.d:
+        wx["at"] = "xy"
+        wx["x"] = p.num("x")
+        wx["y"] = p.num("y")
+        wx["align"] = p.align()
+        wx["lines"] = p.choice("lines", (1, 2), 1)
+    else:
+        at = p.choice("at", ("below", "above", "notes", "none"), "notes")
+        if at in ("below", "above") and style not in ("2lines", "1line"):
+            raise LayoutError("weather の at \"%s\" は、日付を出す配置（style が 2lines か 1line）でだけ使えます" % at)
+        wx["at"] = at
+    lay["weather"] = wx
+
+    p = _Part(raw, "battery", False)
+    size = p.num("size", 24, lo=24, hi=400)
+    lay["battery"] = {"x": p.num("x", W - 20), "bottom": p.num("bottom", H - 16), "align": p.align(default="r"),
+                      "size": size, "max_size": max(size, p.num("max_size", 72, lo=24, hi=400)),
+                      "short": p.flag("short"), "color": p.color("color", 0x000000)}
+    return lay
+
+
+# ---------------------------------------------------------------- 設定の配置を決める
+
+
+def resolve(cfg, log=None):
+    """設定の配置（cfg["layout"]）を、置いてあるファイルの名前にする。変えたら True。
+
+    前の版の id なら読み替え、ファイルが無ければ（フォルダが空なら内蔵を書き出してから）同じ表示の
+    最初の配置にする。読むのは名前だけで、中身が壊れているかは見ない（load で分かる）。
+    """
+    changed = False
+    lid = cfg.get("layout") or ""
+    new = builtin_id(lid)
+    if new is not None:
+        lid = new
+        changed = True
+    rem = cfg.get("layouts")
+    if isinstance(rem, dict):
+        for k in list(rem):
+            n = builtin_id(rem[k])
+            if n is not None:
+                rem[k] = n
+                changed = True
+    if kind_of(lid) is not None and exists(lid):
+        cfg["layout"] = lid
+        return changed
+    ensure(log)  # フォルダが無いか空なら書き出す（書き出した中にあればそれを使う）
+    if kind_of(lid) is not None and exists(lid):
+        cfg["layout"] = lid
+        return True
+    want = kind_of(lid) or "analog"
+    cands = ids(want) or ids()
+    if not cands:
+        raise LayoutError("%s に配置のファイル（アナログ-○○.json など）がありません" % _shown(DIR))
+    if log:
+        log("layout %s not found, use %s" % (lid, cands[0]))
+    cfg["layout"] = cands[0]
+    return True

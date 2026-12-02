@@ -1,7 +1,7 @@
 # 時計: 設定（/sd/config/clock.json）と時刻の小物
 #
 #   {
-#     "layout": "center",        配置（face.LAYOUTS の id。表示（アナログ・デジタル・言葉）も決まる）
+#     "layout": "アナログ-標準", 配置（/sd/clock/layouts/ のファイルの名前。頭で表示（アナログ・デジタル・言葉）も決まる。layouts.py）
 #     "layouts": {...},          表示ごとに最後に選んだ配置（表示を切り替えたとき用）
 #     "background": "",          背景画像のパス（"" なら無し）。ふつうは /sd/clock/ の画像
 #     "plate": true,             時計と日付の下に白い板を敷く（背景画像の上でも読みやすく）
@@ -33,7 +33,7 @@ def make_image_dir():
         except OSError as e:
             print("clock: mkdir", IMAGE_DIR, e)
 INTERVALS = (5, 10, 15, 30, 1)  # 1 分はデバッグ用（電池の減りが速い）
-DEFAULTS = {"layout": "center", "background": "", "plate": True, "interval": 5, "battery": True, "refresh": "soft"}
+DEFAULTS = {"layout": "アナログ-標準", "background": "", "plate": True, "interval": 5, "battery": True, "refresh": "soft"}
 WEEKDAYS = ("月", "火", "水", "木", "金", "土", "日")  # time.gmtime の曜日（0 が月曜）
 
 
