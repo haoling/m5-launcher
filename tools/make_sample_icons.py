@@ -77,3 +77,15 @@ a=math.radians(300+15)
 d.polygon([(c+24*S*math.sin(a),c-24*S*math.cos(a)),(c+5*S*math.cos(a),c+5*S*math.sin(a)),(c-6*S*math.sin(a),c+6*S*math.cos(a)),(c-5*S*math.cos(a),c-5*S*math.sin(a))],fill=P)
 d.ellipse([c-5*S,c-5*S,c+5*S,c+5*S],fill=P)
 save(im,"apps/clock/icon.png")
+# mines: 地雷（丸ととげ）と、右上の旗
+im,d=base((96,110,124)); P=(96,110,124); B=(24,24,24); R=(224,48,48)
+mx,my=c-8*S,c+10*S; r=28*S
+for k in range(8):
+    a=math.radians(k*45); d.line([(mx,my),(mx+44*S*math.cos(a),my+44*S*math.sin(a))],fill=B,width=9*S)
+d.ellipse([mx-r,my-r,mx+r,my+r],fill=B)
+d.ellipse([mx-16*S,my-16*S,mx-4*S,my-4*S],fill=W)
+fx,fy=c+30*S,c-50*S
+d.rectangle([fx,fy,fx+5*S,fy+40*S],fill=W)
+d.polygon([(fx,fy),(fx,fy+22*S),(fx-26*S,fy+11*S)],fill=R)
+d.rectangle([fx-12*S,fy+38*S,fx+17*S,fy+44*S],fill=W)
+save(im,"apps/mines/icon.png")
