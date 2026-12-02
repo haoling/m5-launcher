@@ -3,6 +3,7 @@
 import time
 
 import M5
+import launcher
 from launcher import gfx
 
 import power
@@ -16,6 +17,13 @@ HEADER_H = 72
 MARGIN = 32
 BTN_H = 64
 GAP = 10
+
+# 「画面をきれいにする」ボタン（M5Paper の残像・薄れを直す）。古いランチャーには無いので、
+# そのときは出さない
+CAN_CLEAN = hasattr(launcher, "clean_screen") and hasattr(gfx, "clean_button")
+CLEAN_W = getattr(gfx, "CLEAN_W", 64)
+# 設定画面では、見出しの右端に置く（見出しの文字は真ん中なので重ならない）
+CLEAN_RECT = (540 - 16 - CLEAN_W, 8, CLEAN_W, HEADER_H - 3 - 16)
 
 
 def _touch():
@@ -138,27 +146,39 @@ def menu(title, status, items, timeout_ms, clean=False):
     """ボタンを縦に並べて選ばせる。選んだ番号、ダイヤル押し込みは -1、時間切れは None。
 
     clean なら、描く前に画面全体を点滅させて残像を消す（時計から開いたとき）。
+    見出しの右端の「画面をきれいにする」ボタンを触ると、塗り直してからこの画面を描き直す。
     """
     lcd = M5.Lcd
     if clean:
         full_refresh()
-    gfx.epd_mode("quality")
-    lcd.startWrite()
-    lcd.fillScreen(WHITE)
     f = gfx.font()
-    lcd.setFont(f)
-    lcd.setTextColor(BLACK, WHITE)
-    lcd.drawCenterString(title, 270, (HEADER_H - 3 - gfx.font_h(f)) // 2)
-    lcd.fillRect(0, HEADER_H - 3, 540, 3, BLACK)
     y = HEADER_H + 14
-    lcd.setTextColor(SUB, WHITE)
     for line in status:
-        lcd.drawString(gfx.fit(line, 540 - MARGIN * 2), MARGIN, y)
         y += gfx.font_h(f) + 8
     rects = menu_rects(len(items), y + 10)
-    for rect, label in zip(rects, items):
-        button(rect, label)
-    lcd.endWrite()
+
+    def draw():
+        gfx.epd_mode("quality")
+        lcd.startWrite()
+        try:
+            lcd.fillScreen(WHITE)
+            lcd.setFont(f)
+            lcd.setTextColor(BLACK, WHITE)
+            lcd.drawCenterString(title, 270, (HEADER_H - 3 - gfx.font_h(f)) // 2)
+            if CAN_CLEAN:
+                gfx.clean_button(*CLEAN_RECT)
+            lcd.fillRect(0, HEADER_H - 3, 540, 3, BLACK)
+            y = HEADER_H + 14
+            lcd.setTextColor(SUB, WHITE)
+            for line in status:
+                lcd.drawString(gfx.fit(line, 540 - MARGIN * 2), MARGIN, y)
+                y += gfx.font_h(f) + 8
+            for rect, label in zip(rects, items):
+                button(rect, label)
+        finally:
+            lcd.endWrite()
+
+    draw()
     while True:
         ev = event(timeout_ms)
         if ev is None:
@@ -166,6 +186,9 @@ def menu(title, status, items, timeout_ms, clean=False):
         if ev[0] == "B":
             return -1
         if ev[0] != "tap":
+            continue
+        if CAN_CLEAN and hit(ev[1], ev[2], CLEAN_RECT):
+            launcher.clean_screen(draw)
             continue
         for i, rect in enumerate(rects):
             if hit(ev[1], ev[2], rect):
@@ -186,13 +209,25 @@ def _bar_y(H, top):
 
 
 def bar_rects(W, H, top):
+    """バーのボタン (◀, 決定, ▶, 画面をきれいにする)。
+
+    「画面をきれいにする」は「決定」と ▶ の間に置く（バーの中なので時計や日付は隠さない）。
+    古いランチャーで出さないときは None で、「決定」を広げる。
+    """
     y = _bar_y(H, top) + 58
     h = 76
     side = 120
+    ok_x = 20 + side + 16
+    ok_w = W - 2 * ok_x
+    clean = None
+    if CAN_CLEAN:
+        ok_w -= CLEAN_W + 16
+        clean = (ok_x + ok_w + 16, y, CLEAN_W, h)
     return (
         (20, y, side, h),
-        (20 + side + 16, y, W - 2 * (20 + side + 16), h),
+        (ok_x, y, ok_w, h),
         (W - 20 - side, y, side, h),
+        clean,
     )
 
 
@@ -205,10 +240,12 @@ def draw_bar(W, H, top, name):
     lcd.setFont(f)
     lcd.setTextColor(BLACK, WHITE)
     lcd.drawCenterString(gfx.fit(name, W - 40), W // 2, y + 16)
-    prev, ok, nxt = bar_rects(W, H, top)
+    prev, ok, nxt, clean = bar_rects(W, H, top)
     button(prev, "", arrow="l")
     button(ok, "決定")
     button(nxt, "", arrow="r")
+    if clean is not None:
+        gfx.clean_button(*clean)
 
 
 def message(text, overlay=None):
@@ -238,6 +275,7 @@ def pick(count, index, show, label, top, timeout_ms):
 
     label(i) は名前、top(i) はバーを上に出すなら True。選んだ番号を返す。
     ダイヤル押し込み・時間切れは None（変えない）。ダイヤルの上下でも前後に切り替えられる。
+    バーの「画面をきれいにする」を触ると、塗り直してから同じものを描き直す（show を呼び直す）。
     """
     while True:
         holder = {}
@@ -249,7 +287,7 @@ def pick(count, index, show, label, top, timeout_ms):
 
         show(index, overlay)
         W, H = holder.get("size", (540, 960))
-        prev, ok, nxt = bar_rects(W, H, bar_top)
+        prev, ok, nxt, clean = bar_rects(W, H, bar_top)
         while True:
             ev = event(timeout_ms)
             if ev is None or ev[0] == "B":
@@ -259,6 +297,9 @@ def pick(count, index, show, label, top, timeout_ms):
                 move = -1
             elif ev[0] == "C":
                 move = 1
+            elif clean is not None and hit(ev[1], ev[2], clean):
+                launcher.clean_screen(lambda: show(index, overlay))
+                continue
             elif hit(ev[1], ev[2], prev):
                 flash(prev, "", "l")
                 move = -1
