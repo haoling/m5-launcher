@@ -25,9 +25,11 @@ from game import Game, region_colors
 
 SAVE_IDLE_MS = 3000  # 最後に触ってからこれだけ経ったら途中の盤面を残す
 CELL_MODE = "text"  # マスを描き直すときの電子ペーパーの更新モード（16 階調・点滅しない）
-# なぞって✕を付けている間の更新モード。いちばん速い白黒のモードでマスに黒と白の二重の枠だけを描き、
-# 指を離したときに、なぞったマスを CELL_MODE で✕に描き直す
-DRAG_MODE = "fastest"
+# なぞって✕を付けている間の更新モード。マスに黒と白の二重の枠だけを描き、指を離したときに、
+# なぞったマスを CELL_MODE で✕に描き直す。
+# 白黒だけの "fastest" は速いが、実機では灰色のマスに描いたものが出なかったので、4 階調の "fast" にする。
+# /sd/config/queens.json の "drag_mode" で変えられる（試すため）
+DRAG_MODE = "fast"
 
 RULES = (
     "それぞれの行・列・色エリアに、クイーンをちょうど 1 つずつ置きます。",
@@ -447,7 +449,7 @@ class App:
                         marked.append(c)
                 if marked:
                     # 盤面の判定や状態の行と✕は離したときにまとめて描き、ここでは二重の枠だけを速く描く
-                    gfx.epd_mode(DRAG_MODE)
+                    gfx.epd_mode(st.drag_mode or DRAG_MODE)
                     M5.Lcd.startWrite()
                     try:
                         for c in marked:
