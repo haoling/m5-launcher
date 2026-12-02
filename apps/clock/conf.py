@@ -59,13 +59,30 @@ def save(conf):
     # MicroPython の dict は順番を保たないので、決まった順に書く
     keys = [k for k in DEFAULTS] + sorted(k for k in conf if k not in DEFAULTS)
     text = "{\n" + ",\n".join("  %s: %s" % (json.dumps(k), json.dumps(conf[k])) for k in keys) + "\n}\n"
-    with open(PATH + ".tmp", "w") as f:
+    tmp = PATH + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    # .tmp に書いてから置き換える（書いている途中で電源が切れても、前の設定が残るように）。
+    # 置き換えに失敗しても（microSD の調子で ENOENT になったことがある）アプリは落とさない。
+    # 先に消すと、置き換えに失敗したとき設定が無くなるので、消すのは置き換えに失敗してから
+    for i in range(3):
+        try:
+            os.rename(tmp, PATH)  # MicroPython の FAT は、あれば上書きする
+            return
+        except OSError as e:
+            print("clock: save: rename", i, e)
+        try:
+            os.remove(PATH)  # 上書きできない環境のため
+        except OSError:
+            pass
+        time.sleep_ms(200)
+    # どうしても置き換えられなければ、直接書く
+    with open(PATH, "w") as f:
         f.write(text)
     try:
-        os.remove(PATH)
+        os.remove(tmp)
     except OSError:
         pass
-    os.rename(PATH + ".tmp", PATH)
 
 
 def utc_offset():
