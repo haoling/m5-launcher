@@ -23,7 +23,6 @@ import data
 import draw
 from game import Game, region_colors
 
-SAVE_IDLE_MS = 3000  # 最後に触ってからこれだけ経ったら途中の盤面を残す
 CELL_MODE = "text"  # マスを描き直すときの電子ペーパーの更新モード（16 階調・点滅しない）
 # なぞって✕を付けている間の更新モード。マスに黒と白の二重の枠だけを描き、指を離したときに、
 # なぞったマスを CELL_MODE で✕に描き直す。
@@ -400,8 +399,8 @@ class App:
                     return "game", i + 1
 
         draw_all()
-        dirty = False
-        last_touch = time.ticks_ms()
+        # 途中の盤面は、ほかの面・一覧・遊び方へ移るときとクリアしたときにだけ残す。
+        # 遊んでいる最中には microSD に書かない（遅いカードだと書く間に画面の反応が止まるため）
         cell0 = None  # 触り始めたマス
         btn = None  # 触り始めた盤の外の位置
         drag = None  # なぞって✕を付けている間の、元に戻す用の記録
@@ -411,12 +410,8 @@ class App:
         while True:
             ev = self.inp.poll()
             if ev is None:
-                if dirty and not self.inp.touching and time.ticks_diff(time.ticks_ms(), last_touch) > SAVE_IDLE_MS:
-                    keep()
-                    dirty = False
                 time.sleep_ms(15)
                 continue
-            last_touch = time.ticks_ms()
             kind = ev[0]
             changed = False
 
@@ -499,7 +494,6 @@ class App:
                         ctx["hint"] = None
                     elif k == 2:
                         st.assist = not st.assist
-                        dirty = True
                         refresh(tools=True)
                         continue
                     elif k == 3:
@@ -525,8 +519,6 @@ class App:
             else:
                 continue
 
-            if changed:
-                dirty = True
             refresh()
             if changed and g.solved():
                 return cleared()
