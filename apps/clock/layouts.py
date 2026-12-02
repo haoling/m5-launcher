@@ -1,12 +1,17 @@
 # 時計: 配置（レイアウト）のファイル
 #
-# 配置は microSD の /clock/layouts/<表示>-<名前>.json に 1 つずつ置く（例: 言葉-右に寄せる.json）。
-# <表示> は「アナログ」「デジタル」「言葉」のどれかで、これで表示の種類が決まる。
-# フォルダが無いか空なら、内蔵の配置をすべて書き出す（export_builtin）。
+# 配置はすべて microSD の /config/clock_layouts.json に 1 つにまとめて置く（microSD を読む回数を
+# 減らすため）。ファイルが無いか、配置が 1 つも無ければ、内蔵の配置をすべて書き出す（export_builtin）。
 #
-# ファイルの中身（例: 言葉の配置。数は画面の点。縦は 540x960、横向きは 960x540）:
+#   {"layouts": [
+#     {"id": "w_land_r", "kind": "words", "name": "横向き・右に寄せる", "land": true, ...部品...},
+#     ...
+#   ]}
 #
-#   {
+# id は設定（/config/clock.json の "layout"）に残す名前（英数字。重ならないように）、kind は表示の種類
+# （"analog" / "digital" / "words"。省略すると analog）、name は設定画面に出す名前。
+# 部品（例: 言葉の配置。数は画面の点。縦は 540x960、横向きは 960x540）:
+#
 #     "land": true,                               横向き（省略すると縦）
 #     "band": {"x": 0, "y": 360, "w": 960, "h": 180, "color": "#FFFFFF", "line": "#000000"},
 #                                                 白い帯（背景画像に白い板を敷くときだけ描く。省略可）
@@ -21,7 +26,6 @@
 #     "battery": {"x": 750, "bottom": 528, "align": "center", "size": 24, "max_size": 24, "short": false, "color": "#000000"}
 #                                                 電池の行。bottom は下の端。max_size は「減ると大きく」のときの字の高さの上限、
 #                                                 short なら「（充電してください）」を付けない
-#   }
 #
 # アナログは "dial": {"x", "y", "r"（半径）, "numerals"（"all" / "quarter" / "none"）, "color", "fan"（分針の帯の色）}、
 # デジタルは "hour": {"x", "y", "h"（数字の高さ）, "align", "color"} と
@@ -30,11 +34,12 @@
 # 字の大きさ（size）は、日付の "2lines" なら数字の高さ（24・40・56・72）、ほかは 24 の倍数（24・48・72…）。
 #
 # 読むのは描き始める前（microSD は画面と同じ SPI バス）。壊れていたら LayoutError。
+# YAML ではなく JSON なのは、MicroPython に json が入っていて確実に読めるから。
 
 import json
 import os
 
-DIR = "/sd/clock/layouts"
+PATH = "/sd/config/clock_layouts.json"
 
 # 表示の種類（設定画面の「表示」）と、ファイル名の頭
 STYLES = (("analog", "アナログ"), ("digital", "デジタル"), ("words", "言葉"))
@@ -46,7 +51,7 @@ class LayoutError(Exception):
 
 # ---------------------------------------------------------------- 内蔵の配置
 #
-# 前の版の書き方のまま持っておき、書き出すときにファイルの形にする（id は前の版の設定を読み替えるため）。
+# 前の版の書き方のまま持っておき、書き出すときにファイルの形にする（id は前の版と同じ。設定はそのまま使える）。
 # dial は (中心 x, 中心 y, 半径)、date は (書き方, x, y, 寄せ)、bat は電池の (x, y（1 倍の行の上端）, 寄せ)。
 # band は白い帯 (x, y, w, h)。bat_max は「減ると大きく」の倍率の上限、bat_short は「（充電してください）」を付けない。
 # hour は時の数字 (x, y, 高さ, 寄せ)、ruler は分の目盛り (x, y, 幅, 高さ)、words は (x, y, 幅, 高さ, 寄せ, 字の倍率)。
@@ -143,18 +148,10 @@ def style_name(kind):
     return STYLES[0][1]
 
 
-def builtin_id(old):
-    """前の版の配置の id（"w_center" など）を、ファイルの名前（"言葉-標準"）にする。無ければ None。"""
-    for b in BUILTIN:
-        if b["id"] == old:
-            return style_name(b.get("kind", "analog")) + "-" + b["name"]
-    return None
-
-
 def _builtin_pairs(b):
     """内蔵の配置を、ファイルに書く形（(キー, 値) の並び。値が並びなら中の dict）にする。"""
     k = b.get("kind", "analog")
-    out = []
+    out = [("id", b["id"]), ("kind", k), ("name", b["name"])]
     if b.get("land"):
         out.append(("land", True))
     if "band" in b:
@@ -193,93 +190,60 @@ def _builtin_pairs(b):
     return out
 
 
-def dumps(pairs):
-    """(キー, 値) の並びを、人が書き直しやすい JSON にする（部品ごとに 1 行。順番を保つ）。"""
+def _dumps_one(pairs):
+    """配置 1 つを、人が書き直しやすい JSON にする（id・kind・name・land は 1 行目に、部品は 1 行ずつ。順番を保つ）。"""
+    head = []
     rows = []
     for key, val in pairs:
         if isinstance(val, list):
             inner = ", ".join("%s: %s" % (json.dumps(k), json.dumps(v)) for k, v in val)
-            text = "{" + inner + "}"
+            rows.append("      %s: {%s}" % (json.dumps(key), inner))
         else:
-            text = json.dumps(val)
-        rows.append("  %s: %s" % (json.dumps(key), text))
-    return "{\n" + ",\n".join(rows) + "\n}\n"
+            head.append("%s: %s" % (json.dumps(key), _str(val)))
+    return "    {" + ", ".join(head) + ",\n" + ",\n".join(rows) + "\n    }"
+
+
+def _str(v):
+    # 日本語の名前を \uXXXX にしない（CPython の json.dumps は ASCII にする。MicroPython はそのまま）
+    if isinstance(v, str):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return json.dumps(v)
+
+
+def dumps_builtin():
+    return '{"layouts": [\n' + ",\n".join(_dumps_one(_builtin_pairs(b)) for b in BUILTIN) + "\n]}\n"
 
 
 def export_builtin(log=None):
-    """内蔵の配置をすべて /clock/layouts に書き出す。"""
-    for d in ("/sd/clock", DIR):
+    """内蔵の配置をすべて /config/clock_layouts.json に書き出す。"""
+    try:
+        os.mkdir("/sd/config")
+    except OSError:
+        pass
+    try:
+        with open(PATH + ".tmp", "w") as f:
+            f.write(dumps_builtin())
         try:
-            os.mkdir(d)
+            os.remove(PATH)
         except OSError:
             pass
-    for b in BUILTIN:
-        name = style_name(b.get("kind", "analog")) + "-" + b["name"]
-        path = "%s/%s.json" % (DIR, name)
-        try:
-            with open(path, "w") as f:
-                f.write(dumps(_builtin_pairs(b)))
-        except OSError as e:
-            print("clock: export", path, e)
+        os.rename(PATH + ".tmp", PATH)
+    except OSError as e:
+        print("clock: export", PATH, e)
+    forget()
     if log:
         log("layouts exported (%d)" % len(BUILTIN))
 
 
-def _listdir():
-    try:
-        return os.listdir(DIR)
-    except OSError:
-        return None
-
-
-def ensure(log=None):
-    """フォルダが無いか空なら、内蔵の配置を書き出す。"""
-    names = _listdir()
-    if not names:
-        export_builtin(log)
-
-
-# ---------------------------------------------------------------- 一覧
-
-
-def kind_of(lid):
-    """ファイルの名前（拡張子なし）の頭から、表示の種類。分からなければ None。"""
-    head = lid.split("-", 1)[0]
-    for k, name in STYLES:
-        if name == head and "-" in lid:
-            return k
-    return None
-
-
-def name_of(lid):
-    """設定画面に出す配置の名前（ファイルの名前の「-」より後ろ）。"""
-    return lid.split("-", 1)[1] if "-" in lid else lid
-
-
-def ids(kind=None):
-    """置いてある配置の名前（拡張子なし）。内蔵と同じ名前のものを内蔵の順に、残りは名前の順に並べる。"""
-    found = []
-    for n in _listdir() or ():
-        if n.startswith(".") or not n.lower().endswith(".json"):
-            continue
-        lid = n[:-5]
-        k = kind_of(lid)
-        if k is not None and (kind is None or k == kind):
-            found.append(lid)
-    order = [style_name(b.get("kind", "analog")) + "-" + b["name"] for b in BUILTIN]
-    head = [lid for lid in order if lid in found]
-    return head + sorted(lid for lid in found if lid not in head)
-
-
-def exists(lid):
-    try:
-        os.stat("%s/%s.json" % (DIR, lid))
-        return True
-    except OSError:
-        return False
-
-
 # ---------------------------------------------------------------- 読む
+
+_file = None  # (配置の dict の並び, ファイルの印) か LayoutError（読み直すまで覚えておく）
+
+
+def forget():
+    """読んだファイルを忘れる（書き直したかもしれないとき）。"""
+    global _file
+    _file = None
 
 
 def _sig(data):
@@ -294,31 +258,119 @@ def _shown(path):
     return path[3:] if path.startswith("/sd/") else path
 
 
+def _read():
+    """ファイルを読んで (配置の並び, 印)。無いときは ([], None)。壊れていたら LayoutError。"""
+    global _file
+    if _file is None:
+        try:
+            with open(PATH, "rb") as f:
+                data = f.read()
+        except OSError:
+            _file = ([], None)
+            return _file
+        try:
+            raw = json.loads(data.decode())
+            if not isinstance(raw, dict) or not isinstance(raw.get("layouts"), list):
+                raise ValueError('{"layouts": [...]} の形ではありません')
+            _file = ([d for d in raw["layouts"] if isinstance(d, dict)], _sig(data))
+        except (ValueError, UnicodeError) as e:
+            _file = LayoutError("%s が読めません（%s）" % (_shown(PATH), e))
+    if isinstance(_file, LayoutError):
+        raise _file
+    return _file
+
+
+def ensure(log=None):
+    """ファイルが無いか、配置が 1 つも無ければ、内蔵の配置を書き出す（壊れているときは書き直さない）。"""
+    try:
+        items, sig = _read()
+    except LayoutError:
+        return
+    if not items:
+        export_builtin(log)
+
+
+def _kind(d):
+    k = d.get("kind", "analog")
+    return k if k in ("analog", "digital", "words") else None
+
+
+def entries(kind=None):
+    """置いてある配置の [(id, 表示の種類, 名前)]（ファイルの順）。読めなければ []。"""
+    try:
+        items, sig = _read()
+    except LayoutError:
+        return []
+    out = []
+    seen = set()
+    for d in items:
+        lid = d.get("id")
+        k = _kind(d)
+        if not isinstance(lid, str) or not lid or lid in seen or k is None:
+            continue
+        seen.add(lid)
+        if kind is None or k == kind:
+            name = d.get("name")
+            out.append((lid, k, name if isinstance(name, str) and name else lid))
+    return out
+
+
+def ids(kind=None):
+    return [e[0] for e in entries(kind)]
+
+
+def _builtin_kind(lid):
+    for b in BUILTIN:
+        if b["id"] == lid:
+            return b.get("kind", "analog")
+    return None
+
+
+def kind_of(lid):
+    """配置 lid の表示の種類。ファイルが読めなければ内蔵の同じ id のもの。分からなければ None。"""
+    for e in entries():
+        if e[0] == lid:
+            return e[1]
+    return _builtin_kind(lid)
+
+
+def title(lid):
+    """設定画面に出す配置の名前。"""
+    for e in entries():
+        if e[0] == lid:
+            return e[2]
+    for b in BUILTIN:
+        if b["id"] == lid:
+            return b["name"]
+    return lid
+
+
 def load(lid):
     """配置を読んで、描くときの形（足りないところは既定で埋める）にする。壊れていたら LayoutError。"""
-    path = _shown("%s/%s.json" % (DIR, lid))
-    kind = kind_of(lid)
+    items, sig = _read()
+    where = "%s の「%s」" % (_shown(PATH), lid)
+    raw = None
+    for d in items:
+        if d.get("id") == lid:
+            raw = d
+            break
+    if raw is None:
+        raise LayoutError("%s に「%s」の配置がありません" % (_shown(PATH), lid))
+    kind = _kind(raw)
     if kind is None:
-        raise LayoutError("%s: 名前の頭が「アナログ-」「デジタル-」「言葉-」ではありません" % path)
-    try:
-        with open("%s/%s.json" % (DIR, lid), "rb") as f:
-            data = f.read()
-    except OSError as e:
-        raise LayoutError("%s が読めません（%s）" % (path, e))
-    try:
-        raw = json.loads(data.decode())
-    except (ValueError, UnicodeError) as e:
-        raise LayoutError("%s が JSON として読めません（%s）" % (path, e))
-    if not isinstance(raw, dict):
-        raise LayoutError("%s: 中身が {...} ではありません" % path)
+        raise LayoutError("%s: kind が analog / digital / words ではありません" % where)
     try:
         lay = normalize(raw, kind)
     except LayoutError as e:
-        raise LayoutError("%s: %s" % (path, e))
+        raise LayoutError("%s: %s" % (where, e))
     lay["id"] = lid
-    lay["name"] = name_of(lid)
-    lay["sig"] = _sig(data)
+    name = raw.get("name")
+    lay["name"] = name if isinstance(name, str) and name else lid
+    lay["sig"] = sig
     return lay
+
+
+# ---------------------------------------------------------------- 読む
 
 
 _COLORS = {"black": 0x000000, "white": 0xFFFFFF, "gray": 0x888888, "grey": 0x888888,
@@ -465,35 +517,20 @@ def normalize(raw, kind):
 
 
 def resolve(cfg, log=None):
-    """設定の配置（cfg["layout"]）を、置いてあるファイルの名前にする。変えたら True。
+    """設定の配置（cfg["layout"]）が置いてあるか確かめる。変えたら True。
 
-    前の版の id なら読み替え、ファイルが無ければ（フォルダが空なら内蔵を書き出してから）同じ表示の
-    最初の配置にする。読むのは名前だけで、中身が壊れているかは見ない（load で分かる）。
+    ファイルが無いか空なら内蔵の配置を書き出し、選んでいる配置が無ければ同じ表示の最初の配置にする。
+    ファイルが壊れていたら LayoutError（設定は変えない）。中身が正しいかは load で分かる。
     """
-    changed = False
     lid = cfg.get("layout") or ""
-    new = builtin_id(lid)
-    if new is not None:
-        lid = new
-        changed = True
-    rem = cfg.get("layouts")
-    if isinstance(rem, dict):
-        for k in list(rem):
-            n = builtin_id(rem[k])
-            if n is not None:
-                rem[k] = n
-                changed = True
-    if kind_of(lid) is not None and exists(lid):
-        cfg["layout"] = lid
-        return changed
-    ensure(log)  # フォルダが無いか空なら書き出す（書き出した中にあればそれを使う）
-    if kind_of(lid) is not None and exists(lid):
-        cfg["layout"] = lid
-        return True
+    _read()  # 壊れていれば LayoutError
+    ensure(log)
+    if lid in ids():
+        return False
     want = kind_of(lid) or "analog"
     cands = ids(want) or ids()
     if not cands:
-        raise LayoutError("%s に配置のファイル（アナログ-○○.json など）がありません" % _shown(DIR))
+        raise LayoutError("%s に配置がありません" % _shown(PATH))
     if log:
         log("layout %s not found, use %s" % (lid, cands[0]))
     cfg["layout"] = cands[0]

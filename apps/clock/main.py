@@ -17,7 +17,7 @@
 # USB をつないでいると電源が切れないので、起きたまま 1 分ごとに描き直す。このときは
 # 画面を触るかダイヤルを押すと設定画面になる。USB を抜くと、次の描き直しで電源が切れる。
 #
-# 配置は microSD の /clock/layouts/*.json から読む（layouts.py）。選んでいる配置のファイルが
+# 配置は microSD の /config/clock_layouts.json から読む（layouts.py）。ファイルか選んでいる配置が
 # 壊れていたら、エラーを出して設定画面に戻る。
 
 import time
@@ -147,7 +147,8 @@ def wait_until(utc):
 def prepare_layout(cfg):
     """描き始める前に配置のファイルを読む（microSD は画面と同じ SPI バス）。壊れていたら LayoutError。
 
-    ファイルが無ければ同じ表示の最初の配置にし、フォルダが空なら内蔵の配置を書き出す（layouts.resolve）。
+    ファイルが無いか空なら内蔵の配置を書き出し、選んでいる配置が無ければ同じ表示の最初の配置にする
+    （layouts.resolve）。
     """
     face.forget_layouts()  # 設定画面の間にファイルを書き直したかもしれない
     if L.resolve(cfg, power.log):
@@ -164,14 +165,14 @@ def layout_ok(cfg):
 
 
 def show_layout_error(e):
-    """配置のファイルが壊れていると知らせる。触るか時間切れで戻る（そのあと設定画面）。"""
+    """配置が壊れていると知らせる。触るか時間切れで戻る（そのあと設定画面）。"""
     power.log("layout error: %s" % e)
     face.set_rotation(False)
     con = Console(title="配置のエラー")
     con.print(str(e))
     con.print("")
     con.print("ファイルを直すか、設定画面の「配置」で別の配置を選んでください。")
-    con.print("フォルダ（/clock/layouts）を空にすると、内蔵の配置を書き出し直します。")
+    con.print("ファイル（/config/clock_layouts.json）を消すと、内蔵の配置を書き出し直します。")
     con.print("")
     con.print("触るとメニューに戻ります")
     power.feed()
@@ -326,6 +327,10 @@ def pick_layout(cfg):
     face.forget_layouts()  # ファイルを書き直したかもしれないので読み直す
     ids = L.ids(L.kind_of(cfg["layout"]) or "analog")
     if not ids:
+        try:
+            prepare_layout(cfg)
+        except L.LayoutError as e:
+            show_layout_error(e)  # ファイルごと壊れている
         return
     start, end = window(cfg, False)
     image = load_image(cfg)
@@ -337,7 +342,7 @@ def pick_layout(cfg):
         face.load_fonts(c)
         preview(c, start, end, image, overlay)
 
-    i = ui.pick(len(ids), index, show, lambda i: L.name_of(ids[i]),
+    i = ui.pick(len(ids), index, show, lambda i: L.title(ids[i]),
                 lambda i: bar_on_top(ids[i]), MENU_TIMEOUT_MS)
     if i is not None:
         set_layout(cfg, ids[i])
@@ -500,7 +505,7 @@ def settings(cfg):
             entries.append(("時計セイバーモードを終了する" if saver else "時計セイバーモードをオンにする", "saver"))
         entries += [
             ("表示: " + L.style_name(style), "style"),
-            ("配置: " + L.name_of(cfg["layout"]), "layout"),
+            ("配置: " + L.title(cfg["layout"]), "layout"),
         ]
         if words:
             entries += [
@@ -524,7 +529,7 @@ def settings(cfg):
         if saver:
             status.append("時計セイバーモード中（電源ボタンで時計）")
         if broken is not None:
-            status.append("配置のファイルが壊れています")
+            status.append("配置が壊れています（時計を始めると詳しく出ます）")
         i = ui.menu("時計", status, [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
         clean = False
         if i is None:
@@ -584,7 +589,7 @@ def main():
     # ランチャー・リーダーの時計ボタン（時計セイバーモード）で起動されたか。印は毎回消す
     saver_start = launcher.take_saver_start() if can_saver() else False
     if not core.resumed():
-        # 背景画像のフォルダが無ければ作る（端末ではフォルダを作れないため）。配置のフォルダが
+        # 背景画像のフォルダが無ければ作る（端末ではフォルダを作れないため）。配置のファイルが
         # 無いか空なら、内蔵の配置を書き出す。
         # アラームで起きたときは microSD に触らないよう、ランチャーから起動したときだけ
         C.make_image_dir()
