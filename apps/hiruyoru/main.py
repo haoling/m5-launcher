@@ -287,8 +287,10 @@ def flash(rect, label, arrow=None):
     """触ったボタンをすぐ反転して、押したことが分かるようにする。"""
     gfx.epd_mode("fastest")
     M5.Lcd.startWrite()
-    button(rect, label, True, True, arrow)
-    M5.Lcd.endWrite()
+    try:
+        button(rect, label, True, True, arrow)
+    finally:
+        M5.Lcd.endWrite()  # 途中で例外になっても画面を手放す（エラーを出せるように）
 
 
 def header(text):
@@ -435,20 +437,23 @@ class Game:
             clean_screen()
         gfx.epd_mode("quality")
         lcd.startWrite()
-        lcd.fillScreen(WHITE)
-        self.draw_header()
-        n = logic.N
-        for k in range(n + 1):
-            lcd.drawFastVLine(BX + k * CELL, BY, CELL * n, GRAY)
-            lcd.drawFastHLine(BX, BY + k * CELL, CELL * n, GRAY)
-        for k in range(1, 3):  # 外枠は太く
-            lcd.drawRect(BX - k, BY - k, CELL * n + 1 + 2 * k, CELL * n + 1 + 2 * k, BLACK)
-        for i in range(logic.CELLS):
-            self.draw_cell(i)
-        self.draw_msg()
-        self.draw_buttons()
-        self.draw_status()
-        lcd.endWrite()
+        try:
+            lcd.fillScreen(WHITE)
+            self.draw_header()
+            n = logic.N
+            for k in range(n + 1):
+                # UIFlow2 には drawFastVLine / drawFastHLine が無いので、幅 1 の fillRect で引く
+                lcd.fillRect(BX + k * CELL, BY, 1, CELL * n, GRAY)
+                lcd.fillRect(BX, BY + k * CELL, CELL * n, 1, GRAY)
+            for k in range(1, 3):  # 外枠は太く
+                lcd.drawRect(BX - k, BY - k, CELL * n + 1 + 2 * k, CELL * n + 1 + 2 * k, BLACK)
+            for i in range(logic.CELLS):
+                self.draw_cell(i)
+            self.draw_msg()
+            self.draw_buttons()
+            self.draw_status()
+        finally:
+            lcd.endWrite()  # 途中で例外になっても画面を手放す（エラーを出せるように）
 
     # ---- 動かす
 
@@ -492,15 +497,17 @@ class Game:
 
         gfx.epd_mode("fast")
         lcd.startWrite()
-        for i in dirty:
-            self.draw_cell(i)
-        self.draw_msg()
-        self.draw_buttons()
-        if self.done and not was_done:
-            set_cleared(self.st, self.idx)
-            self.draw_header()
-            self.draw_status()
-        lcd.endWrite()
+        try:
+            for i in dirty:
+                self.draw_cell(i)
+            self.draw_msg()
+            self.draw_buttons()
+            if self.done and not was_done:
+                set_cleared(self.st, self.idx)
+                self.draw_header()
+                self.draw_status()
+        finally:
+            lcd.endWrite()  # 途中で例外になっても画面を手放す（エラーを出せるように）
         self._save()
 
     def tap_cell(self, i):
@@ -619,22 +626,24 @@ def stage_list(st, total, current):
     while True:
         gfx.epd_mode("quality")
         lcd.startWrite()
-        lcd.fillScreen(WHITE)
-        header("ステージを選ぶ")
-        button(BACK, "もどる")
-        for n in range(page * L_PER, min(total, (page + 1) * L_PER)):
-            _list_tile(st, n, current)
-        f = gfx.font()
-        lcd.setFont(f)
-        lcd.setTextColor(GRAY, WHITE)
-        lcd.drawCenterString("黒: クリア済み　灰: 途中", W // 2, L_Y + L_TILE * L_ROWS + 14)
-        button(L_PREV, "前へ", enabled=page > 0, arrow="l")
-        button(L_NEXT, "次へ", enabled=page < pages - 1, arrow="r")
-        lcd.setTextColor(BLACK, WHITE)
-        lcd.drawCenterString("%d / %d" % (page + 1, pages), W // 2, ROW2_Y + (BTN_H - gfx.font_h(f)) // 2)
-        lcd.setTextColor(GRAY, WHITE)
-        lcd.drawCenterString("クリアしたステージ %d / %d" % (count_cleared(st), total), W // 2, STATUS_Y)
-        lcd.endWrite()
+        try:
+            lcd.fillScreen(WHITE)
+            header("ステージを選ぶ")
+            button(BACK, "もどる")
+            for n in range(page * L_PER, min(total, (page + 1) * L_PER)):
+                _list_tile(st, n, current)
+            f = gfx.font()
+            lcd.setFont(f)
+            lcd.setTextColor(GRAY, WHITE)
+            lcd.drawCenterString("黒: クリア済み　灰: 途中", W // 2, L_Y + L_TILE * L_ROWS + 14)
+            button(L_PREV, "前へ", enabled=page > 0, arrow="l")
+            button(L_NEXT, "次へ", enabled=page < pages - 1, arrow="r")
+            lcd.setTextColor(BLACK, WHITE)
+            lcd.drawCenterString("%d / %d" % (page + 1, pages), W // 2, ROW2_Y + (BTN_H - gfx.font_h(f)) // 2)
+            lcd.setTextColor(GRAY, WHITE)
+            lcd.drawCenterString("クリアしたステージ %d / %d" % (count_cleared(st), total), W // 2, STATUS_Y)
+        finally:
+            lcd.endWrite()  # 途中で例外になっても画面を手放す（エラーを出せるように）
         while True:
             ev = event()
             move = 0
