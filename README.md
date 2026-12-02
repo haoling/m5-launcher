@@ -69,6 +69,8 @@ tools/
   m5-inbox-send.py 受け取り箱へ PC からファイルを送る（送信ページのコマンド版）
   m5book-convert.py 本を .m5b に変換する（変換ページのコマンド版）
   make_sjis_table.py  リーダーの Shift_JIS 変換表（apps/reader/sjis.bin）を作る
+  make_queens_levels.py  クイーン置きのステージ（apps/queens/levels.bin）を作る
+  make_queens_images.py  クイーン置きの王冠の絵とアイコンを作る
   make_hiruyoru_stages.py  ひるよるのステージ（apps/hiruyoru/stages.txt）を作る
   make_hiruyoru_images.py  ひるよるの駒の既定の絵とアイコンを作る
 sdcard/config/     microSD に置く設定ファイルの例
@@ -202,7 +204,6 @@ microSD のファイルを一覧で見て、削除・別のフォルダへの移
 | リーダー | `/books` |
 | 時計 | `/clock`（ランチャーから起動したときだけ。アラームで起きたときは microSD に触らない） |
 | 受け取り箱 | 受け取る先（`/config/inbox.json` の `dest`。省略時は `/books`） |
-| ひるよる | `/hiruyoru`（駒の絵を差し替えるとき用） |
 
 ## ファイル（USB）（`web/files.html`）
 
@@ -296,9 +297,9 @@ Pages の「ファイル（USB）」ページで、USB でつないだ端末の 
 
 駒の絵の差し替え:
 
-- microSD の `/hiruyoru/a.jpg`（駒 A）と `/hiruyoru/b.jpg`（駒 B）を置くと、その絵を使います（PNG なら `a.png`・`b.png`）。無ければアプリに入っている `piece_a.jpg`・`piece_b.jpg`（`tools/make_hiruyoru_images.py` で作ったもの）を使います。
+- microSD の `/config/hiruyoru_s.jpg`（駒 A。既定は太陽）と `/config/hiruyoru_m.jpg`（駒 B。既定は月）を置くと、その絵を使います（拡張子は `.jpeg`・`.png` でもよい。片方だけでもよい）。無ければアプリに入っている `piece_a.jpg`・`piece_b.jpg`（`tools/make_hiruyoru_images.py` で作ったもの）を使います。
 - 大きさは自由で、64x64 に収まるように縮めて描きます（正方形で、64x64 か 128x128 くらいがきれいです）。M5Paper はグレースケールで描くので、2 つの駒は色ではなく濃さや形で見分けられるものにしてください。JPEG はベースラインにしてください（プログレッシブ JPEG は描けません）。Pages の「画像の変換ページ」（`image.html`）でも作れます。
-- アプリのフォルダ（`/apps/hiruyoru`）の絵を書き換えると、アプリが更新されたときに上書きされることがあるので、`/hiruyoru` に置いてください。
+- アプリのフォルダ（`/apps/hiruyoru`）の絵を書き換えると、アプリが更新されたときに上書きされることがあるので、`/config` に置いてください。
 
 ## マインスイーパ（`apps/mines`）
 
@@ -509,6 +510,34 @@ r["data"]          # url の応答（JSON なら読んだもの）。取れな�
 - Core2: A 前の画面（最初の画面なら終了）/ B 更新 / C 次の画面。画面の右半分・左半分を触っても次・前へ進みます。
 - url は時計と同じ形の JSON に、`detail=1` のとき次のものを足して返すこと（無ければその欄を出しません）: `days[].wind`（風）、`days[].ph`（`pops` のそれぞれが始まる時。0・6・12・18）、`days[].rel`（週間予報の信頼度）、`days[].loR` / `hiR`（最低・最高気温の幅 `[下, 上]`）、`normal`（平年の気温 `{"lo": 5.5, "hi": 13.4}`）。
 
+## クイーン置き（`apps/queens`、M5Paper 用）
+
+色エリアに分かれた盤面に、クイーンを置いていくパズルです。
+
+- それぞれの行・列・色エリアに、クイーンをちょうど 1 つずつ置きます。
+- クイーン同士は、斜めも含めて隣り合えません。
+- マスを 1 回触ると ×（置けない印）、もう 1 回でクイーン、もう 1 回で空に戻ります。なぞると、なぞった空きマスにまとめて × を付けます。ダイヤルを押し込むと 1 手戻します。
+- 下のボタン: 元に戻す / 最初から / おたすけ（入にすると、置いたクイーンのせいでもう置けないマスに点を出す）/ ヒント（間違ったクイーンや ×、次にクイーンが入るマスを枠で示す）。ルールに反したクイーンは、太枠と斜線で示します。
+- 色は電子ペーパーの灰色の濃さと縞で塗り分け、エリアの境目を太線にしています（隣り合うエリアは必ず違う塗りになります）。
+- ステージは 6×6〜10×10 の 500 面（`apps/queens/levels.bin`）。どれも答えが 1 つで、当てずっぽうをしなくても推理だけで解けるものです。大きさごとに易しい順に並べています。一覧の上のタブで大きさを選び、ダイヤルの上下でもページを送れます。クリアした面は黒く、途中の面は二重枠で出ます。
+- クリアの記録（いちばん速いタイム）と途中の盤面は microSD の `/config/queens.json` に残します。途中の盤面は、触ってから 3 秒経ったときと、ほかの面や一覧へ移るときに残すので、電源を切っても続きから遊べます（30 面まで）。途中の面があると、起動したときにその面から始まります。
+
+### クイーンの絵を入れ替える
+
+microSD の `/config/queens.jpg` に画像を置くと、王冠の代わりにその絵を使います（`/config/queens.png` でも構いません）。無ければアプリに入っている `queen.jpg`（王冠）を使います。
+
+- マスの大きさ（6×6 で 70 ドットくらい、10×10 で 40 ドットくらい）に縮めて描くので、128x128 くらいの正方形がおすすめです。正方形でなければ縦横比を保って真ん中に描きます。
+- 透明は使えないので、白地の絵にするとマスの上で白い四角になります。
+- プログレッシブ JPEG は描けません（そのときは同梱の王冠を使います）。Pages の「画像の変換ページ」（`image.html`）でベースライン JPEG にできます。
+
+### ステージを作り直す
+
+```bash
+python3 tools/make_queens_levels.py
+```
+
+`--counts 6:60,7:100,8:120,9:120,10:100`（大きさ:面数）と `--seed` で、面の数と並びを変えられます。同じ seed なら同じステージができます。王冠の絵とアイコンは `tools/make_queens_images.py` で作り直せます。
+
 ## microSD の中身
 
 ```
@@ -530,8 +559,10 @@ r["data"]          # url の応答（JSON なら読んだもの）。取れな�
 /config/phone.json       スマホ（Gadgetbridge）から取ってくる URL
 /config/clock_weather.json  時計がスマホ経由で取ってきた天気
 /config/weather.json     天気アプリがスマホ経由で取ってきた天気
+/config/queens.json      クイーン置きの記録と途中の盤面
+/config/queens.jpg       クイーン置きのクイーンの絵（省略可）
 /config/hiruyoru.json    ひるよるの進み具合（今のステージ・クリアしたステージ・途中の盤面）
-/hiruyoru/a.jpg・b.jpg   ひるよるの駒の絵（省略可。無ければアプリに入っている絵を使う）
+/config/hiruyoru_s.jpg・hiruyoru_m.jpg  ひるよるの駒の絵（省略可。無ければアプリに入っている絵を使う）
 /config/mines.json       マインスイーパの難しさと記録
 /gbprobe.log             Gadgetbridge 試験の記録
 /config/gbprobe.json     Gadgetbridge 試験の設定
