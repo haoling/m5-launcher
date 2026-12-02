@@ -271,8 +271,8 @@ class Board:
         x, y, w, h = self.edge_rect(e)
         cx = x + w // 2
         cy = y + h // 2
-        m = self.hb * 3 // 4
-        for d in (-1, 0, 1):
+        m = max(3, self.hb // 2)  # × の腕の長さ（帯の半分の幅の半分）
+        for d in (0, 1):  # 2 ドットの太さ
             lcd.drawLine(cx - m + d, cy - m, cx + m + d, cy + m, FG)
             lcd.drawLine(cx + m + d, cy - m, cx - m + d, cy + m, FG)
 
