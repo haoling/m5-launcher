@@ -25,8 +25,8 @@ from game import Game, region_colors
 
 SAVE_IDLE_MS = 3000  # 最後に触ってからこれだけ経ったら途中の盤面を残す
 CELL_MODE = "text"  # マスを描き直すときの電子ペーパーの更新モード（16 階調・点滅しない）
-# なぞって✕を付けている間の更新モード。いちばん速い白黒のモードで✕の線だけを描き、
-# 指を離したときに、なぞったマスを CELL_MODE できれいに描き直す
+# なぞって✕を付けている間の更新モード。いちばん速い白黒のモードでマスに黒と白の二重の枠だけを描き、
+# 指を離したときに、なぞったマスを CELL_MODE で✕に描き直す
 DRAG_MODE = "fastest"
 
 RULES = (
@@ -446,12 +446,12 @@ class App:
                     if g.mark(c, drag):
                         marked.append(c)
                 if marked:
-                    # 盤面の判定や状態の行は離したときにまとめてやり、ここでは✕の線だけを速く描く
+                    # 盤面の判定や状態の行と✕は離したときにまとめて描き、ここでは二重の枠だけを速く描く
                     gfx.epd_mode(DRAG_MODE)
                     M5.Lcd.startWrite()
                     try:
                         for c in marked:
-                            board.cross(c)
+                            board.drag_mark(c)
                     finally:
                         M5.Lcd.endWrite()
                 continue
