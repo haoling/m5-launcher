@@ -204,7 +204,6 @@ microSD のファイルを一覧で見て、削除・別のフォルダへの移
 | リーダー | `/books` |
 | 時計 | `/clock`（ランチャーから起動したときだけ。アラームで起きたときは microSD に触らない） |
 | 受け取り箱 | 受け取る先（`/config/inbox.json` の `dest`。省略時は `/books`） |
-| ひるよる | `/hiruyoru`（駒の絵を差し替えるとき用） |
 
 ## ファイル（USB）（`web/files.html`）
 
@@ -298,9 +297,9 @@ Pages の「ファイル（USB）」ページで、USB でつないだ端末の 
 
 駒の絵の差し替え:
 
-- microSD の `/hiruyoru/a.jpg`（駒 A）と `/hiruyoru/b.jpg`（駒 B）を置くと、その絵を使います（PNG なら `a.png`・`b.png`）。無ければアプリに入っている `piece_a.jpg`・`piece_b.jpg`（`tools/make_hiruyoru_images.py` で作ったもの）を使います。
+- microSD の `/config/hiruyoru_s.jpg`（駒 A。既定は太陽）と `/config/hiruyoru_m.jpg`（駒 B。既定は月）を置くと、その絵を使います（拡張子は `.jpeg`・`.png` でもよい。片方だけでもよい）。無ければアプリに入っている `piece_a.jpg`・`piece_b.jpg`（`tools/make_hiruyoru_images.py` で作ったもの）を使います。
 - 大きさは自由で、64x64 に収まるように縮めて描きます（正方形で、64x64 か 128x128 くらいがきれいです）。M5Paper はグレースケールで描くので、2 つの駒は色ではなく濃さや形で見分けられるものにしてください。JPEG はベースラインにしてください（プログレッシブ JPEG は描けません）。Pages の「画像の変換ページ」（`image.html`）でも作れます。
-- アプリのフォルダ（`/apps/hiruyoru`）の絵を書き換えると、アプリが更新されたときに上書きされることがあるので、`/hiruyoru` に置いてください。
+- アプリのフォルダ（`/apps/hiruyoru`）の絵を書き換えると、アプリが更新されたときに上書きされることがあるので、`/config` に置いてください。
 
 ## 受け取り箱（`apps/inbox` と `workers/inbox`）
 
@@ -539,7 +538,7 @@ python3 tools/make_queens_levels.py
 /config/queens.json      クイーン置きの記録と途中の盤面
 /config/queens.jpg       クイーン置きのクイーンの絵（省略可）
 /config/hiruyoru.json    ひるよるの進み具合（今のステージ・クリアしたステージ・途中の盤面）
-/hiruyoru/a.jpg・b.jpg   ひるよるの駒の絵（省略可。無ければアプリに入っている絵を使う）
+/config/hiruyoru_s.jpg・hiruyoru_m.jpg  ひるよるの駒の絵（省略可。無ければアプリに入っている絵を使う）
 /gbprobe.log             Gadgetbridge 試験の記録
 /config/gbprobe.json     Gadgetbridge 試験の設定
 ```
