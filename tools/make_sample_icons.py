@@ -89,3 +89,24 @@ d.rectangle([fx,fy,fx+5*S,fy+40*S],fill=W)
 d.polygon([(fx,fy),(fx,fy+22*S),(fx-26*S,fy+11*S)],fill=R)
 d.rectangle([fx-12*S,fy+38*S,fx+17*S,fy+44*S],fill=W)
 save(im,"apps/mines/icon.png")
+# blackjack: 緑の卓に、少し傾けて重ねた 2 枚のカード（A と、ハートの 10 の札）
+im,d=base((14,110,64)); B=(24,24,24); R=(208,24,24)
+def card(cx,cy,ang,draw_face):
+    w,h=52*S,74*S; layer=Image.new("RGBA",(N,N),(0,0,0,0)); ld=ImageDraw.Draw(layer)
+    x0,y0=N//2-w//2,N//2-h//2
+    ld.rounded_rectangle([x0,y0,x0+w,y0+h],radius=7*S,fill=W,outline=(60,60,60),width=2*S)
+    draw_face(ld,x0,y0,w,h)
+    layer=layer.rotate(ang,resample=Image.BICUBIC,center=(N//2,N//2),translate=(cx-N//2,cy-N//2))
+    im.paste(layer,(0,0),layer)
+def heart(ld,cx,cy,s,col):
+    r=s*26//100; oy=cy-s//2+r
+    ld.ellipse([cx-2*r+S,oy-r,cx+S,oy+r],fill=col); ld.ellipse([cx-S,oy-r,cx+2*r-S,oy+r],fill=col)
+    ld.polygon([(cx-2*r+S,oy+r//3),(cx+2*r-S,oy+r//3),(cx,cy+s//2)],fill=col)
+def spade(ld,cx,cy,s,col):
+    r=s*26//100; h=s//2; oy=cy+h-2*r
+    ld.polygon([(cx,cy),(cx-s//6,cy+h),(cx+s//6,cy+h)],fill=col)
+    ld.ellipse([cx-2*r+S,oy-r,cx+S,oy+r],fill=col); ld.ellipse([cx-S,oy-r,cx+2*r-S,oy+r],fill=col)
+    ld.polygon([(cx-2*r+S,oy-r//3),(cx+2*r-S,oy-r//3),(cx,cy-h)],fill=col)
+card(c-14*S,c+2*S,12,lambda ld,x,y,w,h:heart(ld,x+w//2,y+h//2,30*S,R))
+card(c+14*S,c-2*S,-10,lambda ld,x,y,w,h:spade(ld,x+w//2,y+h//2,34*S,B))
+save(im,"apps/blackjack/icon.png")
