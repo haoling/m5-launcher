@@ -77,8 +77,16 @@ class Browser:
         self.quit_btn = (s.w - s.margin // 2 - (bw if ui.PAPER else 56), by, bw if ui.PAPER else 56, bh)
         fh = s.footer_h - (24 if ui.PAPER else 6)
         fy = s.h - s.footer_h + (s.footer_h - fh) // 2
-        self.prev_btn = (s.margin, fy, bw, fh)
-        self.next_btn = (s.w - s.margin - bw, fy, bw, fh)
+        self.clean_btn = None
+        if ui.PAPER:
+            # Paper は「前へ」「次へ」を少し細くして、ページ番号の右に「画面をきれいにする」ボタンを置く
+            fbw = bw - 30
+            self.prev_btn = (s.margin, fy, fbw, fh)
+            self.next_btn = (s.w - s.margin - fbw, fy, fbw, fh)
+            self.clean_btn = (self.next_btn[0] - 12 - gfx.CLEAN_W, fy, gfx.CLEAN_W, fh)
+        else:
+            self.prev_btn = (s.margin, fy, bw, fh)
+            self.next_btn = (s.w - s.margin - bw, fy, bw, fh)
 
     def _draw(self, d, items, page, pages, mark):
         s = self.s
@@ -139,7 +147,11 @@ class Browser:
         ui.button(x, y, w, h, "次へ", page < pages - 1)
         f = ui.font(s.list_font)
         lcd.setTextColor(s.fg, s.bg)
-        lcd.drawCenterString("%d / %d" % (page + 1, pages), s.w // 2, y + (h - gfx.font_h(f)) // 2)
+        cx = s.w // 2
+        if self.clean_btn is not None:
+            cx = (self.prev_btn[0] + self.prev_btn[2] + self.clean_btn[0]) // 2  # 「前へ」とボタンの間
+            ui.draw_clean(self.clean_btn)
+        lcd.drawCenterString("%d / %d" % (page + 1, pages), cx, y + (h - gfx.font_h(f)) // 2)
         ui.end()
 
     def choose(self, d, mark=None):
@@ -178,6 +190,9 @@ class Browser:
                         if d != ROOT:
                             go = parent(d)
                             break
+                        continue
+                    if self.clean_btn is not None and _hit(self.clean_btn, x, y):
+                        ui.clean(lambda: self._draw(d, items, page, pages, mark))
                         continue
                     if _hit(self.prev_btn, x, y):
                         move = -1

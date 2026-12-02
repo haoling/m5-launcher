@@ -19,6 +19,7 @@
 #   画面右上の「記録」を触ると記録する / しないを切り替え、「終了」でランチャーへ戻る
 #   （Core2 は B の長押しでも戻る）。戻る前に「ケーブルを抜いてから」の確認を出す
 #   （ランチャーに戻ると、この端末の Port A に 5V が出るため）
+#   Paper は「記録」の左のキラキラのボタンで画面をきれいにする（塗り直して描き直す。受けた行はそのまま）
 
 import machine
 import os
@@ -62,9 +63,13 @@ lcd.setFont(FONT)
 LINE_H = gfx.font_h(FONT) + 2
 MARGIN = 8 if PAPER else 2
 HEAD_FONT = gfx.font(gfx.LARGE)
-HEAD_H = gfx.font_h(HEAD_FONT) + 6
+# Paper は見出しに「画面をきれいにする」ボタンを置くので、押しやすい高さにする
+HEAD_H = 56 if PAPER else gfx.font_h(HEAD_FONT) + 6
+HEAD_TY = (HEAD_H - gfx.font_h(HEAD_FONT)) // 2  # 見出しの字の上端
 QUIT_W = 80 if PAPER else 48  # 「終了」ボタンの幅
 REC_W = 112 if PAPER else 64  # 「記録」ボタンの幅
+CLEAN_W = gfx.CLEAN_W if PAPER else 0  # 「画面をきれいにする」ボタンの幅（Paper だけ）
+CLEAN_X = W - QUIT_W - REC_W - CLEAN_W - 8  # その左端（「記録」の左）
 ROWS = max(1, (H - HEAD_H - 2) // LINE_H)
 # 画面を描き直す最短の間隔（電子ペーパーは書き換えが遅いので、まとめて描く）
 REDRAW_MS = 1500 if PAPER else 80
@@ -278,20 +283,23 @@ def draw():
     lcd.setTextColor(BG, FG)
     state = "受信中" if follow else "見返し中"
     head = ("Grove ログ  " if PAPER else "") + "%s %d行" % (state, count)
-    lcd.drawString(gfx.fit(head, W - QUIT_W - REC_W - 8), 4, 3)
+    lcd.drawString(gfx.fit(head, W - QUIT_W - REC_W - (CLEAN_W + 8 if PAPER else 0) - 8), 4, HEAD_TY)
     # 「記録」ボタン（記録中は色を返して目立たせる）
     rx = W - QUIT_W - REC_W
     if record:
         lcd.fillRect(rx, 2, REC_W - 4, HEAD_H - 4, BG)
         lcd.setTextColor(FG, BG)
-        lcd.drawCenterString("記録中", rx + (REC_W - 4) // 2, 3)
+        lcd.drawCenterString("記録中", rx + (REC_W - 4) // 2, HEAD_TY)
     else:
         lcd.drawRect(rx, 2, REC_W - 4, HEAD_H - 4, BG)
         lcd.setTextColor(BG, FG)
-        lcd.drawCenterString("記録なし" if HAS_SD else "SDなし", rx + (REC_W - 4) // 2, 3)
+        lcd.drawCenterString("記録なし" if HAS_SD else "SDなし", rx + (REC_W - 4) // 2, HEAD_TY)
     lcd.setTextColor(BG, FG)
     lcd.drawRect(W - QUIT_W, 2, QUIT_W - 2, HEAD_H - 4, BG)
-    lcd.drawCenterString("終了", W - QUIT_W // 2 - 1, 3)
+    lcd.drawCenterString("終了", W - QUIT_W // 2 - 1, HEAD_TY)
+    if PAPER:
+        # 「画面をきれいにする」ボタン（見出しのほかのボタンに合わせて、黒地に白で描く）
+        gfx.clean_button(CLEAN_X, 2, CLEAN_W, HEAD_H - 4, BG, FG)
     # 本文
     lcd.fillRect(0, HEAD_H, W, H - HEAD_H, BG)
     lcd.setFont(FONT)
@@ -323,7 +331,7 @@ def clear():
 
 
 def touched():
-    """見出しのボタンを触ったら "quit" / "rec"、それ以外は None。"""
+    """見出しのボタンを触ったら "quit" / "rec" / "clean"（Paper だけ）、それ以外は None。"""
     if M5.Touch.getCount() <= 0:
         return None
     x = M5.Touch.getX()
@@ -337,6 +345,8 @@ def touched():
         return "quit"
     if x >= W - QUIT_W - REC_W - 4:
         return "rec"
+    if PAPER and x >= CLEAN_X - 2:
+        return "clean"
     return None
 
 
@@ -406,7 +416,7 @@ def confirm_quit():
     lcd.fillRect(0, 0, W, HEAD_H, FG)
     lcd.setFont(HEAD_FONT)
     lcd.setTextColor(BG, FG)
-    lcd.drawString("Grove ログ: 終了する前に", 4, 3)
+    lcd.drawString("Grove ログ: 終了する前に", 4, HEAD_TY)
     m = 16 if PAPER else 6
     warn_bg = 0x000000 if PAPER else 0xC00000
     lcd.setFont(FONT)
@@ -486,6 +496,9 @@ while True:
         quit_req = True
     if t == "rec":
         toggle_record()
+    if t == "clean":
+        # 受けた行はそのまま、塗り直して描き直す（その間に届いた分は UART の受け箱にたまる）
+        launcher.clean_screen(draw)
     if quit_req and confirm_quit():
         break
 

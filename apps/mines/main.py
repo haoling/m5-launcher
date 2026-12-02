@@ -10,7 +10,8 @@
 #
 # ボタン:
 #   Paper  画面下の「触ると: 開ける / 旗」「新しく」「メニュー」と右上の「終了」。
-#          ダイヤルの上・下で開ける / 旗を切り替え、押し込みでメニュー
+#          ダイヤルの上・下で開ける / 旗を切り替え、押し込みでメニュー。
+#          「終了」の左（メニューでは同じ所）に「画面をきれいにする」ボタン
 #   Core2  画面下の A: 開ける / 旗、B: 新しく、C: メニュー
 #
 # 難しさごとの一番速い記録を /config/mines.json に残す。
@@ -200,6 +201,11 @@ def fmt_time(sec):
 # ---------------------------------------------------------------- 描く部品
 
 
+def clean_rect():
+    """「画面をきれいにする」ボタンの位置（Paper のヘッダー、「終了」の左隣）。"""
+    return (T.w - 12 - 100 - 8 - gfx.CLEAN_W, 10, gfx.CLEAN_W, T.hdr - 23)
+
+
 def button(rect, label, inverted=False, enabled=True):
     lcd = M5.Lcd
     x, y, w, h = rect
@@ -291,7 +297,9 @@ class Game:
             self.btn_mode = (24, y, bw, T.ftr - 32)
             self.btn_new = (24 + bw + 12, y, bw, T.ftr - 32)
             self.btn_menu = (24 + (bw + 12) * 2, y, bw, T.ftr - 32)
-            self.btn_quit = (T.w - 12 - 120, 10, 120, T.hdr - 23)
+            # 「終了」は少し細くして、左隣に「画面をきれいにする」ボタンを置く
+            self.btn_quit = (T.w - 12 - 100, 10, 100, T.hdr - 23)
+            self.btn_clean = clean_rect()
 
     def neighbors(self, i):
         r, c = divmod(i, self.cols)
@@ -384,8 +392,10 @@ class Game:
         lcd.setFont(T.font)
         lcd.setTextColor(T.fg, T.bg)
         if PAPER:
-            lcd.drawString(self.header_text(), 20, (T.hdr - 3 - T.font_h) // 2)
+            text = gfx.fit(self.header_text(), self.btn_clean[0] - 8 - 20)
+            lcd.drawString(text, 20, (T.hdr - 3 - T.font_h) // 2)
             lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
+            gfx.clean_button(*self.btn_clean)
             button(self.btn_quit, "終了")
         else:
             lcd.drawString(self.header_text(), 4, (T.hdr - T.font_h) // 2)
@@ -592,6 +602,8 @@ class Game:
                         return ("menu",)
                     elif hit(x, y, self.btn_quit):
                         return ("quit",)
+                    elif hit(x, y, self.btn_clean):
+                        launcher.clean_screen(self.draw_all)
                 wait_release()
                 continue
             if k == "A":
@@ -611,7 +623,6 @@ class Game:
 
 def menu(st, current):
     """難しさを選ぶ。("level", n) / ("back",) / ("quit",) を返す。"""
-    lcd = M5.Lcd
     items = []
     for k, (name, cols, rows, mines) in enumerate(T.levels):
         best = st["best"].get(best_key(k))
@@ -627,7 +638,31 @@ def menu(st, current):
     small_y = top + len(items) * (bh + gap) + gap
     back = (pad, small_y, (T.w - pad * 3) // 2, bh)
     quit_ = (pad * 2 + back[2], small_y, back[2], bh)
+    clean = clean_rect() if PAPER else None
+    draw_menu(items, rects, back, quit_, clean, current)
+    wait_release()
+    while True:
+        ev = event()
+        if ev[0] == "B" or (not PAPER and ev[0] in ("A", "C")):
+            return ("back",)
+        if ev[0] in ("tap", "long"):
+            x, y = ev[1], ev[2]
+            for k, r in enumerate(rects):
+                if hit(x, y, r):
+                    return ("level", k)
+            if hit(x, y, back):
+                return ("back",)
+            if hit(x, y, quit_):
+                return ("quit",)
+            if clean and hit(x, y, clean):
+                launcher.clean_screen(lambda: draw_menu(items, rects, back, quit_, clean, current))
+                wait_release()
 
+
+def draw_menu(items, rects, back, quit_, clean, current):
+    """難しさを選ぶ画面を全部描く。"""
+    lcd = M5.Lcd
+    bh = back[3]
     gfx.epd_mode("quality")
     lcd.startWrite()
     lcd.fillScreen(T.bg)
@@ -636,6 +671,7 @@ def menu(st, current):
     if PAPER:
         lcd.drawString("難しさを選ぶ", 20, (T.hdr - 3 - T.font_h) // 2)
         lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
+        gfx.clean_button(*clean)
     else:
         lcd.drawString("難しさを選ぶ", 4, (T.hdr - T.font_h) // 2)
     for k, (name, sub) in enumerate(items):
@@ -671,20 +707,6 @@ def menu(st, current):
         lcd.setTextColor(T.sub, T.bg)
         lcd.drawCenterString("触る: 開ける　長押し: 旗　A: 切り替え", T.w // 2, T.h - T.ftr - 2)
     lcd.endWrite()
-    wait_release()
-    while True:
-        ev = event()
-        if ev[0] == "B" or (not PAPER and ev[0] in ("A", "C")):
-            return ("back",)
-        if ev[0] in ("tap", "long"):
-            x, y = ev[1], ev[2]
-            for k, r in enumerate(rects):
-                if hit(x, y, r):
-                    return ("level", k)
-            if hit(x, y, back):
-                return ("back",)
-            if hit(x, y, quit_):
-                return ("quit",)
 
 
 # ---------------------------------------------------------------- 入口

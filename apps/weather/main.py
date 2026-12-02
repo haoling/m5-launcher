@@ -6,7 +6,8 @@
 #
 # 操作:
 #   Paper: 上のタブ（日ごと / 週間 / 更新 / 終了）を触る。ダイヤルの上下でも画面を切り替え、
-#          押し込むと更新
+#          押し込むと更新。タブの右のキラキラのボタンで画面をきれいにする（塗り直して描き直す。
+#          取ってきている間は出さない）
 #   Core2: A 前の画面（最初の画面なら終了）/ B 更新 / C 次の画面
 #          画面は 今日 → 明日 → 明後日 → 週間
 
@@ -150,7 +151,8 @@ class App:
         draw.message(lines, y0, h)
 
     def draw_paper(self):
-        draw.tabs(PAPER_TABS, self.view)
+        # 取ってきている間は「画面をきれいにする」を受け付けないので、ボタンも出さない
+        draw.tabs(PAPER_TABS, self.view, not self.busy)
         y0 = T.hdr
         h = T.h - T.hdr - T.ftr
         days = self.days()
@@ -196,6 +198,11 @@ class App:
                 if ev[2] >= T.hdr:
                     return
                 i = draw.tab_at(ev[1], len(PAPER_TABS))
+                if i == "clean":
+                    launcher.clean_screen(self.draw)  # 今の画面を描き直す（天気と選んだ画面はそのまま）
+                    return
+                if i is None:
+                    return
             else:
                 i = {"A": 1 - self.view, "C": 1 - self.view, "B": 2}[ev]  # ダイヤル: 上下で切り替え・押して更新
             if i == 3:

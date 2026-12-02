@@ -8,6 +8,7 @@
 import gc
 import time
 
+import launcher
 import M5
 from launcher import gfx
 
@@ -168,6 +169,7 @@ class Reader:
         )
         self.bold = bool(state.get("bold"))
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
+        self.clean = False  # 次のページは画面全体を黒→白で塗り直してから描く（「画面をきれいにする」ボタン）
         self._next = None
         self._pre = None
         self._pre_prev = None
@@ -563,6 +565,11 @@ class Reader:
         g.setTextColor(s.sub, s.bg)
         y = (s.header_h - (3 if ui.PAPER else 0) - gfx.font_h(self.small)) // 2
         right = ui.power_rect()[0] - (16 if ui.PAPER else 6)
+        if ui.PAPER:
+            # 電源ボタンの左に「画面をきれいにする」ボタン（ランチャーと同じ並び）
+            r = ui.read_clean_rect()
+            right = r[0] - 16
+            ui.draw_clean(r, g)
         title = self.book.title or self.path.rsplit("/", 1)[-1]
         g.drawString(_fit(g, title, right - s.margin), s.margin, y)
         ui.draw_power(lcd=g)
@@ -657,9 +664,12 @@ class Reader:
         if not toc.supported(self.book):
             disabled.append(6)  # 目次は EPUB と .m5b だけ
         title = self.book.title or self.path.rsplit("/", 1)[-1]
-        i = ui.menu(title, items, disabled=disabled)
+        i = ui.menu(title, items, disabled=disabled, clean_back=True)
         self.full = True  # メニューを閉じたら、画面全体をきれいに描き直す（電子ペーパー）
-        if i == 1:
+        if i == ui.CLEAN:
+            # メニューの「画面をきれいにする」ボタン: 読書に戻り、黒→白で塗り直してからページを描く
+            self.clean = True
+        elif i == 1:
             self.set_font(smaller)
         elif i == 2:
             self.set_font(bigger)
@@ -739,7 +749,13 @@ class Reader:
             t1 = time.ticks_ms()
             pg = self.page()
             t2 = time.ticks_ms()
-            self.draw(pg)
+            if self.clean:
+                # 黒→白で塗り直した後は真っ白なので、白で消す書き換えはしない
+                self.clean = False
+                self.full = False
+                launcher.clean_screen(lambda: self.draw(pg))
+            else:
+                self.draw(pg)
             t3 = time.ticks_ms()
             # ここからは電子ペーパーが書き換わっている間（触っても次の操作はまだできない）に、
             # 次のページを先に割り、読んでいる位置を残す
@@ -776,6 +792,10 @@ class Reader:
                     self.save()
                     ui.power_off()
                     continue
+                if ev[0] == "tap" and pg is not None and pg.kind == "text" and ui.PAPER:
+                    if ui.read_clean_hit(ev[1], ev[2]):
+                        self.clean = True  # 同じページを、画面全体を塗り直してから描き直す
+                        break
                 t = _turn(ev)
                 if t is None:
                     continue
@@ -845,7 +865,10 @@ def view_images(d, name):
     lcd = M5.Lcd
     files = browser.image_files(d)
     i = files.index(name) if name in files else 0
-    while True:
+    clean = False  # 次は画面全体を黒→白で塗り直してから描く（メニューの「画面をきれいにする」ボタン）
+
+    def show():
+        """files[i] の画像を画面全体に描く（microSD は描き始める前に読む）。"""
         gc.collect()
         try:
             with open(d + "/" + files[i], "rb") as f:
@@ -867,6 +890,13 @@ def view_images(d, name):
                 print("reader: image", e)
             ui.end()
             data = None
+
+    while True:
+        if clean:
+            clean = False
+            launcher.clean_screen(show)
+        else:
+            show()
         # 再開できるよう、見ている画像を残す
         state.put("last", d + "/" + files[i])
         state.put("open", True)
@@ -880,8 +910,11 @@ def view_images(d, name):
                 k = ui.menu(
                     "%s（%d / %d）" % (files[i], i + 1, len(files)),
                     ["画像に戻る", "ファイル一覧へ", ("ランチャーへ", "電源を切る")],
+                    clean_back=True,
                 )
-                if k == 1:
+                if k == ui.CLEAN:
+                    clean = True  # 画像に戻り、塗り直してから描き直す
+                elif k == 1:
                     return "list", files[i]
                 if k == 2:
                     return "home", files[i]

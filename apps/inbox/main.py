@@ -3,6 +3,8 @@
 # Cloudflare Workers の受け取り箱（workers/inbox）に、この端末あてのファイルが届いていたら
 # 取り込み、箱から消して終わる（待ち受けはしない。届いたかどうかは、もう一度起動して確かめる）。
 # 画面の QR コードをスマホで読み取ると、この端末へ送る送信ページ（Pages の send.html）が開く。
+# Paper は、終わった後の画面で QR コードの右のキラキラのボタンを触ると、画面をきれいにする
+# （塗り直して、QR コードとログを描き直す。受け取りはやり直さない）。
 #
 # 設定（microSD の /sd/config/inbox.json。無くてもよい）:
 #   {
@@ -45,7 +47,8 @@ SEEN = "/sd/config/inbox_seen.json"  # 受け取った fid（KV の一覧が遅�
 # 送らずに済む。箱に同じものが届いていたら、受け取らずに消す。
 HASHES = "/sd/config/inbox_hashes.json"
 
-con = Console(title="受け取り箱")
+TITLE = "受け取り箱"
+con = Console(title=TITLE)
 
 
 # ---------------------------------------------------------------- ファイル操作
@@ -320,6 +323,19 @@ def draw_qr(conf):
     else:  # Paper（縦長）: 上に QR と端末 ID、下にログ
         size = min(w - 160, 360)
         x, y = (w - size) // 2, top + 8
+    paint_qr(url, format_id(conf["id"]), x, y, size)
+    if w <= h:
+        con.top = y + size + 10 + id_h + 8
+        # Paper は、最後の画面で「画面をきれいにする」ボタンを QR コードの右に出す。描き直すときのために覚えておく
+        QR.update(url=url, id=format_id(conf["id"]), x=x, y=y, size=size)
+    con.rows = max(1, (con.h - con.top) // con.line_h)
+    con.lines = []
+    print("send:", url)
+
+
+def paint_qr(url, id_text, x, y, size):
+    """QR コードと、その下の端末 ID を描く。"""
+    lcd = M5.Lcd
     # 液晶は背景が黒いので、白い余白（クワイエットゾーン）ごと描く
     lcd.fillRect(x - 6, y - 6, size + 12, size + 12, 0xFFFFFF)
     lcd.setTextColor(0x000000, 0xFFFFFF)
@@ -330,14 +346,77 @@ def draw_qr(conf):
         lcd.setFont(gfx.font())
         lcd.drawString("QR なし", x + 4, y + 4)
     # 手で打つ人のために、端末 ID を QR コードの下に出す
-    lcd.setFont(font)
+    lcd.setFont(gfx.font(gfx.LARGE))
     lcd.setTextColor(con.fg, con.bg)
-    lcd.drawCenterString(format_id(conf["id"]), x + size // 2, y + size + 10)
-    if w <= h:
-        con.top = y + size + 10 + id_h + 8
-    con.rows = max(1, (con.h - con.top) // con.line_h)
-    con.lines = []
-    print("send:", url)
+    lcd.drawCenterString(id_text, x + size // 2, y + size + 10)
+
+
+# ---------------------------------------------------------------- 画面をきれいにする（Paper）
+
+QR = {}  # Paper で描いた QR コードの URL・端末 ID・位置（draw_qr が入れる）
+
+
+def clean_rect():
+    """「画面をきれいにする」ボタンの (x, y, w, h)。QR コードの右の空き。"""
+    return con.w - gfx.CLEAN_W - 8, QR["y"], gfx.CLEAN_W, 72
+
+
+def redraw_all():
+    """最後の画面（見出し・QR コード・端末 ID・ログ・ボタン）を画面全体に描き直す。
+    microSD は読まない（画面と同じ SPI バスなので）。"""
+    lcd = M5.Lcd
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    try:
+        lcd.fillScreen(con.bg)
+        # 見出し（Console と同じ描き方）
+        title_h = gfx.font_h(con.title_font) + 6
+        lcd.fillRect(0, 0, con.w, title_h, con.fg)
+        lcd.setFont(con.title_font)
+        lcd.setTextColor(con.bg, con.fg)
+        lcd.drawString(gfx.fit(TITLE, con.w - 8), 4, (title_h - lcd.fontHeight()) // 2)
+        paint_qr(QR["url"], QR["id"], QR["x"], QR["y"], QR["size"])
+        lcd.setFont(con.font)
+        lcd.setTextColor(con.fg, con.bg)
+        for i, line in enumerate(con.lines):
+            lcd.drawString(line, con.margin, con.top + i * con.line_h)
+        gfx.clean_button(*clean_rect())
+    finally:
+        lcd.endWrite()
+    gfx.epd_mode("fast")
+
+
+def wait_end(timeout_ms):
+    """ボタンか画面を触るまで待つ（Console.wait_input と同じ）。ただし「画面をきれいにする」ボタンを
+    触ったときは、塗り直して描き直し、続けて待つ（待つ時間はそこから数え直す）。"""
+    lcd = M5.Lcd
+    lcd.startWrite()
+    try:
+        gfx.clean_button(*clean_rect())
+    finally:
+        lcd.endWrite()
+    cx, cy, cw, ch = clean_rect()
+    start = time.ticks_ms()
+    while M5.Touch.getCount() > 0:
+        M5.update()
+        time.sleep_ms(20)
+    while True:
+        M5.update()
+        if M5.BtnA.wasPressed() or M5.BtnB.wasPressed() or M5.BtnC.wasPressed():
+            return
+        if M5.Touch.getCount() > 0:
+            x, y = M5.Touch.getX(), M5.Touch.getY()
+            if not (cx <= x < cx + cw and cy <= y < cy + ch):
+                return
+            launcher.clean_screen(redraw_all)
+            # 触ったままの指で戻ってしまわないよう、離されるまで待つ
+            while M5.Touch.getCount() > 0:
+                M5.update()
+                time.sleep_ms(20)
+            start = time.ticks_ms()
+        if time.ticks_diff(time.ticks_ms(), start) > timeout_ms:
+            return
+        time.sleep_ms(20)
 
 
 def set_last_line(text):
@@ -736,4 +815,7 @@ while time.ticks_diff(time.ticks_ms(), _t0) < 500:
     time.sleep_ms(20)
 # QR コードと端末 ID を見ながらペアリングできるよう、少し長めに画面を残す
 con.print("押す/触るとランチャーへ戻ります")
-con.wait_input(timeout_ms=60000)
+if QR:
+    wait_end(60000)  # Paper: QR コードの右の「画面をきれいにする」ボタンだけは戻らずに描き直す
+else:
+    con.wait_input(timeout_ms=60000)

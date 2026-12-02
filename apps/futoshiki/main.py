@@ -11,7 +11,7 @@
 #   │  （決まりに反しているときの説明・ヒント）│
 #   │ [1][2][3][4][5][消す]       │
 #   │ [メモ][元に戻す][ヒント][最初から]│
-#   │ [◀ 前]    [一覧]    [次 ▶] │
+#   │ [◀ 前] [一覧] [※] [次 ▶]   │ ← ※: 画面をきれいにする（キラキラの絵。残像を消す）
 #   │ クリアしたステージ 12 / 400   │
 #   └───────────────────────────┘
 #
@@ -54,7 +54,12 @@ STAGES = "stages.txt"
 _ROW2_W = (BOARD_W - 3 * 8) // 4
 MEMO, UNDO, HINT, RESET = [(MARGIN + k * (_ROW2_W + 8), ROW2_Y, _ROW2_W, BTN_H) for k in range(4)]
 _ROW3_W = 162
-PREV, LIST, NEXT = [(x, ROW3_Y, _ROW3_W, BTN_H) for x in (MARGIN, (W - _ROW3_W) // 2, W - MARGIN - _ROW3_W)]
+# 「前」「一覧」「次」の間に「画面をきれいにする」ボタンを置く（3 つは少し細くする）
+_NAV_W = (BOARD_W - gfx.CLEAN_W - 3 * 8) // 3  # 138
+PREV = (MARGIN, ROW3_Y, _NAV_W, BTN_H)
+LIST = (MARGIN + _NAV_W + 8, ROW3_Y, _NAV_W, BTN_H)
+NEXT = (W - MARGIN - _NAV_W, ROW3_Y, _NAV_W, BTN_H)
+CLEAN = (LIST[0] + _NAV_W + 8, ROW3_Y, gfx.CLEAN_W, BTN_H)
 
 
 def _font(*names):
@@ -401,6 +406,7 @@ class Game:
         button(PREV, "前", enabled=self.idx > 0, arrow="l")
         button(LIST, "一覧")
         button(NEXT, "次", inverted=self.done and self.idx < self.total - 1, enabled=self.idx < self.total - 1, arrow="r")
+        gfx.clean_button(*CLEAN)
 
     def draw_status(self):
         lcd = M5.Lcd
@@ -643,6 +649,8 @@ class Game:
                 elif hit(x, y, LIST):
                     flash(LIST, "一覧")
                     return ("list",)
+                elif hit(x, y, CLEAN):
+                    launcher.clean_screen(self.draw_all)
 
 
 # ---------------------------------------------------------------- ステージ一覧
@@ -655,8 +663,10 @@ L_X = (W - L_TILE * L_COLS) // 2
 TAB_Y = HEADER_H + 12
 TAB_W = (BOARD_W - 3 * 8) // 4
 L_Y = TAB_Y + BTN_H + 12
-L_PREV = (MARGIN, ROW3_Y, _ROW3_W + 20, BTN_H)
-L_NEXT = (W - MARGIN - _ROW3_W - 20, ROW3_Y, _ROW3_W + 20, BTN_H)
+L_PREV = (MARGIN, ROW3_Y, _ROW3_W, BTN_H)
+L_NEXT = (W - MARGIN - _ROW3_W, ROW3_Y, _ROW3_W, BTN_H)
+# 「前へ」「次へ」の間に、ページ番号と「画面をきれいにする」ボタンを並べる
+L_CLEAN = (L_NEXT[0] - 12 - gfx.CLEAN_W, ROW3_Y, gfx.CLEAN_W, BTN_H)
 BACK = QUIT
 
 
@@ -691,7 +701,9 @@ def stage_list(st, total, current):
     starts = size_starts(total)
     tabs = _tabs(starts)
     lcd = M5.Lcd
-    while True:
+
+    def draw_page():
+        """今のページの一覧を全部描く。"""
         first = page * L_PER
         gfx.epd_mode("quality")
         lcd.startWrite()
@@ -712,11 +724,17 @@ def stage_list(st, total, current):
             button(L_PREV, "前へ", enabled=page > 0, arrow="l")
             button(L_NEXT, "次へ", enabled=page < pages - 1, arrow="r")
             lcd.setTextColor(BLACK, WHITE)
-            lcd.drawCenterString("%d / %d" % (page + 1, pages), W // 2, ROW3_Y + (BTN_H - gfx.font_h(f)) // 2)
+            px = (L_PREV[0] + L_PREV[2] + L_CLEAN[0]) // 2
+            lcd.drawCenterString("%d / %d" % (page + 1, pages), px, ROW3_Y + (BTN_H - gfx.font_h(f)) // 2)
+            gfx.clean_button(*L_CLEAN)
             lcd.setTextColor(GRAY, WHITE)
             lcd.drawCenterString("クリアしたステージ %d / %d" % (count_cleared(st), total), W // 2, STATUS_Y)
         finally:
             lcd.endWrite()  # 途中で例外になっても画面を手放す（エラーを出せるように）
+
+    while True:
+        first = page * L_PER
+        draw_page()
         while True:
             ev = event()
             move = 0
@@ -731,6 +749,9 @@ def stage_list(st, total, current):
                 if hit(x, y, BACK):
                     flash(BACK, "もどる")
                     return None
+                if hit(x, y, L_CLEAN):
+                    launcher.clean_screen(draw_page)
+                    continue
                 if hit(x, y, L_PREV):
                     move = -1
                 elif hit(x, y, L_NEXT):

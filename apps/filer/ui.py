@@ -5,6 +5,7 @@
 
 import time
 
+import launcher
 import M5
 from launcher import gfx
 
@@ -182,51 +183,71 @@ def menu(title, items, disabled=(), note=None):
     items の 1 つが (ラベル, ラベル) のような tuple なら、その行は横に並べる。
     番号は横に並べたものも 1 つずつ数える。disabled の番号のボタンは薄く出して選べなくする。
     note（行のリスト）を渡すと、タイトルの下に小さく出す。
+    Paper では、ヘッダーの右に「画面をきれいにする」ボタンを出す。
     """
     s = screen()
-    lcd = M5.Lcd
-    begin("quality")
-    lcd.fillScreen(s.bg)
-    f = font(s.list_font)
-    lcd.setTextColor(s.fg, s.bg)
-    lcd.drawCenterString(gfx.fit(title, s.w - 16), s.w // 2, (s.header_h - gfx.font_h(f)) // 2)
-    lcd.fillRect(0, s.header_h - 2, s.w, 2, s.fg)
-    gap = 16 if PAPER else 5
-    y0 = s.header_h + gap
-    if note:
-        f = font(s.small_font)
-        lh = gfx.font_h(f) + (8 if PAPER else 3)
-        lcd.setTextColor(s.sub, s.bg)
-        for line in note:
-            for row in gfx.wrap(line, s.w - s.margin * 2):
-                lcd.drawString(row, s.margin, y0)
-                y0 += lh
-        y0 += gap
-    bh = 80 if PAPER else 30
-    avail = s.h - y0
-    while len(items) * (bh + gap) > avail and bh > 20:
-        bh -= 2
-    bx = s.margin * 2 if PAPER else s.margin
-    bw = s.w - bx * 2
     rects = []
     labels = []
-    for row, item in enumerate(items):
-        y = y0 + row * (bh + gap)
-        cols = item if isinstance(item, tuple) else (item,)
-        cw = (bw - gap * (len(cols) - 1)) // len(cols)
-        for k, label in enumerate(cols):
-            x = bx + k * (cw + gap)
-            n = len(labels)
-            button(x, y, cw, bh, label, n not in disabled)
-            rects.append((x, y, cw, bh))
-            labels.append(label)
-    end()
+    clean = None
+    if PAPER:
+        ch = s.header_h - 16
+        clean = (s.w - s.margin // 2 - gfx.CLEAN_W, (s.header_h - ch) // 2, gfx.CLEAN_W, ch)
+
+    def draw():
+        lcd = M5.Lcd
+        rects.clear()
+        labels.clear()
+        begin("quality")
+        lcd.fillScreen(s.bg)
+        f = font(s.list_font)
+        lcd.setTextColor(s.fg, s.bg)
+        tw = s.w - 16
+        if clean:  # 右の「画面をきれいにする」ボタンと重ならないよう、真ん中に寄せた幅にする
+            tw = (clean[0] - 8 - s.w // 2) * 2
+        lcd.drawCenterString(gfx.fit(title, tw), s.w // 2, (s.header_h - gfx.font_h(f)) // 2)
+        lcd.fillRect(0, s.header_h - 2, s.w, 2, s.fg)
+        if clean:
+            gfx.clean_button(*clean)
+        gap = 16 if PAPER else 5
+        y0 = s.header_h + gap
+        if note:
+            f = font(s.small_font)
+            lh = gfx.font_h(f) + (8 if PAPER else 3)
+            lcd.setTextColor(s.sub, s.bg)
+            for line in note:
+                for row in gfx.wrap(line, s.w - s.margin * 2):
+                    lcd.drawString(row, s.margin, y0)
+                    y0 += lh
+            y0 += gap
+        bh = 80 if PAPER else 30
+        avail = s.h - y0
+        while len(items) * (bh + gap) > avail and bh > 20:
+            bh -= 2
+        bx = s.margin * 2 if PAPER else s.margin
+        bw = s.w - bx * 2
+        for row, item in enumerate(items):
+            y = y0 + row * (bh + gap)
+            cols = item if isinstance(item, tuple) else (item,)
+            cw = (bw - gap * (len(cols) - 1)) // len(cols)
+            for k, label in enumerate(cols):
+                x = bx + k * (cw + gap)
+                n = len(labels)
+                button(x, y, cw, bh, label, n not in disabled)
+                rects.append((x, y, cw, bh))
+                labels.append(label)
+        end()
+
+    draw()
     wait_release()
     while True:
         ev = event()
         if ev[0] == "B":
             return None
         if ev[0] in ("tap", "long"):
+            if clean and hit(clean, ev[1], ev[2]):
+                launcher.clean_screen(draw)
+                wait_release()
+                continue
             for i, r in enumerate(rects):
                 if i not in disabled and hit(r, ev[1], ev[2]):
                     gfx.epd_mode("fastest")
