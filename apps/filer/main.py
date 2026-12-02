@@ -83,7 +83,7 @@ def open_in_reader(path):
     save_json(CONF, {"dir": d, "mark": path.rsplit("/", 1)[-1]})
     ui.message(["リーダーで開きます…"])
     launcher.set_resume(READER_ID)
-    launcher.home()  # 再起動して、ランチャーの画面を出さずにリーダーが起動する
+    launcher.home(None)  # 再起動して、ランチャーの画面を出さずにリーダーが起動する（「リーダーで開きます…」は出してある）
 
 
 # ---------------------------------------------------------------- 削除

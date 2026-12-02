@@ -805,7 +805,7 @@ def restart_for(path):
     state.save()
     ui.message(["メモリが足りないので、", "再起動して開き直します"], path.rsplit("/", 1)[-1])
     launcher.set_resume("reader")
-    launcher.home()
+    launcher.home(None)  # 「再起動して開き直します」を出してあるので重ねない
 
 
 def read_book(path):
