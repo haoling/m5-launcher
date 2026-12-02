@@ -201,3 +201,72 @@ export async function rebootDevice(repl) {
   await repl.send("import machine\nmachine.reset()");
   await sleep(300);
 }
+
+// microSD を /sd に用意する（ランチャーが付けていればそのまま、無ければ付ける）。
+// ピンは device/installer.py の _SD_PINS と同じ
+const SD_MOUNT = `
+import os
+def _sd():
+    if 'sd' in os.listdir('/'):
+        return True
+    import M5, machine
+    b = M5.getBoard()
+    if b == M5.BOARD.M5StackCore2:
+        pins = dict(sck=18, miso=38, mosi=23, cs=4)
+    elif b == M5.BOARD.M5Paper:
+        pins = dict(sck=14, miso=13, mosi=12, cs=4)
+    else:
+        return False
+    for slot in (2, 3):
+        try:
+            os.mount(machine.SDCard(slot=slot, width=1, freq=20000000, **pins), '/sd')
+            return True
+        except Exception:
+            pass
+    return False
+print(_sd())
+`;
+
+async function ensureSd(repl) {
+  const ok = (await repl.exec(SD_MOUNT)).trim();
+  if (ok !== "True") throw new Error("microSD が見つかりません（挿さっているか確かめてください）");
+}
+
+// microSD のファイルを書き込む。path は /sd から始める（例: /sd/config/wifi.json）
+export async function writeSdFile(repl, path, data, log) {
+  log("端末に接続中…");
+  await repl.enter();
+  await repl.exec(HELPERS);
+  await ensureSd(repl);
+  const parts = path.split("/").slice(1, -1); // ["sd", "config"]
+  for (let i = 2; i <= parts.length; i++) await repl.exec(`_mk(${py("/" + parts.slice(0, i).join("/"))})`);
+  log(`書き込み中: ${path}`);
+  const tmp = path + ".tmp";
+  await repl.exec(`_f = open(${py(tmp)}, 'wb')`);
+  for (let i = 0; i < data.length; i += 768) {
+    await repl.exec(`_f.write(binascii.a2b_base64(${py(toBase64(data.subarray(i, i + 768)))}))`);
+  }
+  await repl.exec("_f.close()");
+  const want = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  const got = (await repl.exec(`_sha(${py(tmp)})`)).trim();
+  if (got !== want) throw new Error("書き込んだ中身が一致しません（もう一度試してください）");
+  await repl.exec(`_mv(${py(tmp)}, ${py(path)})`);
+}
+
+// microSD のファイルを読む。無ければ null
+export async function readSdFile(repl, path, log) {
+  log("端末に接続中…");
+  await repl.enter();
+  await repl.exec(HELPERS);
+  await ensureSd(repl);
+  const out = (
+    await repl.exec(
+      `try:\n    _f = open(${py(path)}, 'rb')\nexcept OSError:\n    print('-')\nelse:\n    print(binascii.b2a_base64(_f.read()).decode().strip())\n    _f.close()\n`,
+    )
+  ).trim();
+  if (out === "-") return null;
+  const bin = atob(out.replace(/\s+/g, ""));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}

@@ -13,6 +13,9 @@
   #term-out { height: 380px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 12px 0 10px; background: #0f1317; color: #d7dde3; border-color: #0f1317; }
   #term-form { display: flex; gap: 8px; }
   #term-form input { flex: 1; font-family: var(--mono); }
+  .wifi-net { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 8px; }
+  .wifi-net input { width: 100%; min-width: 0; }
+  @media (max-width: 560px) { .wifi-net { grid-template-columns: 1fr auto; } .wifi-net .pw { grid-column: 1; } }
 </style>
 </head>
 <body>
@@ -40,7 +43,7 @@
   <section>
     <h2>ファームを書き込む</h2>
     <p>UIFlow2（MicroPython）に起動用の小さなファイルを入れたファームです。ランチャー本体は入っておらず、初めて起動したときに Wi-Fi で取ってきます。</p>
-    <p class="note info">先に、Wi-Fi の設定（<code>/config/wifi.json</code>）を書いた microSD を挿しておいてください。書き方は<a href="./#start">はじめかた</a>にあります。</p>
+    <p class="note info">先に、Wi-Fi の設定（<code>/config/wifi.json</code>）を書いた microSD を挿しておいてください。書き方は<a href="./#start">はじめかた</a>にあります（下の「<a href="#wifi">Wi-Fi の設定</a>」で作ることもできます）。</p>
     <div class="grid" id="devices">
       <div class="card device-card" data-device="core2">
         <h3>M5Core2</h3>
@@ -74,6 +77,30 @@
         </ul>
       </div>
     </details>
+  </section>
+
+  <section id="wifi">
+    <h2>Wi-Fi の設定</h2>
+    <div class="card">
+      <p>microSD の <code>/config/wifi.json</code> を作ります。USB でつないだ端末の microSD へ直接書き込むか、ダウンロードしてパソコンで microSD に入れてください。いくつか並べると、上から順に試します。</p>
+      <div id="wifi-nets"></div>
+      <div class="row" style="margin-bottom:12px">
+        <button class="btn sub small" id="wifi-add">＋ アクセスポイントを足す</button>
+        <label class="muted"><input type="checkbox" id="wifi-show"> パスワードを見せる</label>
+      </div>
+      <details class="plain">
+        <summary>できあがる wifi.json</summary>
+        <pre id="wifi-preview"></pre>
+      </details>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="wifi-write">USB で端末の microSD に書き込む</button>
+        <button class="btn sub" id="wifi-download">ダウンロード</button>
+        <button class="btn sub small" id="wifi-read">端末から読み込む</button>
+        <label class="muted"><input type="checkbox" id="wifi-reboot" checked> 書き込んだら再起動する</label>
+      </div>
+      <p class="muted">ファームを書き込んだ後の端末なら、ランチャーやアプリが動いていても書き込めます（止めてから書きます）。シリアルポートを使うソフトは閉じておいてください。入力した内容はこのブラウザの外へは送りません。</p>
+      <pre class="log" id="wifi-log" hidden></pre>
+    </div>
   </section>
 
   <section>
@@ -115,7 +142,7 @@
 </div></footer>
 
 <script type="module">
-  import { RawRepl, updateLauncher, rebootDevice } from "./flash-update.js";
+  import { RawRepl, updateLauncher, rebootDevice, writeSdFile, readSdFile } from "./flash-update.js";
   import { flashFirmware } from "./flasher.js";
   import { SerialTerminal } from "./terminal.js";
 
@@ -210,6 +237,148 @@
         document.getElementById("fwinfo").textContent = `ファームの版: ${info.version}`;
       }
     });
+
+  // ---- Wi-Fi の設定 ----
+  const wifiNets = document.getElementById("wifi-nets");
+  const wifiPreview = document.getElementById("wifi-preview");
+  const wifiShow = document.getElementById("wifi-show");
+  const wifiLog = makeLogger(document.getElementById("wifi-log"));
+
+  function addNet(net = {}) {
+    const row = document.createElement("div");
+    row.className = "wifi-net";
+    row.innerHTML =
+      '<input type="text" class="ssid" placeholder="SSID（Wi-Fi の名前）" autocomplete="off" spellcheck="false">' +
+      '<input class="pw" placeholder="パスワード" autocomplete="new-password" spellcheck="false">' +
+      '<button class="btn sub small" title="消す">消す</button>';
+    const [ssid, pw, del] = row.children;
+    pw.type = wifiShow.checked ? "text" : "password";
+    ssid.value = net.ssid || "";
+    pw.value = net.password || "";
+    ssid.addEventListener("input", renderWifi);
+    pw.addEventListener("input", renderWifi);
+    del.addEventListener("click", () => {
+      row.remove();
+      if (!wifiNets.children.length) addNet();
+      renderWifi();
+    });
+    wifiNets.appendChild(row);
+    renderWifi();
+  }
+
+  function wifiConf() {
+    const nets = [...wifiNets.children]
+      .map((r) => ({ ssid: r.querySelector(".ssid").value.trim(), password: r.querySelector(".pw").value }))
+      .filter((n) => n.ssid);
+    if (!nets.length) return null;
+    return nets.length === 1 ? nets[0] : { networks: nets };
+  }
+
+  function wifiJson() {
+    const conf = wifiConf();
+    return conf ? JSON.stringify(conf, null, 2) + "\n" : null;
+  }
+
+  function renderWifi() {
+    const json = wifiJson();
+    wifiPreview.textContent = json ? json.replace(/("password": )"(?:[^"\\]|\\.)*"/g, (m, k) => (wifiShow.checked ? m : k + '"••••"')) : "（SSID を入れてください）";
+    document.getElementById("wifi-download").disabled = !json;
+    const w = document.getElementById("wifi-write");
+    w.dataset.unavailable = json ? "" : "1";
+    w.disabled = !json || busy || !hasSerial;
+  }
+
+  function loadWifi(conf) {
+    wifiNets.innerHTML = "";
+    const nets = (conf && (conf.networks || [conf])) || [];
+    for (const n of nets) addNet(n);
+    if (!nets.length) addNet();
+  }
+
+  wifiShow.addEventListener("change", () => {
+    for (const el of wifiNets.querySelectorAll(".pw")) el.type = wifiShow.checked ? "text" : "password";
+    renderWifi();
+  });
+  document.getElementById("wifi-add").addEventListener("click", () => addNet());
+  document.getElementById("wifi-download").addEventListener("click", () => {
+    const json = wifiJson();
+    if (!json) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+    a.download = "wifi.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  // ポートを開いて raw REPL で作業する（終わったら閉じる）
+  async function withRepl(logPre, fn) {
+    const port = await pickPort();
+    if (!port) return;
+    setBusy(true);
+    logPre.textContent = "";
+    let repl;
+    try {
+      await port.open({ baudRate: 115200 });
+      repl = new RawRepl(port.readable, port.writable);
+      await fn(repl);
+    } catch (e) {
+      wifiLog("失敗: " + e.message);
+    } finally {
+      if (repl) await repl.release();
+      try {
+        await port.close();
+      } catch (e) {
+        /* 閉じ済み */
+      }
+      setBusy(false);
+      renderWifi();
+    }
+  }
+
+  const wifiLogPre = document.getElementById("wifi-log");
+  const wifiWrite = document.getElementById("wifi-write");
+  const wifiRead = document.getElementById("wifi-read");
+  wifiWrite.dataset.needsPort = "1";
+  wifiRead.dataset.needsPort = "1";
+  wifiRead.disabled = !hasSerial;
+
+  wifiWrite.addEventListener("click", () => {
+    const json = wifiJson();
+    if (!json) return;
+    withRepl(wifiLogPre, async (repl) => {
+      await writeSdFile(repl, "/sd/config/wifi.json", new TextEncoder().encode(json), wifiLog);
+      wifiLog("書き込みました（/config/wifi.json）");
+      if (document.getElementById("wifi-reboot").checked) {
+        wifiLog("再起動します");
+        await rebootDevice(repl);
+      } else {
+        await repl.write("\x02"); // raw REPL を抜ける（端末は止まったまま）
+        wifiLog("端末は止まったままです。使うときは再起動してください");
+      }
+    });
+  });
+
+  wifiRead.addEventListener("click", () => {
+    withRepl(wifiLogPre, async (repl) => {
+      const data = await readSdFile(repl, "/sd/config/wifi.json", wifiLog);
+      await repl.write("\x02");
+      if (!data) {
+        wifiLog("microSD に /config/wifi.json はありません");
+        return;
+      }
+      let conf;
+      try {
+        conf = JSON.parse(new TextDecoder().decode(data));
+      } catch (e) {
+        wifiLog("/config/wifi.json を読めませんでした（JSON の書き方が正しくありません）");
+        return;
+      }
+      loadWifi(conf);
+      wifiLog("読み込みました。端末は止まったままなので、終わったら再起動してください");
+    });
+  });
+
+  loadWifi(null);
 
   // ---- ランチャーだけ更新 ----
   const updateBtn = document.getElementById("update-btn");
