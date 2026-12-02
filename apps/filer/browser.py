@@ -12,10 +12,12 @@
 #
 # Core2 のボタン: A 前のページ / B 上のフォルダ / C 次のページ
 # Paper のダイヤル: 上 前のページ / 押し込み 上のフォルダ / 下 次のページ
+# Paper では、下の段の「次へ」の左に「画面をきれいにする」ボタンを置く
 
 import os
 import time
 
+import launcher
 import M5
 from launcher import gfx
 
@@ -101,15 +103,21 @@ class Browser:
         self.quit_btn = (s.w - s.margin // 2 - bw, by, bw, bh)
         fh = s.footer_h - (24 if ui.PAPER else 6)
         fy = s.h - s.footer_h + (s.footer_h - fh) // 2
+        # Paper は「前へ」「次へ」を少し細くして、「次へ」の左隣に「画面をきれいにする」ボタンを置く
         if pick:
-            fw = 120 if ui.PAPER else 64
+            fw = 100 if ui.PAPER else 64
         else:
-            fw = 180 if ui.PAPER else 80
+            fw = 150 if ui.PAPER else 80
         self.prev_btn = (s.margin, fy, fw, fh)
         self.next_btn = (s.w - s.margin - fw, fy, fw, fh)
         gap = 12 if ui.PAPER else 6
         mx = s.margin + fw + gap
-        self.here_btn = (mx, fy, s.w - mx * 2, fh)
+        if ui.PAPER:
+            self.clean_btn = (self.next_btn[0] - gap - gfx.CLEAN_W, fy, gfx.CLEAN_W, fh)
+            self.here_btn = (mx, fy, self.clean_btn[0] - gap - mx, fh)
+        else:
+            self.clean_btn = None
+            self.here_btn = (mx, fy, s.w - mx * 2, fh)
 
     def _items(self, d):
         items = entries(d, self.pick)
@@ -183,7 +191,12 @@ class Browser:
         else:
             f = ui.font(s.list_font)
             lcd.setTextColor(s.fg, s.bg)
-            lcd.drawCenterString("%d / %d" % (page + 1, pages), s.w // 2, y + (h - gfx.font_h(f)) // 2)
+            cx = s.w // 2
+            if self.clean_btn:  # ページ番号は「前へ」と「画面をきれいにする」ボタンの間に出す
+                cx = (self.prev_btn[0] + self.prev_btn[2] + self.clean_btn[0]) // 2
+            lcd.drawCenterString("%d / %d" % (page + 1, pages), cx, y + (h - gfx.font_h(f)) // 2)
+        if self.clean_btn:
+            gfx.clean_button(*self.clean_btn)
         ui.end()
 
     def choose(self, d, mark=None):
@@ -227,6 +240,10 @@ class Browser:
                         if d != ROOT:
                             go = parent(d)
                             break
+                        continue
+                    if self.clean_btn and ui.hit(self.clean_btn, x, y):
+                        launcher.clean_screen(lambda: self._draw(d, items, page, pages, mark))  # noqa: B023 その場で呼ぶ
+                        ui.wait_release()
                         continue
                     if ui.hit(self.prev_btn, x, y):
                         move = -1
