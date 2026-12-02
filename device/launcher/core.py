@@ -443,6 +443,56 @@ def home(msg=_AUTO):
     machine.reset()
 
 
+def clean_screen(redraw=None):
+    """画面全体をきれいにする（「画面をきれいにする」ボタン用。gfx.clean_button で描く）。
+
+    電子ペーパーの画面全体を黒→白で塗り直して残像を消してから、
+    - redraw（引数なしの関数）を渡したら、それを呼んで今の画面を描き直す。アプリの状態はそのまま。
+    - 渡さなければ、今のアプリを起動し直す（M5.begin で画面の制御チップも初期化し直す）。
+      アプリが残していない状態は失われるので、途中の状態が大事なアプリは redraw を渡すこと。
+      保存しておきたいものがあれば、呼ぶ前に保存しておく。
+    """
+    from . import gfx
+
+    gfx.flash()
+    if redraw is not None:
+        redraw()
+        return
+    import machine
+
+    if _current_app:
+        _set_nvs("relaunch", _current_app["id"])
+    grove_flush()
+    machine.reset()
+
+
+def _set_nvs(key, value):
+    import esp32
+
+    nvs = esp32.NVS(_NVS_NS)
+    if value:
+        nvs.set_blob(key, value.encode())
+    else:
+        try:
+            nvs.erase_key(key)
+        except OSError:
+            return
+    nvs.commit()
+
+
+def take_relaunch():
+    """clean_screen で起動し直すアプリの id を返し、記録は消す。無ければ None。"""
+    import esp32
+
+    buf = bytearray(64)
+    try:
+        n = esp32.NVS(_NVS_NS).get_blob("relaunch", buf)
+    except OSError:
+        return None
+    _set_nvs("relaunch", None)
+    return buf[:n].decode() or None
+
+
 def _resume_pending():
     try:
         import esp32

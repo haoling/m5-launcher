@@ -194,6 +194,9 @@ class App:
                     tab, page = t, 0
                     self.draw_list(tab, page)
                 continue
+            if draw.hit(x, y, self.list_clean_x(), draw.PAGER_Y, gfx.CLEAN_W, draw.TOOL_H):
+                launcher.clean_screen(lambda: self.draw_list(tab, page))
+                continue
             pages = self.pages(tab)
             if draw.hit(x, y, 16, draw.PAGER_Y, 170, draw.TOOL_H) and page > 0:
                 page -= 1
@@ -206,6 +209,10 @@ class App:
             i = self.stage_at(tab, page, x, y)
             if i is not None:
                 return i
+
+    def list_clean_x(self):
+        """一覧の「画面をきれいにする」ボタンの左端（「次」ボタンの左隣）。"""
+        return draw.W - 186 - 12 - gfx.CLEAN_W
 
     def pages(self, tab):
         cnt = self.levels.groups[tab][2]
@@ -271,8 +278,11 @@ class App:
                 draw.arrow_button(16, draw.PAGER_Y, 170, draw.TOOL_H, True, "前")
             if page < pages - 1:
                 draw.arrow_button(draw.W - 186, draw.PAGER_Y, 170, draw.TOOL_H, False, "次")
+            # 「前」「次」の間に、ページ番号と「画面をきれいにする」ボタンを並べる
             th = gfx.font_h(draw.font())
-            draw.text("%d / %d" % (page + 1, pages), draw.W // 2, draw.PAGER_Y + (draw.TOOL_H - th) // 2)
+            cx = self.list_clean_x()
+            draw.text("%d/%d" % (page + 1, pages), (186 + cx) // 2, draw.PAGER_Y + (draw.TOOL_H - th) // 2)
+            gfx.clean_button(cx, draw.PAGER_Y, gfx.CLEAN_W, draw.TOOL_H)
         finally:
             lcd.endWrite()
 
@@ -328,7 +338,10 @@ class App:
                     return k
             return None
 
-        nav_w = (draw.W - 16 * 2 - 20) // 2
+        # 「前の面」と「次の面」の間に「画面をきれいにする」ボタンを置く
+        nav_w = (draw.W - 16 * 2 - 16 * 2 - gfx.CLEAN_W) // 2
+        clean_x = 16 + nav_w + 16
+        next_x = clean_x + gfx.CLEAN_W + 16
 
         def draw_all():
             lcd = M5.Lcd
@@ -342,7 +355,8 @@ class App:
                 if i > 0:
                     draw.arrow_button(16, draw.NAV_Y, nav_w, draw.NAV_H, True, "前の面")
                 if i < len(lv) - 1:
-                    draw.arrow_button(16 + nav_w + 20, draw.NAV_Y, nav_w, draw.NAV_H, False, "次の面")
+                    draw.arrow_button(next_x, draw.NAV_Y, nav_w, draw.NAV_H, False, "次の面")
+                gfx.clean_button(clean_x, draw.NAV_Y, gfx.CLEAN_W, draw.NAV_H)
                 draw_tools()
             finally:
                 lcd.endWrite()
@@ -477,10 +491,13 @@ class App:
                         ctx["start"] = time.ticks_ms()
                         draw_all()
                         continue
+                    if draw.hit(x, y, clean_x, draw.NAV_Y, gfx.CLEAN_W, draw.NAV_H):
+                        launcher.clean_screen(draw_all)
+                        continue
                     if i > 0 and draw.hit(x, y, 16, draw.NAV_Y, nav_w, draw.NAV_H):
                         keep()
                         return "game", i - 1
-                    if i < len(lv) - 1 and draw.hit(x, y, 16 + nav_w + 20, draw.NAV_Y, nav_w, draw.NAV_H):
+                    if i < len(lv) - 1 and draw.hit(x, y, next_x, draw.NAV_Y, nav_w, draw.NAV_H):
                         keep()
                         return "game", i + 1
                     k = tool_at(x, y)

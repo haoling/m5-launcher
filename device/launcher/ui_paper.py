@@ -1,7 +1,7 @@
 # m5-launcher: M5Paper 用の画面（540x960、縦向き）
 #
 #   ┌───────────────────────────┐
-#   │ M5 Launcher     87%  [⏻] │ ← ヘッダー。右端は電源ボタン
+#   │ M5 Launcher  87% [✦] [⏻] │ ← ヘッダー。右端は電源ボタン、その左は「画面をきれいにする」
 #   ├───────────────────────────┤
 #   │ ┌─────┐ ┌─────┐ ┌─────┐   │
 #   │ │icon │ │icon │ │icon │   │
@@ -53,6 +53,9 @@ PWR_W = 64
 PWR_H = 52
 PWR_X = W - 12 - PWR_W
 PWR_Y = (HEADER_H - 3 - PWR_H) // 2
+# 「画面をきれいにする」ボタン（電源ボタンの左）。黒→白で塗り直して今のページを描き直す
+CLEAN_W = PWR_W
+CLEAN_X = PWR_X - 12 - CLEAN_W
 SHUTDOWN_IMAGE = core.SD_MOUNT + "/config/shutdown.jpg"
 POWER_HOLD_PIN = 2  # M5Paper の電源保持ピン
 WAKE_PIN = 38  # ダイヤルの押し込み
@@ -68,7 +71,8 @@ def _header(text=None):
     lcd.drawString(text or "M5 Launcher", 20, y)
     bat = gfx.battery()
     if bat is not None:
-        lcd.drawRightString("%d%%" % bat, PWR_X - 16, y)
+        lcd.drawRightString("%d%%" % bat, CLEAN_X - 16, y)
+    gfx.clean_button(CLEAN_X, PWR_Y, CLEAN_W, PWR_H)
     _power_button()
     lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
 
@@ -107,6 +111,10 @@ def _power_button(fg=BLACK, bg=WHITE):
 def _hit_power(x, y):
     # 小さいボタンなので、ヘッダーの右端は少し広めに反応させる
     return _hit(x, y, PWR_X - 12, 0, W - PWR_X + 12, HEADER_H)
+
+
+def _hit_clean(x, y):
+    return _hit(x, y, CLEAN_X - 8, 0, CLEAN_W + 8, HEADER_H)  # 右は電源ボタンの反応する所まで
 
 
 def _shutdown(direct=False):
@@ -317,6 +325,9 @@ def run(apps, dev, sd_ok):
     if not apps:
         _empty(sd_ok)
         x, y = _wait_touch()
+        while x != "btn" and _hit_clean(x, y):
+            core.clean_screen(lambda: _empty(sd_ok))
+            x, y = _wait_touch()
         if x != "btn" and _hit_power(x, y):
             _shutdown()
         core.home("microSD を読み直します…")
@@ -343,6 +354,9 @@ def run(apps, dev, sd_ok):
                 print("launcher: saver", app["id"])
                 app["resume"] = True
                 return app
+            move = 0
+        elif _hit_clean(x, y):
+            core.clean_screen(lambda: _page(apps, page, pages))
             move = 0
         elif _hit(x, y, PREV_X, BTN_Y, BTN_W, BTN_H):
             move = -1
