@@ -51,6 +51,13 @@ LAYOUTS = (
      "band": (640, 0, 320, 540), "date": ("mid", 800, 340, "c"), "bat": (940, 500, "r"), "bat_max": 2},
     {"id": "land_corner", "name": "横向き・右下に小さく", "land": True, "dial": (840, 425, 100), "nums": None,
      "date": ("small", 940, 270, "r"), "bat": (20, 500, "l")},
+    {"id": "land_r", "name": "横向き・右に寄せる", "land": True, "dial": (750, 195, 180), "nums": "all",
+     "date": ("small", 750, 400, "c"), "bat": (750, 504, "c"), "bat_max": 1},
+    {"id": "land_l", "name": "横向き・左に寄せる", "land": True, "dial": (210, 195, 180), "nums": "all",
+     "date": ("small", 210, 400, "c"), "bat": (210, 504, "c"), "bat_max": 1},
+    {"id": "land_top", "name": "横向き・上に帯", "land": True, "dial": (100, 90, 76), "nums": None,
+     "band": (0, 0, 960, 180), "date": ("mid", 200, 30, "l"), "bat": (940, 140, "r"), "bat_max": 1,
+     "bat_short": True},
     # デジタル: hour は時の数字 (x, y, 高さ, 寄せ)、ruler は分の目盛り (x, y, 幅, 高さ)
     {"id": "d_center", "kind": "digital", "name": "標準", "hour": (270, 110, 280, "c"),
      "ruler": (40, 450, 460, 56), "date": ("big", 270, 640, "c"), "bat": (520, 920, "r")},
@@ -61,6 +68,13 @@ LAYOUTS = (
      "date": ("mid", 270, 640, "l"), "bat": (520, 920, "r"), "bat_max": 1},
     {"id": "d_land", "kind": "digital", "name": "横向き", "land": True, "hour": (60, 60, 280, "l"),
      "ruler": (60, 390, 840, 50), "date": ("big", 730, 90, "c"), "bat": (940, 500, "r"), "bat_max": 1},
+    {"id": "d_land_r", "kind": "digital", "name": "横向き・右に寄せる", "land": True, "hour": (746, 40, 180, "c"),
+     "ruler": (576, 280, 340, 44), "date": ("small", 746, 400, "c"), "bat": (746, 504, "c"), "bat_max": 1},
+    {"id": "d_land_l", "kind": "digital", "name": "横向き・左に寄せる", "land": True, "hour": (214, 40, 180, "c"),
+     "ruler": (44, 280, 340, 44), "date": ("small", 214, 400, "c"), "bat": (214, 504, "c"), "bat_max": 1},
+    {"id": "d_land_top", "kind": "digital", "name": "横向き・上に帯", "land": True, "band": (0, 0, 960, 180),
+     "hour": (24, 20, 140, "l"), "ruler": (300, 30, 360, 44), "date": ("small", 480, 132, "c"),
+     "bat": (940, 140, "r"), "bat_max": 1, "bat_short": True},
     # 言葉: words は言葉を書く欄 (x, y, 幅, 高さ, 寄せ, 字の倍率)
     {"id": "w_center", "kind": "words", "name": "標準", "words": (20, 170, 500, 320, "c", 3),
      "date": ("big", 270, 620, "c"), "bat": (520, 920, "r")},
@@ -80,6 +94,15 @@ LAYOUTS = (
     {"id": "w_land_band", "kind": "words", "name": "横向き・下に帯", "land": True, "band": (0, 360, 960, 180),
      "words": (16, 372, 560, 156, "l", 3), "date": ("small", 940, 392, "r"), "bat": (940, 500, "r"),
      "bat_max": 1, "bat_short": True},
+    {"id": "w_land_r", "kind": "words", "name": "横向き・右に寄せる", "land": True,
+     "words": (560, 40, 380, 320, "c", 3), "date": ("small", 750, 400, "c"), "bat": (750, 504, "c"),
+     "bat_max": 1},
+    {"id": "w_land_l", "kind": "words", "name": "横向き・左に寄せる", "land": True,
+     "words": (20, 40, 380, 320, "c", 3), "date": ("small", 210, 400, "c"), "bat": (210, 504, "c"),
+     "bat_max": 1},
+    {"id": "w_land_top", "kind": "words", "name": "横向き・上に帯", "land": True, "band": (0, 0, 960, 180),
+     "words": (16, 12, 560, 156, "l", 3), "date": ("small", 940, 32, "r"), "bat": (940, 140, "r"),
+     "bat_max": 1, "bat_short": True},
 )
 
 # 今日の天気の行（weather.py）を描く場所。日付のそばに置く。
@@ -92,10 +115,13 @@ LAYOUTS = (
 WEATHER_POS = {
     "center": "below", "date_top": "below", "big": (270, 770, "c"), "band": (520, 650, "r"),
     "corner": "above", "landscape": "below", "land_left": "below", "land_big": (8, 8, "l", 2),
-    "land_band": (620, 500, "r"), "land_corner": "above",
+    "land_band": (620, 500, "r"), "land_corner": "above", "land_r": "below", "land_l": "below",
+    "land_top": (940, 40, "r"),
     "d_center": "below", "d_top": "below", "d_band": (520, 560, "r"), "d_land": "below",
+    "d_land_r": "below", "d_land_l": "below", "d_land_top": (940, 24, "r", 2),
     "w_center": "below", "w_band": (520, 862, "r"), "w_top": "below", "w_big": "notes",
     "w_corner": "above", "w_land": "below", "w_land_left": "below", "w_land_band": "below",
+    "w_land_r": "below", "w_land_l": "below", "w_land_top": "below",
 }
 WEATHER_GAP = 20  # 日付との間（WEATHER_PAD より広くして、塗り直す四角が日付にかからないように）
 WEATHER_PAD = 16  # 白い板（14）と縁取り（2）の分
@@ -660,6 +686,8 @@ def _background(lay, look, x, y, w, h, g=None):
         _fill_clipped(bx, by, bw, bh, WHITE, *clip)
         if by > 0:
             _fill_clipped(bx, by, bw, 3, BLACK, *clip)  # 下の帯なら上の縁に線
+        elif by + bh < (540 if lay.get("land") else 960):
+            _fill_clipped(bx, by + bh - 3, bw, 3, BLACK, *clip)  # 上の帯なら下の縁に線
         if bx > 0:
             _fill_clipped(bx, by, 3, bh, BLACK, *clip)  # 右の帯なら左の縁に線
 
