@@ -1,0 +1,7 @@
+{
+  "name": "ひるよる",
+  "description": "マスを2種類の駒で埋めるパズル",
+  "version": 1,
+  "devices": ["paper"],
+  "order": 40
+}
