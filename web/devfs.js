@@ -1,0 +1,347 @@
+// USB シリアル（Web Serial）でつないだ端末のファイルを、MicroPython の raw REPL 経由で読み書きする。
+// files.html（ファイルの読み書き）が使う。つなぎ方そのもの（RawRepl）は flash-update.js にある。
+//
+// 端末側には、つないだときに小さな関数（_ls・_rd など）を一度だけ送っておき、あとはそれを呼ぶ。
+// ファイルの中身は base64 にしてやりとりする。書き込むときは「<名前>.tmp」に書いて sha256 を
+// 確かめてから本来の名前に置き換えるので、途中で切れても元のファイルは残る。
+
+import { RawRepl, toBase64, ensureSd, rebootDevice } from "./flash-update.js";
+
+// 1 回に送る・受け取る量（base64 にする前のバイト数）
+const WRITE_CHUNK = 2048;
+const READ_CHUNK = 6144;
+
+// Python の文字列にする。JSON の文字列は（\uXXXX も含めて）そのまま Python の文字列として読める
+const py = (s) => JSON.stringify(s);
+
+// RawRepl は受けたバイトを 1 文字ずつの文字列にしているので、UTF-8 として読み直す
+function utf8(s) {
+  return new TextDecoder().decode(Uint8Array.from(s, (c) => c.charCodeAt(0)));
+}
+
+function fromBase64(s) {
+  const bin = atob(s.replace(/\s+/g, ""));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function sha256hex(data) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// 端末で使う関数。MicroPython でも CPython でも動くように書く（試験は CPython で行う）
+const HELPERS = `
+import os, binascii, hashlib, json
+def _j(x):
+    print(json.dumps(x))
+def _kind(p):
+    try:
+        return 'd' if os.stat(p)[0] & 0x4000 else 'f'
+    except OSError:
+        return '-'
+def _ls(d):
+    out = []
+    for n in os.listdir(d):
+        p = ('' if d == '/' else d) + '/' + n
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        isd = st[0] & 0x4000 != 0
+        out.append([n, 1 if isd else 0, 0 if isd else st[6], int(st[8])])
+    _j(out)
+def _df(p):
+    try:
+        s = os.statvfs(p)
+        _j([s[1] * s[2], s[1] * s[4]])
+    except Exception:
+        _j(None)
+def _size(p):
+    try:
+        st = os.stat(p)
+    except OSError:
+        _j(None)
+        return
+    _j(-1 if st[0] & 0x4000 else st[6])
+def _ro(p):
+    global _f
+    _f = open(p, 'rb')
+def _rn(n):
+    print(binascii.b2a_base64(_f.read(n)).decode().strip())
+def _wo(p):
+    global _f
+    _f = open(p, 'wb')
+def _ww(s):
+    _f.write(binascii.a2b_base64(s))
+def _fc():
+    global _f
+    try:
+        _f.close()
+    except Exception:
+        pass
+    _f = None
+def _sha(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        while True:
+            b = f.read(4096)
+            if not b:
+                break
+            h.update(b)
+    print(binascii.hexlify(h.digest()).decode())
+def _mkp(p):
+    cur = ''
+    for part in p.split('/')[1:]:
+        cur += '/' + part
+        if _kind(cur) == '-':
+            os.mkdir(cur)
+def _mv(a, b):
+    if _kind(b) == 'f':
+        os.remove(b)
+    os.rename(a, b)
+def _ren(a, b):
+    if _kind(b) != '-':
+        print('exists')
+        return
+    os.rename(a, b)
+    print('ok')
+def _mkdir(p):
+    if _kind(p) != '-':
+        print('exists')
+        return
+    os.mkdir(p)
+    print('ok')
+def _rm(p):
+    n = 1
+    if _kind(p) == 'd':
+        for name in os.listdir(p):
+            n += _rm(p + '/' + name)
+        os.rmdir(p)
+    else:
+        os.remove(p)
+    return n
+def _board():
+    try:
+        import M5
+        b = M5.getBoard()
+        if b == M5.BOARD.M5StackCore2:
+            return 'core2'
+        if b == M5.BOARD.M5Paper:
+            return 'paper'
+    except Exception:
+        pass
+    return 'unknown'
+def _apps():
+    apps = {}
+    for where, base in (('flash', '/flash/apps'), ('sd', '/sd/apps')):
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for n in names:
+            if n.startswith('.'):
+                continue
+            try:
+                with open(base + '/' + n + '/app.json') as f:
+                    m = json.load(f)
+            except Exception:
+                continue
+            if not isinstance(m, dict):
+                continue
+            i = m.get('id') or n
+            apps[i] = {'id': i, 'name': m.get('name', n), 'description': m.get('description', ''),
+                       'order': m.get('order', 100), 'hidden': m.get('hidden') is True,
+                       'devices': m.get('devices'), 'where': where}
+    _j({'board': _board(), 'apps': list(apps.values())})
+`;
+
+// 端末の Python の例外を、分かる言葉にする
+const ERRNO = {
+  2: "見つかりません",
+  5: "読み書きに失敗しました（microSD を挿し直してみてください）",
+  13: "書き込めない場所です",
+  17: "同じ名前のものがあります",
+  20: "フォルダではありません",
+  21: "フォルダです",
+  28: "空きが足りません",
+  39: "フォルダが空ではありません",
+};
+
+export function friendlyError(e) {
+  const msg = String((e && e.message) || e);
+  const last = msg.trim().split(/\r?\n/).pop();
+  const m = last.match(/^\w*Error: (?:\[Errno )?(\d+)/);
+  if (m && ERRNO[m[1]]) return ERRNO[m[1]];
+  if (/^OSError: .*ENOENT/.test(last)) return ERRNO[2];
+  if (/^OSError: .*ENOSPC/.test(last)) return ERRNO[28];
+  return last;
+}
+
+export class DeviceFs {
+  constructor() {
+    this.port = null;
+    this.repl = null;
+    this.queue = Promise.resolve();
+    this.board = "unknown";
+    this.sd = false;
+  }
+
+  get connected() {
+    return this.repl !== null && !this.repl.closed;
+  }
+
+  // ポートを開いて raw REPL に入る（動いているランチャー・アプリは止まる）
+  async connect(port) {
+    this.port = port;
+    await port.open({ baudRate: 115200, bufferSize: 8192 });
+    this.repl = new RawRepl(port.readable, port.writable);
+    try {
+      await this.repl.enter();
+      await this.repl.exec(HELPERS);
+      try {
+        await ensureSd(this.repl);
+        this.sd = true;
+      } catch (e) {
+        this.sd = false; // microSD が無くても本体（/flash）は見られる
+      }
+      this.board = (await this.repl.exec("print(_board())")).trim();
+    } catch (e) {
+      await this._close();
+      throw e;
+    }
+  }
+
+  // 終わる。reboot なら端末を再起動してランチャーに戻す。そうでなければ止めたままにする
+  async disconnect(reboot) {
+    await this.queue.catch(() => {});
+    if (this.connected) {
+      try {
+        if (reboot) await rebootDevice(this.repl);
+        else await this.repl.write("\x02");
+      } catch (e) {
+        /* 抜かれた後など */
+      }
+    }
+    await this._close();
+  }
+
+  async _close() {
+    const repl = this.repl;
+    const port = this.port;
+    this.repl = null;
+    this.port = null;
+    if (repl) await repl.release();
+    if (port) {
+      try {
+        await port.close();
+      } catch (e) {
+        /* 閉じ済み */
+      }
+    }
+  }
+
+  // シリアルは同時に 1 つのことしかできないので、順番に並べて実行する
+  _run(fn) {
+    const p = this.queue.then(() => {
+      if (!this.connected) throw new Error("端末とつながっていません");
+      return fn(this.repl);
+    });
+    this.queue = p.catch(() => {});
+    return p;
+  }
+
+  async _json(code, timeoutMs) {
+    return this._run(async (r) => JSON.parse(utf8((await r.exec(code, timeoutMs)).trim())));
+  }
+
+  // [{name, dir, size, mtime}]（フォルダが先、名前順）
+  async list(dir) {
+    const rows = await this._json(`_ls(${py(dir)})`, 60000);
+    const items = rows.map(([name, d, size, mtime]) => ({ name, dir: !!d, size, mtime }));
+    items.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name, "ja", { numeric: true })));
+    return items;
+  }
+
+  // [全体, 空き]（バイト）。分からなければ null
+  async df(path) {
+    return this._json(`_df(${py(path)})`);
+  }
+
+  // ファイルの大きさ。無ければ null、フォルダなら -1
+  async size(path) {
+    return this._json(`_size(${py(path)})`);
+  }
+
+  async read(path, progress = () => {}) {
+    return this._run(async (r) => {
+      const total = JSON.parse((await r.exec(`_size(${py(path)})`)).trim());
+      if (total === null) throw new Error("見つかりません");
+      if (total < 0) throw new Error("フォルダです");
+      const out = new Uint8Array(total);
+      let got = 0;
+      await r.exec(`_ro(${py(path)})`);
+      try {
+        progress(0, total);
+        while (got < total) {
+          const part = fromBase64(await r.exec(`_rn(${READ_CHUNK})`));
+          if (!part.length) break;
+          out.set(part.subarray(0, total - got), got);
+          got += part.length;
+          progress(Math.min(got, total), total);
+        }
+      } finally {
+        await r.exec("_fc()");
+      }
+      if (got < total) throw new Error("途中までしか読めませんでした（読んでいる間にファイルが変わりました）");
+      return out;
+    });
+  }
+
+  // data（Uint8Array）を path に書く。足りないフォルダは作る
+  async write(path, data, progress = () => {}) {
+    const want = await sha256hex(data);
+    return this._run(async (r) => {
+      const dir = path.slice(0, path.lastIndexOf("/"));
+      if (dir) await r.exec(`_mkp(${py(dir)})`);
+      const tmp = path + ".tmp";
+      await r.exec(`_wo(${py(tmp)})`);
+      try {
+        progress(0, data.length);
+        for (let i = 0; i < data.length; i += WRITE_CHUNK) {
+          await r.exec(`_ww(${py(toBase64(data.subarray(i, i + WRITE_CHUNK)))})`);
+          progress(Math.min(i + WRITE_CHUNK, data.length), data.length);
+        }
+      } finally {
+        await r.exec("_fc()");
+      }
+      const got = (await r.exec(`_sha(${py(tmp)})`, 60000)).trim();
+      if (got !== want) {
+        await r.exec(`_rm(${py(tmp)})`).catch(() => {});
+        throw new Error("書き込んだ中身が一致しません（もう一度試してください）");
+      }
+      await r.exec(`_mv(${py(tmp)}, ${py(path)})`);
+    });
+  }
+
+  async mkdir(path) {
+    const res = await this._run(async (r) => (await r.exec(`_mkdir(${py(path)})`)).trim());
+    if (res === "exists") throw new Error("同じ名前のものがあります");
+  }
+
+  async rename(from, to) {
+    const res = await this._run(async (r) => (await r.exec(`_ren(${py(from)}, ${py(to)})`)).trim());
+    if (res === "exists") throw new Error("同じ名前のものがあります");
+  }
+
+  // フォルダは中身ごと消す。消した数を返す
+  async remove(path) {
+    return this._json(`_j(_rm(${py(path)}))`, 300000);
+  }
+
+  // {board, apps: [{id, name, description, order, hidden, devices, where}]}
+  async apps() {
+    return this._json("_apps()", 60000);
+  }
+}

@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ファイル（USB） - m5-launcher</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .status .state { font-weight: 600; }
+  .status .state.on { color: var(--ok); }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: .95rem; margin-bottom: 10px; }
+  .crumbs button, .linkish {
+    background: none; border: 0; padding: 2px 6px; border-radius: 6px; font: inherit; color: var(--accent); cursor: pointer;
+  }
+  .crumbs button:hover, .linkish:hover { background: var(--soft); }
+  .crumbs button[disabled] { color: var(--fg); font-weight: 600; cursor: default; background: none; }
+  .crumbs .sep { color: var(--sub); }
+  .toolbar { margin-bottom: 12px; }
+  #files-card { position: relative; }
+  #files-card.over { outline: 2px dashed var(--accent); outline-offset: -6px; background: var(--accent-soft); }
+  table.list td.name { width: 100%; }
+  table.list .linkish { text-align: left; padding: 2px 4px; word-break: break-all; }
+  table.list .linkish.dir { font-weight: 600; }
+  table.list td.acts { white-space: nowrap; text-align: right; }
+  table.list td.acts .btn { padding: 2px 8px; }
+  table.list .ico { display: inline-block; width: 1.5em; text-align: center; }
+  @media (max-width: 640px) { table.list td.time { display: none; } }
+  .empty { color: var(--sub); padding: 18px 4px; text-align: center; }
+  #progress-box { margin: 0 0 12px; }
+  #progress-box .muted { margin: 0 0 4px; }
+  #msg { margin: 0 0 12px; font-size: .9rem; min-height: 0; }
+  #msg:empty { display: none; }
+  #msg.err { color: var(--err); }
+  #msg.ok { color: var(--ok); }
+  #edit-text { font-family: var(--mono); font-size: .88rem; line-height: 1.55; height: 60vh; min-height: 240px; tab-size: 4; }
+  .head-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-bottom: 10px; }
+  .head-row h3 { margin: 0; word-break: break-all; }
+  #edit-state.dirty { color: var(--warn-fg); background: var(--warn-bg); border-radius: 6px; padding: 0 8px; }
+  .applist { list-style: none; padding: 0; margin: 0 0 14px; display: grid; gap: 6px; }
+  .applist li {
+    display: grid; grid-template-columns: auto auto 1fr auto; gap: 4px 12px; align-items: center; margin: 0;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px;
+  }
+  .applist li.off :is(.title, .meta, .tags, input) { opacity: .5; }
+  .applist li.drag-before { box-shadow: 0 -3px 0 var(--accent); }
+  .applist li.drag-after { box-shadow: 0 3px 0 var(--accent); }
+  .applist .handle { cursor: grab; color: var(--sub); user-select: none; font-size: 1.1rem; padding: 0 2px; }
+  .applist .title { font-weight: 600; }
+  .applist .meta { color: var(--sub); font-size: .8rem; line-height: 1.5; }
+  .applist .moves { display: flex; gap: 4px; }
+  .applist .moves .btn { padding: 2px 9px; }
+  .tag.new { background: var(--accent-soft); color: var(--accent); }
+  .tag.warn { background: var(--warn-bg); color: var(--warn-fg); }
+  dialog#preview { border: 0; border-radius: var(--radius); padding: 14px; max-width: 92vw; background: var(--card); color: var(--fg); }
+  dialog#preview::backdrop { background: rgb(0 0 0 / 55%); }
+  dialog#preview img { display: block; max-width: 88vw; max-height: 78vh; margin: 0 auto 10px; background: #fff; }
+</style>
+</head>
+<body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+  <nav class="site-nav">
+    <a href="./">ホーム</a>
+    <a href="flash.html">書き込み・USB</a>
+    <a href="files.html" aria-current="page">ファイル（USB）</a>
+    <a href="convert.html">本の変換</a>
+    <a href="image.html">画像の変換</a>
+    <a href="send.html">端末へ送る</a>
+  </nav>
+</div></header>
+
+<main>
+  <div class="page-head">
+    <h1>ファイル（USB）</h1>
+    <p>USB でつないだ端末の microSD（と本体の <code>/flash</code>）のファイルを、ブラウザから見る・取り出す・入れる・編集します。Wi-Fi は使いません。ランチャーに出すアプリの並び順と表示・非表示もここで変えられます。</p>
+  </div>
+
+  <div id="unsupported" class="note" hidden>
+    このブラウザは Web Serial に対応していません。パソコンの Chrome か Edge で開いてください。
+  </div>
+
+  <section>
+    <div class="card">
+      <div class="status">
+        <span class="state" id="state">つないでいません</span>
+        <span class="muted" id="free"></span>
+        <span class="row" style="margin-left:auto">
+          <button class="btn" id="connect">端末とつなぐ</button>
+          <button class="btn" id="done-reboot" hidden>終わって再起動</button>
+          <button class="btn sub small" id="done-stay" hidden>止めたまま切る</button>
+        </span>
+      </div>
+      <div class="chips" id="roots" hidden style="margin-top:12px">
+        <label class="chip"><input type="radio" name="root" value="/sd" checked> microSD</label>
+        <label class="chip"><input type="radio" name="root" value="/flash"> 本体（/flash）</label>
+      </div>
+      <div id="progress-box" hidden style="margin-top:12px">
+        <p class="muted" id="progress-text"></p>
+        <progress id="progress" max="1" value="0"></progress>
+      </div>
+      <p class="muted" id="connect-help" style="margin-top:12px">ファームを書き込んだ後の端末を USB でつなぎ、「端末とつなぐ」を押してポートを選んでください。つないでいる間、端末のランチャーやアプリは止まります。終わったら「終わって再起動」を押すと、ランチャーに戻ります。</p>
+    </div>
+  </section>
+
+  <section id="files-view" hidden>
+    <div class="card" id="files-card">
+      <div class="crumbs" id="crumbs"></div>
+      <div class="row toolbar">
+        <button class="btn small" id="up-btn" data-op>アップロード</button>
+        <button class="btn sub small" id="up-dir-btn" data-op>フォルダごとアップロード</button>
+        <button class="btn sub small" id="mkdir-btn" data-op>新しいフォルダ</button>
+        <button class="btn sub small" id="newtext-btn" data-op>新しいテキスト</button>
+        <button class="btn sub small" id="reload-btn" data-op>更新</button>
+        <button class="btn sub small" id="apps-btn" data-op style="margin-left:auto">アプリの並び順</button>
+        <input type="file" id="up-input" multiple hidden>
+        <input type="file" id="up-dir-input" webkitdirectory hidden>
+      </div>
+      <p id="msg"></p>
+      <table class="list"><tbody id="list"></tbody></table>
+      <p class="muted" style="margin-top:12px">ファイルやフォルダをここへドロップしてもアップロードできます。名前を押すと、テキストは編集、画像は表示、それ以外はダウンロードします。USB は遅いので（1 秒に 8 KB くらい）、大きなファイルは時間がかかります。</p>
+    </div>
+  </section>
+
+  <section id="edit-view" hidden>
+    <div class="card">
+      <div class="head-row">
+        <h3 id="edit-title"></h3>
+        <span class="muted" id="edit-state"></span>
+      </div>
+      <textarea id="edit-text" spellcheck="false" autocomplete="off" wrap="off"></textarea>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="edit-save" data-op>保存（Ctrl+S）</button>
+        <button class="btn sub" id="edit-close" data-op>閉じる</button>
+        <label class="check muted"><input type="checkbox" id="edit-wrap"> 折り返す</label>
+        <button class="btn sub small" id="edit-apps" data-op hidden style="margin-left:auto">並べ替えの画面で開く</button>
+      </div>
+      <p id="edit-msg" class="muted" style="margin-top:10px"></p>
+    </div>
+  </section>
+
+  <section id="apps-view" hidden>
+    <div class="card">
+      <div class="head-row">
+        <h3>アプリの並び順と表示</h3>
+        <span class="muted"><code>/config/apps.json</code></span>
+      </div>
+      <p class="muted">ドラッグか ▲▼ で並べ替え、チェックを外すとランチャーに出しません。保存した後、「終わって再起動」で反映されます。</p>
+      <ul class="applist" id="applist"></ul>
+      <div class="row">
+        <button class="btn" id="apps-save" data-op>保存</button>
+        <button class="btn sub" id="apps-close" data-op>閉じる</button>
+        <button class="btn sub small" id="apps-text" data-op style="margin-left:auto">テキストで編集</button>
+      </div>
+      <p id="apps-msg" class="muted" style="margin-top:10px"></p>
+    </div>
+  </section>
+
+  <section>
+    <details class="plain">
+      <summary>うまくいかないとき</summary>
+      <div class="body">
+        <ul class="muted">
+          <li>シリアルポートを使うソフト（Thonny・ターミナル・書き込みページのターミナルなど）は閉じてください。ポートは 1 つのソフトしか使えません。</li>
+          <li>ポートが出てこない場合は、USB シリアルのドライバ（Core2 は CH9102）を入れてください。</li>
+          <li>会社などのパソコンでは、管理者の設定で USB のシリアルが使えないことがあります。</li>
+          <li>途中で止まったら、USB を挿し直してから、もう一度「端末とつなぐ」を押してください。書き込みは別の名前で書いてから置き換えるので、途中で切れても元のファイルは残ります。</li>
+        </ul>
+      </div>
+    </details>
+  </section>
+</main>
+
+<dialog id="preview">
+  <img id="preview-img" alt="">
+  <div class="row end">
+    <span class="muted grow" id="preview-name"></span>
+    <button class="btn sub small" id="preview-dl">ダウンロード</button>
+    <button class="btn small" id="preview-close">閉じる</button>
+  </div>
+</dialog>
+
+<footer class="site-footer"><div class="inner">
+  <span>m5-launcher</span>
+  <a href="https://github.com/haoling/m5-launcher">GitHub</a>
+</div></footer>
+
+<script type="module">
+  import { DeviceFs, friendlyError } from "./devfs.js";
+
+  const $ = (id) => document.getElementById(id);
+  const hasSerial = "serial" in navigator;
+  if (!hasSerial) $("unsupported").hidden = false;
+
+  const fs = new DeviceFs();
+  const APPS_JSON = "/sd/config/apps.json";
+  const TEXT_EXT = new Set([
+    "txt", "json", "py", "md", "csv", "tsv", "log", "html", "htm", "js", "css", "ini", "cfg", "conf",
+    "toml", "yaml", "yml", "xml", "sh", "svg",
+  ]);
+  const IMAGE_EXT = new Set(["jpg", "jpeg", "png", "gif", "bmp", "webp"]);
+  const BYTES_PER_SEC = 8000; // おおよその速さ（待ち時間の見積もり用）
+
+  let root = "/sd";
+  let cwd = "/sd";
+  let items = [];
+  let busy = false;
+  let view = "none"; // none | files | edit | apps
+  let editing = null; // {path, saved}
+  let appRows = null; // [{item, app, state}]
+
+  // ---------------------------------------------------------------- 小物
+
+  const join = (dir, name) => (dir === "/" ? "" : dir) + "/" + name;
+  const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
+  const extOf = (name) => (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "");
+
+  function human(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB";
+    if (n < 1024 ** 3) return (n / 1024 / 1024).toFixed(1) + " MB";
+    return (n / 1024 ** 3).toFixed(1) + " GB";
+  }
+
+  function fmtTime(t) {
+    if (!t) return "";
+    if (t < 946684800) t += 946684800; // 2000 年起点の時刻を返す版のため
+    const d = new Date(t * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function el(tag, attrs = {}, ...children) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "class") e.className = v;
+      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+      else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v);
+    }
+    for (const c of children) if (c != null) e.append(c);
+    return e;
+  }
+
+  function validName(n) {
+    return n && n !== "." && n !== ".." && !/[\/\\:*?"<>|\x00-\x1f]/.test(n);
+  }
+
+  function askName(message, def) {
+    const n = prompt(message, def);
+    if (n === null) return null;
+    const t = n.trim();
+    if (!validName(t)) {
+      alert("その名前は使えません（/ \\ : * ? \" < > | は使えません）");
+      return null;
+    }
+    return t;
+  }
+
+  function saveBlob(data, name) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([data]));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  function showMsg(text, kind = "", where = "msg") {
+    const m = $(where);
+    m.textContent = text;
+    m.className = kind;
+  }
+
+  // 進み具合（done / total バイト）
+  function progressFor(label) {
+    const start = Date.now();
+    $("progress-box").hidden = false;
+    $("progress").value = 0;
+    $("progress-text").textContent = label;
+    return (done, total) => {
+      $("progress").value = total ? done / total : 1;
+      const sec = (Date.now() - start) / 1000;
+      const speed = sec > 0.5 ? `（${human(Math.round(done / sec))}/秒）` : "";
+      $("progress-text").textContent = `${label}  ${human(done)} / ${human(total)}${speed}`;
+    };
+  }
+  const progressDone = () => ($("progress-box").hidden = true);
+
+  function confirmSlow(size, what) {
+    const sec = Math.round(size / BYTES_PER_SEC);
+    if (sec < 20) return true;
+    const t = sec < 120 ? `${sec} 秒` : `${Math.round(sec / 60)} 分`;
+    return confirm(`${human(size)} あるので、${what}のに ${t}くらいかかります。続けますか？`);
+  }
+
+  // ---------------------------------------------------------------- 画面の切り替えと操作の受付
+
+  function setView(v) {
+    view = v;
+    $("files-view").hidden = v !== "files";
+    $("edit-view").hidden = v !== "edit";
+    $("apps-view").hidden = v !== "apps";
+  }
+
+  function updateControls() {
+    const on = fs.connected;
+    $("connect").hidden = on;
+    $("connect").disabled = busy || !hasSerial;
+    $("done-reboot").hidden = !on;
+    $("done-stay").hidden = !on;
+    $("done-reboot").disabled = busy;
+    $("done-stay").disabled = busy;
+    $("roots").hidden = !on;
+    for (const r of document.querySelectorAll('input[name="root"]')) {
+      r.disabled = busy || view !== "files" || (r.value === "/sd" && !fs.sd);
+      r.checked = r.value === root;
+    }
+    for (const b of document.querySelectorAll("[data-op]")) b.disabled = busy || !on;
+    for (const b of document.querySelectorAll("#list button, #applist button, #applist input")) b.disabled = busy;
+    $("connect-help").hidden = on;
+  }
+
+  // 端末とやりとりする操作は 1 つずつ。失敗したら msgId の所に出す
+  async function run(fn, msgId = "msg") {
+    if (busy) return;
+    busy = true;
+    updateControls();
+    showMsg("", "", msgId);
+    try {
+      await fn();
+    } catch (e) {
+      showMsg("失敗: " + friendlyError(e), "err", msgId);
+      if (!fs.connected) await lost();
+    } finally {
+      busy = false;
+      progressDone();
+      updateControls();
+    }
+  }
+
+  async function lost() {
+    await fs.disconnect(false);
+    setView("none");
+    $("state").textContent = "端末との接続が切れました";
+    $("state").className = "state";
+    $("free").textContent = "";
+    updateControls();
+  }
+
+  // ---------------------------------------------------------------- 接続
+
+  $("connect").addEventListener("click", async () => {
+    let port;
+    try {
+      port = await navigator.serial.requestPort();
+    } catch (e) {
+      return; // ポートを選ばずに閉じた
+    }
+    busy = true;
+    updateControls();
+    $("state").textContent = "つないでいます…";
+    $("state").className = "state";
+    try {
+      await fs.connect(port);
+    } catch (e) {
+      $("state").textContent = "つなげませんでした: " + friendlyError(e);
+      busy = false;
+      updateControls();
+      return;
+    }
+    busy = false;
+    const names = { core2: "M5Core2", paper: "M5Paper" };
+    $("state").textContent = `つないでいます（${names[fs.board] || "端末"}）`;
+    $("state").className = "state on";
+    root = fs.sd ? "/sd" : "/flash";
+    cwd = root;
+    setView("files");
+    if (!fs.sd) showMsg("microSD が見つかりません。本体（/flash）を表示します。", "err");
+    await run(refresh);
+  });
+
+  async function finish(reboot) {
+    if (view === "edit" && isDirty() && !confirm("保存していない変更があります。捨てて終わりますか？")) return;
+    busy = true;
+    updateControls();
+    await fs.disconnect(reboot);
+    busy = false;
+    editing = null;
+    setView("none");
+    $("state").textContent = reboot ? "終わりました（端末は再起動してランチャーに戻ります）" : "切りました（端末は止まったままです。使うときは再起動してください）";
+    $("state").className = "state";
+    $("free").textContent = "";
+    updateControls();
+  }
+  $("done-reboot").addEventListener("click", () => finish(true));
+  $("done-stay").addEventListener("click", () => finish(false));
+
+  if (hasSerial) {
+    navigator.serial.addEventListener("disconnect", (ev) => {
+      if (fs.port && ev.target === fs.port) lost();
+    });
+  }
+
+  for (const r of document.querySelectorAll('input[name="root"]')) {
+    r.addEventListener("change", () => {
+      if (!r.checked) return;
+      root = r.value;
+      cwd = root;
+      run(refresh);
+    });
+  }
+
+  window.addEventListener("beforeunload", (ev) => {
+    if (fs.connected || isDirty()) ev.preventDefault();
+  });
+
+  // ---------------------------------------------------------------- 一覧
+
+  async function refresh() {
+    items = await fs.list(cwd);
+    render();
+    const df = await fs.df(root);
+    $("free").textContent = df ? `空き ${human(df[1])} / ${human(df[0])}` : "";
+  }
+
+  function renderCrumbs() {
+    const box = $("crumbs");
+    box.innerHTML = "";
+    const parts = cwd.slice(root.length).split("/").filter(Boolean);
+    const label = root === "/sd" ? "microSD" : "本体（/flash）";
+    const go = (p) => () => {
+      cwd = p;
+      run(refresh);
+    };
+    box.append(el("button", { onclick: go(root), disabled: !parts.length }, label));
+    let p = root;
+    parts.forEach((name, i) => {
+      p = join(p, name);
+      box.append(el("span", { class: "sep" }, "/"));
+      box.append(el("button", { onclick: go(p), disabled: i === parts.length - 1 }, name));
+    });
+  }
+
+  function render() {
+    renderCrumbs();
+    const tbody = $("list");
+    tbody.innerHTML = "";
+    if (cwd !== root) {
+      const up = cwd.slice(0, cwd.lastIndexOf("/")) || root;
+      tbody.append(
+        el("tr", {},
+          el("td", { class: "name" },
+            el("button", { class: "linkish dir", onclick: () => { cwd = up; run(refresh); } },
+              el("span", { class: "ico" }, "↩"), "上のフォルダへ")),
+          el("td"), el("td", { class: "time" }), el("td")),
+      );
+    }
+    if (!items.length) {
+      tbody.append(el("tr", {}, el("td", { class: "empty", colspan: 4 }, "空のフォルダです")));
+    }
+    for (const it of items) {
+      const path = join(cwd, it.name);
+      const open = it.dir ? () => { cwd = path; run(refresh); } : () => openFile(it, path);
+      const acts = el("td", { class: "acts" });
+      if (!it.dir) acts.append(el("button", { class: "btn sub small", title: "ダウンロード", onclick: () => run(() => download(path, it.size)) }, "↓"), " ");
+      acts.append(
+        el("button", { class: "btn sub small", onclick: () => run(() => rename(it, path)) }, "名前"), " ",
+        el("button", { class: "btn sub small", onclick: () => run(() => remove(it, path)) }, "消す"),
+      );
+      tbody.append(
+        el("tr", {},
+          el("td", { class: "name" },
+            el("button", { class: "linkish" + (it.dir ? " dir" : ""), onclick: open },
+              el("span", { class: "ico" }, it.dir ? "📁" : IMAGE_EXT.has(extOf(it.name)) ? "🖼️" : "📄"), it.name)),
+          el("td", { class: "num" }, it.dir ? "" : human(it.size)),
+          el("td", { class: "num time" }, fmtTime(it.mtime)),
+          acts),
+      );
+    }
+    updateControls();
+  }
+
+  function openFile(it, path) {
+    const ext = extOf(it.name);
+    if (TEXT_EXT.has(ext)) run(() => openEditor(path));
+    else if (IMAGE_EXT.has(ext)) run(() => preview(path, it.size));
+    else run(() => download(path, it.size));
+  }
+
+  async function download(path, size) {
+    if (!confirmSlow(size, "取り出す")) return;
+    const data = await fs.read(path, progressFor("取り出し中: " + baseName(path)));
+    saveBlob(data, baseName(path));
+    showMsg(`${baseName(path)} を取り出しました`, "ok");
+  }
+
+  let previewData = null;
+  async function preview(path, size) {
+    if (!confirmSlow(size, "読み込む")) return;
+    const data = await fs.read(path, progressFor("読み込み中: " + baseName(path)));
+    previewData = { data, name: baseName(path) };
+    const img = $("preview-img");
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(new Blob([data]));
+    $("preview-name").textContent = `${path}（${human(data.length)}）`;
+    $("preview").showModal();
+  }
+  $("preview-close").addEventListener("click", () => $("preview").close());
+  $("preview-dl").addEventListener("click", () => previewData && saveBlob(previewData.data, previewData.name));
+
+  async function rename(it, path) {
+    const name = askName("新しい名前", it.name);
+    if (!name || name === it.name) return;
+    await fs.rename(path, join(cwd, name));
+    await refresh();
+  }
+
+  async function remove(it, path) {
+    const what = it.dir ? `フォルダ「${it.name}」を中身ごと` : `「${it.name}」を`;
+    if (!confirm(`${what}消します。元に戻せません。よいですか？`)) return;
+    const n = await fs.remove(path);
+    await refresh();
+    showMsg(it.dir ? `「${it.name}」を消しました（${n} 個）` : `「${it.name}」を消しました`, "ok");
+  }
+
+  $("mkdir-btn").addEventListener("click", () =>
+    run(async () => {
+      const name = askName("新しいフォルダの名前", "");
+      if (!name) return;
+      await fs.mkdir(join(cwd, name));
+      await refresh();
+    }),
+  );
+
+  $("newtext-btn").addEventListener("click", () =>
+    run(async () => {
+      const name = askName("新しいファイルの名前", "メモ.txt");
+      if (!name) return;
+      if (items.some((it) => it.name === name)) throw new Error("同じ名前のものがあります");
+      startEditor(join(cwd, name), "", true);
+    }),
+  );
+
+  $("reload-btn").addEventListener("click", () => run(refresh));
+
+  // ---------------------------------------------------------------- アップロード
+
+  // files: [{file, rel}]（rel は今のフォルダからの相対パス）
+  async function upload(files) {
+    if (!files.length) return;
+    const tops = new Set(files.map((f) => f.rel.split("/")[0]));
+    const clash = items.filter((it) => tops.has(it.name)).map((it) => it.name);
+    if (clash.length && !confirm(`同じ名前のものがあります（${clash.slice(0, 5).join("、")}${clash.length > 5 ? " など" : ""}）。上書きしますか？`)) return;
+    const total = files.reduce((s, f) => s + f.file.size, 0);
+    if (!confirmSlow(total, "送る")) return;
+    const bad = files.find((f) => !f.rel.split("/").every(validName));
+    if (bad) throw new Error(`「${bad.rel}」は名前に使えない文字があります`);
+    let i = 0;
+    for (const { file, rel } of files) {
+      i++;
+      const data = new Uint8Array(await file.arrayBuffer());
+      const label = files.length > 1 ? `送信中 (${i}/${files.length}): ${rel}` : `送信中: ${rel}`;
+      await fs.write(join(cwd, rel), data, progressFor(label));
+    }
+    await refresh();
+    showMsg(files.length > 1 ? `${files.length} 個のファイルを入れました` : `${files[0].rel} を入れました`, "ok");
+  }
+
+  $("up-btn").addEventListener("click", () => $("up-input").click());
+  $("up-dir-btn").addEventListener("click", () => $("up-dir-input").click());
+  $("up-input").addEventListener("change", (ev) => {
+    const files = [...ev.target.files].map((file) => ({ file, rel: file.name }));
+    ev.target.value = "";
+    run(() => upload(files));
+  });
+  $("up-dir-input").addEventListener("change", (ev) => {
+    const files = [...ev.target.files].map((file) => ({ file, rel: file.webkitRelativePath || file.name }));
+    ev.target.value = "";
+    run(() => upload(files));
+  });
+
+  // ドロップされたもの（フォルダを含む）を [{file, rel}] にする
+  async function droppedFiles(dt) {
+    const out = [];
+    const readAll = (reader) =>
+      new Promise((res, rej) => {
+        const all = [];
+        const next = () => reader.readEntries((ents) => (ents.length ? (all.push(...ents), next()) : res(all)), rej);
+        next();
+      });
+    async function walk(entry, prefix) {
+      if (entry.isFile) {
+        const file = await new Promise((res, rej) => entry.file(res, rej));
+        out.push({ file, rel: prefix + entry.name });
+      } else if (entry.isDirectory) {
+        for (const e of await readAll(entry.createReader())) await walk(e, prefix + entry.name + "/");
+      }
+    }
+    const entries = [...dt.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    if (!entries.length) return [...dt.files].map((file) => ({ file, rel: file.name }));
+    for (const e of entries) await walk(e, "");
+    return out;
+  }
+
+  const card = $("files-card");
+  card.addEventListener("dragover", (ev) => {
+    if (busy || !fs.connected || !ev.dataTransfer.types.includes("Files")) return;
+    ev.preventDefault();
+    card.classList.add("over");
+  });
+  card.addEventListener("dragleave", (ev) => {
+    if (!card.contains(ev.relatedTarget)) card.classList.remove("over");
+  });
+  card.addEventListener("drop", (ev) => {
+    card.classList.remove("over");
+    if (busy || !fs.connected || !ev.dataTransfer.types.includes("Files")) return;
+    ev.preventDefault();
+    const dt = ev.dataTransfer;
+    const pending = droppedFiles(dt); // dataTransfer はこのイベントの間しか読めないので先に始める
+    run(async () => upload(await pending));
+  });
+
+  // ---------------------------------------------------------------- テキストの編集
+
+  const isDirty = () => !!editing && $("edit-text").value !== editing.saved;
+
+  function updateEditState() {
+    const s = $("edit-state");
+    const dirty = isDirty();
+    s.textContent = dirty ? "変更あり" : editing && editing.isNew ? "新しいファイル（まだ保存していません）" : "保存済み";
+    s.className = "muted" + (dirty ? " dirty" : "");
+  }
+
+  async function openEditor(path) {
+    const size = await fs.size(path);
+    if (size === null) throw new Error("見つかりません");
+    if (!confirmSlow(size, "開く")) return;
+    const data = await fs.read(path, progressFor("読み込み中: " + baseName(path)));
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+    } catch (e) {
+      if (confirm("UTF-8 のテキストではないようです。ダウンロードしますか？")) saveBlob(data, baseName(path));
+      return;
+    }
+    startEditor(path, text, false);
+  }
+
+  function startEditor(path, text, isNew) {
+    editing = { path, saved: isNew ? null : text, isNew };
+    $("edit-title").textContent = path;
+    $("edit-text").value = text;
+    $("edit-apps").hidden = path !== APPS_JSON;
+    showMsg("", "", "edit-msg");
+    setView("edit");
+    updateEditState();
+    $("edit-text").focus();
+  }
+
+  async function saveEditor() {
+    const text = $("edit-text").value;
+    if (editing.path.toLowerCase().endsWith(".json")) {
+      try {
+        JSON.parse(text.replace(/^﻿/, ""));
+      } catch (e) {
+        if (!confirm(`JSON の書き方が正しくないようです（${e.message}）。このまま保存しますか？`)) return;
+      }
+    }
+    const data = new TextEncoder().encode(text);
+    await fs.write(editing.path, data, progressFor("保存中: " + baseName(editing.path)));
+    editing.saved = text;
+    editing.isNew = false;
+    updateEditState();
+    showMsg(`保存しました（${human(data.length)}）`, "ok", "edit-msg");
+  }
+
+  async function closeEditor() {
+    if (isDirty() && !confirm("保存していない変更があります。捨てて閉じますか？")) return;
+    editing = null;
+    setView("files");
+    await refresh();
+  }
+
+  $("edit-text").addEventListener("input", updateEditState);
+  $("edit-text").addEventListener("keydown", (ev) => {
+    if (ev.key === "Tab" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      document.execCommand("insertText", false, "    ");
+    }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (view === "edit" && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+      ev.preventDefault();
+      if (!busy) run(saveEditor, "edit-msg");
+    }
+  });
+  $("edit-wrap").addEventListener("change", (ev) => $("edit-text").setAttribute("wrap", ev.target.checked ? "soft" : "off"));
+  $("edit-save").addEventListener("click", () => run(saveEditor, "edit-msg"));
+  $("edit-close").addEventListener("click", () => run(closeEditor, "edit-msg"));
+  $("edit-apps").addEventListener("click", () => {
+    if (isDirty() && !confirm("保存していない変更があります。捨てて並べ替えの画面にしますか？")) return;
+    editing = null;
+    run(openApps, "edit-msg");
+  });
+
+  // ---------------------------------------------------------------- アプリの並び順と表示（/config/apps.json）
+  //
+  // 読み方・書き方はランチャー（device/launcher/core.py の _load_layout・_apply_layout・_save_layout）に合わせる。
+
+  function parseLayout(text) {
+    let conf;
+    try {
+      conf = JSON.parse(text.replace(/^﻿/, ""));
+    } catch (e) {
+      return null;
+    }
+    const list = conf && !Array.isArray(conf) && typeof conf === "object" ? conf.apps : conf;
+    if (!Array.isArray(list)) return null;
+    const seen = new Set();
+    const out = [];
+    for (let it of list) {
+      if (typeof it === "string") it = { id: it };
+      if (!it || typeof it !== "object" || typeof it.id !== "string" || seen.has(it.id)) continue;
+      seen.add(it.id);
+      out.push({ ...it });
+    }
+    return out;
+  }
+
+  // MicroPython の json と同じ書き方（id・name・hidden の順、あとは名前順）
+  function entryJson(it) {
+    const parts = ['"id": ' + JSON.stringify(it.id)];
+    if ("name" in it) parts.push('"name": ' + JSON.stringify(it.name));
+    parts.push('"hidden": ' + (it.hidden ? "true" : "false"));
+    for (const k of Object.keys(it).sort()) {
+      if (k !== "id" && k !== "name" && k !== "hidden") parts.push(JSON.stringify(k) + ": " + JSON.stringify(it[k]));
+    }
+    return "{" + parts.join(", ") + "}";
+  }
+
+  async function openApps() {
+    if (!fs.sd) throw new Error("microSD が見つかりません（並び順は microSD の /config/apps.json に書きます）");
+    const info = await fs.apps();
+    let layout = [];
+    const size = await fs.size(APPS_JSON);
+    if (size !== null && size >= 0) {
+      const text = new TextDecoder().decode(await fs.read(APPS_JSON));
+      layout = parseLayout(text);
+      if (layout === null) {
+        if (!confirm("/config/apps.json の書き方が正しくありません。今入っているアプリから作り直しますか？（いまの中身は消えます）")) return;
+        layout = [];
+      }
+    }
+    const usable = (a) => !a.devices || !Array.isArray(a.devices) || info.board === "unknown" || a.devices.includes(info.board);
+    const byId = new Map(info.apps.map((a) => [a.id, a]));
+    appRows = layout.map((item) => {
+      const app = byId.get(item.id);
+      return { item, app, state: !app ? "missing" : usable(app) ? "" : "other" };
+    });
+    const listed = new Set(layout.map((it) => it.id));
+    const extra = info.apps
+      .filter((a) => usable(a) && !listed.has(a.id))
+      .sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const app of extra) appRows.push({ item: { id: app.id, name: app.name, hidden: app.hidden }, app, state: "new" });
+    renderApps();
+    showMsg("", "", "apps-msg");
+    setView("apps");
+  }
+
+  let dragFrom = null;
+
+  function moveRow(from, to) {
+    if (to < 0 || to >= appRows.length || from === to) return;
+    const [r] = appRows.splice(from, 1);
+    appRows.splice(to, 0, r);
+    renderApps();
+  }
+
+  function renderApps() {
+    const ul = $("applist");
+    ul.innerHTML = "";
+    appRows.forEach((row, i) => {
+      const { item, app, state } = row;
+      const name = (app && app.name) || item.name || item.id;
+      const tags = el("span", { class: "tags" });
+      if (state === "new") tags.append(el("span", { class: "tag new" }, "新しく入ったアプリ"));
+      if (state === "missing") tags.append(el("span", { class: "tag warn" }, "入っていません"));
+      if (state === "other") tags.append(el("span", { class: "tag warn" }, "この機種では使いません"));
+      if (app) tags.append(el("span", { class: "tag" }, app.where === "flash" ? "本体" : "microSD"));
+      const shown = el("input", {
+        type: "checkbox",
+        title: "ランチャーに出す",
+        onchange: (ev) => {
+          item.hidden = !ev.target.checked;
+          li.classList.toggle("off", item.hidden || state === "missing" || state === "other");
+        },
+      });
+      shown.checked = !item.hidden;
+      const li = el("li", { draggable: "true", class: item.hidden || state === "missing" || state === "other" ? "off" : "" },
+        el("span", { class: "handle", title: "ドラッグで並べ替え" }, "⠿"),
+        shown,
+        el("div", {},
+          el("div", { class: "title" }, name),
+          el("div", { class: "meta" }, item.id + (app && app.description ? "・" + app.description : "")),
+          tags),
+        el("div", { class: "moves" },
+          el("button", { class: "btn sub small", title: "上へ", disabled: i === 0, onclick: () => moveRow(i, i - 1) }, "▲"),
+          el("button", { class: "btn sub small", title: "下へ", disabled: i === appRows.length - 1, onclick: () => moveRow(i, i + 1) }, "▼")),
+      );
+      li.addEventListener("dragstart", (ev) => {
+        dragFrom = i;
+        ev.dataTransfer.effectAllowed = "move";
+        ev.dataTransfer.setData("text/plain", String(i));
+      });
+      li.addEventListener("dragover", (ev) => {
+        if (dragFrom === null) return;
+        ev.preventDefault();
+        const after = ev.offsetY > li.offsetHeight / 2;
+        li.classList.toggle("drag-before", !after);
+        li.classList.toggle("drag-after", after);
+      });
+      li.addEventListener("dragleave", () => li.classList.remove("drag-before", "drag-after"));
+      li.addEventListener("drop", (ev) => {
+        ev.preventDefault();
+        const after = li.classList.contains("drag-after");
+        li.classList.remove("drag-before", "drag-after");
+        if (dragFrom === null) return;
+        let to = i + (after ? 1 : 0);
+        if (dragFrom < to) to--;
+        const from = dragFrom;
+        dragFrom = null;
+        moveRow(from, to);
+      });
+      li.addEventListener("dragend", () => (dragFrom = null));
+      ul.append(li);
+    });
+    updateControls();
+  }
+
+  async function saveApps() {
+    const out = appRows.map(({ item, app }) => {
+      const it = { ...item, hidden: !!item.hidden };
+      if (app) it.name = app.name;
+      return it;
+    });
+    const sync = out.find((it) => it.id === "sync");
+    if (sync && sync.hidden && !confirm("「アプリ同期」を隠すと、端末からアプリやランチャーを更新できなくなります。隠しますか？")) return;
+    const text = '{\n  "apps": [\n    ' + out.map(entryJson).join(",\n    ") + "\n  ]\n}\n";
+    await fs.write(APPS_JSON, new TextEncoder().encode(text), progressFor("保存中: apps.json"));
+    for (const r of appRows) if (r.state === "new") r.state = "";
+    renderApps();
+    showMsg("保存しました。「終わって再起動」でランチャーに反映されます。", "ok", "apps-msg");
+  }
+
+  $("apps-btn").addEventListener("click", () => run(openApps));
+  $("apps-save").addEventListener("click", () => run(saveApps, "apps-msg"));
+  $("apps-close").addEventListener("click", () =>
+    run(async () => {
+      appRows = null;
+      setView("files");
+      await refresh();
+    }, "apps-msg"),
+  );
+  $("apps-text").addEventListener("click", () =>
+    run(async () => {
+      const size = await fs.size(APPS_JSON);
+      if (size === null) startEditor(APPS_JSON, '{\n  "apps": []\n}\n', true);
+      else await openEditor(APPS_JSON);
+    }, "apps-msg"),
+  );
+
+  updateControls();
+</script>
+</body>
+</html>
