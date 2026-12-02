@@ -9,6 +9,8 @@
 #   混雑: 終了 / 一覧 / 詳細
 #   一覧: ▲ / 選択 / ▼
 #   詳細: 戻る / 表示切替（Core2 のみ。Paper は前の AP） / 次の AP
+# Paper はヘッダーの右端（「終了」の右）のキラキラのボタンで画面をきれいにする
+# （塗り直して今の画面を描き直す。スキャンの記録と選んだ AP はそのまま）
 #
 # ESP32 は 2.4GHz 帯だけなので、5GHz の AP は見えない。
 
@@ -159,8 +161,17 @@ class Body:
 # ---------------------------------------------------------------- ヘッダーとフッター
 
 
+CLEAN_W = gfx.CLEAN_W  # Paper の「画面をきれいにする」ボタンの幅
+
+
 def tab_w():
-    return (T.w * 3 // 5) // 3 if not T.paper else T.w // 4
+    # Paper は右端に「画面をきれいにする」ボタンを置くので、その分を除いて 4 つ（タブ 3 つと終了）に分ける
+    return (T.w * 3 // 5) // 3 if not T.paper else (T.w - CLEAN_W - 8) // 4
+
+
+def clean_x():
+    """Paper の「画面をきれいにする」ボタンの左端（ヘッダーの右端、「終了」の右）。"""
+    return T.w - CLEAN_W - 4
 
 
 def draw_header(view, sc):
@@ -181,6 +192,7 @@ def draw_header(view, sc):
         lcd.drawRect(x + 6, 6, tw - 12, T.hdr - 12, T.fg)
         lcd.setTextColor(T.fg, T.hdr_bg)
         lcd.drawCenterString("終了", x + tw // 2, (T.hdr - T.big_h) // 2)
+        gfx.clean_button(clean_x(), 4, CLEAN_W, T.hdr - 10, T.fg, T.hdr_bg)
         lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
     draw_status(sc)
 
@@ -593,6 +605,7 @@ class App:
         self.aps = []
         self.draws = 0
         self.full = True
+        self.clean = False  # 「画面をきれいにする」を触った
 
     def selected_ap(self):
         return self.sc.aps.get(self.sc.selected) if self.sc.selected else None
@@ -689,6 +702,9 @@ class App:
 
     def tap(self, x, y):
         if y < T.hdr:  # タブ
+            if T.paper and x >= clean_x():
+                self.clean = True  # 描くところ（run）で、塗り直してから画面全体を描き直す
+                return
             i = x // tab_w()
             if i < 3:
                 self.set_view(i)
@@ -706,6 +722,11 @@ class App:
             self.toggle_page()
 
     # ------------------------------------------------------------ 描画
+
+    def redraw(self):
+        """画面全体を描き直す（「画面をきれいにする」の後）。"""
+        self.full = True
+        self.draw()
 
     def draw(self):
         sc = self.sc
@@ -742,7 +763,11 @@ class App:
             if ev is not None:
                 self.handle(ev)
                 self.refresh_list()
-                self.draw()
+                if self.clean:
+                    self.clean = False
+                    launcher.clean_screen(self.redraw)
+                else:
+                    self.draw()
                 dirty = False
                 last = time.ticks_ms()
             if self.sc.update():

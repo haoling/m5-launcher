@@ -183,12 +183,25 @@ def day_icon(day, x, y, s):
 # ---------------------------------------------------------------- ヘッダーとフッター
 
 
-def tabs(labels, sel):
-    """Paper の上のタブ。[(ラベル, 幅の割合)]。"""
+CLEAN_W = gfx.CLEAN_W  # Paper の「画面をきれいにする」ボタンの幅
+
+
+def tabs_w():
+    """Paper のタブを並べる幅（右端に「画面をきれいにする」ボタンを置く分を除く）。"""
+    return T.w - CLEAN_W - 8
+
+
+def clean_x():
+    """Paper の「画面をきれいにする」ボタンの左端（タブの右）。"""
+    return T.w - CLEAN_W - 4
+
+
+def tabs(labels, sel, clean=True):
+    """Paper の上のタブ。右端に「画面をきれいにする」ボタン（clean が偽なら、その場所は空けておく）。"""
     lcd = M5.Lcd
     lcd.fillRect(0, 0, T.w, T.hdr, T.bg)
     n = len(labels)
-    tw = T.w // n
+    tw = tabs_w() // n
     for i, label in enumerate(labels):
         x = i * tw
         if i == sel:
@@ -197,11 +210,17 @@ def tabs(labels, sel):
         else:
             lcd.drawRect(x + 6, 6, tw - 12, T.hdr - 14, T.fg)
             _text(label, x + tw // 2, (T.hdr - T.txt_h) // 2, align="c")
+    if clean:
+        gfx.clean_button(clean_x(), 4, CLEAN_W, T.hdr - 10, T.fg, T.bg)
     lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
 
 
 def tab_at(x, n):
-    return min(n - 1, x * n // T.w)
+    """Paper のタブの番号。「画面をきれいにする」ボタンなら "clean"、どれでもなければ None。"""
+    if x >= clean_x():
+        return "clean"
+    i = x * n // tabs_w()
+    return i if i < n else None
 
 
 def header(title, right, busy):

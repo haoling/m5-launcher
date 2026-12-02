@@ -5,6 +5,8 @@
 #   Core2: A 前のページ / C 次のページ / B ランチャーへ。画面を触ると次へ
 #   Paper: ダイヤル上 前 / 下 次 / 押し込み ランチャーへ。画面を触ると次へ
 #   Grove ログのページでは、画面を触っても次へ進まない（切り替えボタンだけ反応する）
+#   Paper は右下のキラキラのボタンで画面をきれいにする（塗り直して今のページを描き直す。
+#   Grove ログのページはランチャーの画面なので付かない）
 
 import esp32
 import gc
@@ -251,7 +253,7 @@ def _touching():
 
 
 def wait_key():
-    """-1 前へ / 1 次へ / 0 戻る / "touch" 画面を触った。"""
+    """-1 前へ / 1 次へ / 0 戻る / "touch" 画面を触った / "clean" 「画面をきれいにする」ボタンを触った。"""
     while _touching():
         M5.update()
         time.sleep_ms(20)
@@ -264,6 +266,8 @@ def wait_key():
         if M5.BtnB.wasPressed():
             return 0
         if _touching():
+            if PAPER and _on_clean(M5.Touch.getX(), M5.Touch.getY()):
+                return "clean"
             return "touch"
         time.sleep_ms(20)
 
@@ -299,6 +303,38 @@ total = len(pages) + (1 if HAS_GROVE else 0)
 GROVE = len(pages)  # Grove ログのページの番号（最後）
 PAPER = launcher.device() == "paper"
 HINT = "ダイヤル上下でページ / 押し込みで戻る" if PAPER else "A 前 / C 次 / B 戻る"
+# Paper だけ、右下（案内の行の右）に「画面をきれいにする」ボタンを置く。
+# 本文は下の 2 行（空行と案内）を空けてあるので、その高さに収める
+if PAPER:
+    from launcher import gfx
+
+    CLEAN = (con.w - gfx.CLEAN_W - 8, con.h - 56 - 4, gfx.CLEAN_W, 56)
+
+
+def _on_clean(x, y):
+    cx, cy, cw, ch = CLEAN
+    return cx <= x < cx + cw and cy <= y < cy + ch
+
+
+def draw_page(n, title):
+    """本体情報の 1 ページ（Grove ログのページ以外）を画面全体に描く。"""
+    con = Console(title=title)
+    for line in pages[n]:
+        con.print(line)
+    con.print("")
+    if total == 1:
+        con.print("押す/触るとランチャーへ戻ります")
+    else:
+        con.print(HINT + ("" if PAPER else "（触ると次へ）"))
+    if PAPER:
+        lcd = M5.Lcd
+        lcd.startWrite()
+        try:
+            gfx.clean_button(*CLEAN)
+        finally:
+            lcd.endWrite()
+
+
 n = 0
 while True:
     title = TITLE + (" %d/%d" % (n + 1, total) if total > 1 else "")
@@ -311,15 +347,11 @@ while True:
             break
         n = (n + k) % total
         continue
-    con = Console(title=title)
-    for line in pages[n]:
-        con.print(line)
-    con.print("")
-    if total == 1:
-        con.print("押す/触るとランチャーへ戻ります")
-    else:
-        con.print(HINT + ("" if PAPER else "（触ると次へ）"))
+    draw_page(n, title)
     k = wait_key()
+    while k == "clean":  # ページはそのまま、塗り直して描き直す
+        launcher.clean_screen(lambda: draw_page(n, title))
+        k = wait_key()
     if total == 1 or k == 0:
         break
     if k == "touch":
