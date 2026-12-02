@@ -68,7 +68,9 @@ class Store:
     {"best": {"12": 95, ...},   ステージの番号（0 から）→ いちばん速いクリアの秒数
      "last": 12,                 最後に遊んだステージ
      "play": {"12": {"c": "0120...", "t": 34}, ...},  途中の盤面（マスごとに 0 空 / 1 ✕ / 2 クイーン）と経過秒数
-     "assist": true}             おたすけ（クイーンが置けないマスに点を出す）
+     "assist": true,             おたすけ（クイーンが置けないマスに点を出す）
+     "drag_mode": "fast"}        なぞっている間の電子ペーパーの更新モード（省略可。手で書く。
+                                 "fastest" / "fast" / "text" / "quality"。省略すると main.DRAG_MODE）
     """
 
     def __init__(self):
@@ -76,6 +78,7 @@ class Store:
         self.last = 0
         self.play = {}
         self.assist = True
+        self.drag_mode = None
         try:
             with open(SAVE) as f:
                 d = json.load(f)
@@ -85,6 +88,9 @@ class Store:
             if not isinstance(self.play, dict):
                 self.play = {}
             self.assist = bool(d.get("assist", True))
+            m = d.get("drag_mode")
+            if m in ("fastest", "fast", "text", "quality"):
+                self.drag_mode = m
         except Exception as e:  # noqa: BLE001
             print("queens: no save", e)
 
@@ -119,6 +125,8 @@ class Store:
             except OSError:
                 pass
             d = {"best": self.best, "last": self.last, "play": self.play, "assist": self.assist}
+            if self.drag_mode:
+                d["drag_mode"] = self.drag_mode
             tmp = SAVE + ".tmp"
             with open(tmp, "w") as f:
                 json.dump(d, f)
