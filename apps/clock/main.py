@@ -16,6 +16,9 @@
 #
 # USB をつないでいると電源が切れないので、起きたまま 1 分ごとに描き直す。このときは
 # 画面を触るかダイヤルを押すと設定画面になる。USB を抜くと、次の描き直しで電源が切れる。
+#
+# 配置は microSD の /config/clock_layouts.json から読む（layouts.py）。ファイルか選んでいる配置が
+# 壊れていたら、エラーを出して設定画面に戻る。
 
 import time
 
@@ -26,6 +29,7 @@ from launcher.console import Console
 
 import conf as C
 import face
+import layouts as L
 import power
 import ui
 import weather
@@ -114,7 +118,7 @@ def finish_weather(cfg, handle, f, image, known_all):
         # この起動で画面全体を描いていなければ、天気の行のあたりは制御チップが覚えていないので、
         # 前の絵を描いて覚えさせてから描く（face.update の prime）
         face.update(cfg, f, g, image, not known_all, "text", power.log, clock=False)
-        power.save_frame(g.start, g.end, g.usb, g.notes, g.weather)
+        power.save_frame(g.start, g.end, g.usb, g.notes, g.weather, g.sig)
         power.log("weather drawn")
         time.sleep_ms(REFRESH_WAIT_MS)
         return g, False
@@ -140,12 +144,58 @@ def wait_until(utc):
     return False
 
 
+def prepare_layout(cfg):
+    """描き始める前に配置のファイルを読む（microSD は画面と同じ SPI バス）。壊れていたら LayoutError。
+
+    ファイルが無いか空なら内蔵の配置を書き出し、選んでいる配置が無ければ同じ表示の最初の配置にする
+    （layouts.resolve）。
+    """
+    face.forget_layouts()  # 設定画面の間にファイルを書き直したかもしれない
+    if L.resolve(cfg, power.log):
+        C.save(cfg)
+    return face.layout(cfg["layout"])
+
+
+def layout_ok(cfg):
+    try:
+        prepare_layout(cfg)
+        return True
+    except L.LayoutError:
+        return False
+
+
+def show_layout_error(e):
+    """配置が壊れていると知らせる。触るか時間切れで戻る（そのあと設定画面）。"""
+    power.log("layout error: %s" % e)
+    face.set_rotation(False)
+    con = Console(title="配置のエラー")
+    con.print(str(e))
+    con.print("")
+    con.print("ファイルを直すか、設定画面の「配置」で別の配置を選んでください。")
+    con.print("ファイル（/config/clock_layouts.json）を消すと、内蔵の配置を書き出し直します。")
+    con.print("")
+    con.print("触るとメニューに戻ります")
+    power.feed()
+    ui.event(MENU_TIMEOUT_MS)
+
+
+def clock(cfg, usb=False, **kw):
+    """run_clock。(USB 給電中か, 時計を出せたか) を返す。配置が壊れていたらエラーを出して戻る。"""
+    try:
+        return run_clock(cfg, usb, **kw), True
+    except L.LayoutError as e:
+        show_layout_error(e)
+        return usb, False
+
+
 def run_clock(cfg, usb=False, wake=False, clean=False):
     """時計を描いて電源を切る。USB 給電中なら起きたまま描き直し、触られたら戻る。
 
     wake はアラームで電源が入ったとき True（前回描いた絵が画面に残っている）。
     clean なら、最初に描く前に画面全体を点滅させて残像を消す（設定画面から戻ったとき）。
+    配置のファイルが壊れていたら、何も描かずに LayoutError。
     """
+    lay = prepare_layout(cfg)
     image = load_image(cfg)
     face.load_fonts(cfg)
     power.log("loaded (image %d bytes)" % (len(image) if image else 0))
@@ -157,7 +207,8 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     prev = None
     if wake and soft:
         last = power.last_frame()
-        if last is not None:
+        # 配置のファイルが書き換わっていたら、前の絵は描き直せないので画面全体を描く
+        if last is not None and last[5] == lay["sig"]:
             prev = face.Frame(cfg, last[0], last[1], last[2], last[3], last[4])
     known = False
     known_all = False  # この起動で画面全体を描いたか
@@ -171,7 +222,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             if not soft or prev is None or f.day != prev.day:
                 # 初めて・設定を変えた後・日付が変わったときは、画面全体をきれいに描く
                 if clean:
-                    face.set_rotation(f.lay.get("land", False))
+                    face.set_rotation(f.lay["land"])
                     ui.full_refresh()
                     clean = False
                 f = face.render(cfg, start, end, image, usb, "quality")
@@ -182,7 +233,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
                 face.update(cfg, prev, f, image, not known and not clean, "quality" if clean else "text", power.log)
             prev = f
             known = True
-            power.save_frame(f.start, f.end, f.usb, f.notes, f.weather)
+            power.save_frame(f.start, f.end, f.usb, f.notes, f.weather, f.sig)
             power.log("drawn")
             if wake:
                 power.watchdog_resets(False)
@@ -252,22 +303,47 @@ def weather_status(cfg):
     return "天気: %d/%d %d:%02d に取得" % (t[1], t[2], t[3], t[4])
 
 
+def bar_on_top(layout_id):
+    """設定画面のバーを上に出すか。配置が壊れていれば下。"""
+    try:
+        return face.bar_on_top(face.layout(layout_id))
+    except L.LayoutError:
+        return False
+
+
+def preview(c, start, end, image, overlay):
+    """設定 c の時計を描いて見せる。配置が壊れていれば、その知らせを描く。"""
+    try:
+        face.layout(c["layout"])
+    except L.LayoutError as e:
+        face.set_rotation(False)
+        ui.message(str(e), overlay)
+        return
+    face.render(c, start, end, image, False, "quality", overlay)
+
+
 def pick_layout(cfg):
     """今の表示（アナログ・デジタル・言葉）の配置から選ぶ。"""
-    lays = face.layouts_of(face.kind(face.layout(cfg["layout"])))
+    face.forget_layouts()  # ファイルを書き直したかもしれないので読み直す
+    ids = L.ids(L.kind_of(cfg["layout"]) or "analog")
+    if not ids:
+        try:
+            prepare_layout(cfg)
+        except L.LayoutError as e:
+            show_layout_error(e)  # ファイルごと壊れている
+        return
     start, end = window(cfg, False)
     image = load_image(cfg)
-    ids = [lay["id"] for lay in lays]
     index = ids.index(cfg["layout"]) if cfg["layout"] in ids else 0
 
     def show(i, overlay):
         c = dict(cfg)
         c["layout"] = ids[i]
         face.load_fonts(c)
-        face.render(c, start, end, image, False, "quality", overlay)
+        preview(c, start, end, image, overlay)
 
-    i = ui.pick(len(lays), index, show, lambda i: lays[i]["name"],
-                lambda i: face.bar_on_top(lays[i]), MENU_TIMEOUT_MS)
+    i = ui.pick(len(ids), index, show, lambda i: L.title(ids[i]),
+                lambda i: bar_on_top(ids[i]), MENU_TIMEOUT_MS)
     if i is not None:
         set_layout(cfg, ids[i])
 
@@ -278,21 +354,29 @@ def set_layout(cfg, layout_id):
     remembered = cfg.get("layouts")
     if not isinstance(remembered, dict):
         remembered = {}
-    remembered[face.kind(face.layout(layout_id))] = layout_id
+    remembered[L.kind_of(layout_id)] = layout_id
     cfg["layouts"] = remembered
     C.save(cfg)
 
 
 def next_style(cfg):
-    """表示をアナログ → デジタル → 言葉 → … と切り替える。配置はその表示で前に選んだもの。"""
-    styles = [k for k, name in face.STYLES]
-    cur = face.kind(face.layout(cfg["layout"]))
-    style = styles[(styles.index(cur) + 1) % len(styles)]
+    """表示をアナログ → デジタル → 言葉 → … と切り替える。配置はその表示で前に選んだもの。
+
+    配置のファイルが 1 つも無い表示は飛ばす。
+    """
+    styles = [k for k, name in L.STYLES]
+    cur = L.kind_of(cfg["layout"]) or styles[0]
     remembered = cfg.get("layouts") if isinstance(cfg.get("layouts"), dict) else {}
-    layout_id = remembered.get(style)
-    if layout_id is None or face.kind(face.layout(layout_id)) != style:
-        layout_id = face.layouts_of(style)[0]["id"]
-    set_layout(cfg, layout_id)
+    for step in range(1, len(styles)):
+        style = styles[(styles.index(cur) + step) % len(styles)]
+        ids = L.ids(style)
+        if not ids:
+            continue
+        layout_id = remembered.get(style)
+        if layout_id not in ids:
+            layout_id = ids[0]
+        set_layout(cfg, layout_id)
+        return
 
 
 def pick_font(cfg):
@@ -303,13 +387,13 @@ def pick_font(cfg):
     index = ids.index(cur) if cur in ids else 0
     start, end = window(cfg, False)
     image = load_image(cfg)
-    on_top = face.bar_on_top(face.layout(cfg["layout"]))
+    on_top = bar_on_top(cfg["layout"])
 
     def show(i, overlay):
         c = dict(cfg)
         c["words_font"] = ids[i]
         face.load_fonts(c)
-        face.render(c, start, end, image, False, "quality", overlay)
+        preview(c, start, end, image, overlay)
 
     i = ui.pick(len(ids), index, show, lambda i: fonts[i][1], lambda i: on_top, MENU_TIMEOUT_MS)
     if i is not None:
@@ -361,9 +445,9 @@ def pick_background(cfg):
     def show(i, overlay):
         c = dict(cfg)
         c["background"] = paths[i]
-        face.render(c, start, end, load_image(c), False, "quality", overlay)
+        preview(c, start, end, load_image(c), overlay)
 
-    on_top = face.bar_on_top(face.layout(cfg["layout"]))
+    on_top = bar_on_top(cfg["layout"])
     i = ui.pick(len(paths), index, show, lambda i: C.image_name(paths[i]), lambda i: on_top,
                 MENU_TIMEOUT_MS)
     if i is not None:
@@ -401,22 +485,27 @@ def can_saver():
 
 
 def settings(cfg):
-    """設定画面。"start" か "home" を返す。"""
+    """設定画面。"start"・"home"・"timeout"（何もしないまま時間切れ）を返す。"""
     clean = True  # 時計から開いたときは、画面全体を点滅させて残像を消してからメニューを描く
     while True:
         # 配置などを選ぶときに描いて見せる時計にも、残してある天気を出す
         face.weather_cache = weather.load() if cfg.get("weather", True) else None
         face.set_rotation(False)
-        lay = face.layout(cfg["layout"])
-        words = face.kind(lay) == "words"
+        broken = None
+        try:
+            prepare_layout(cfg)
+        except L.LayoutError as e:
+            broken = e
+        style = L.kind_of(cfg["layout"]) or "analog"
+        words = style == "words"
         saver = saver_on()
         # (ラベル, すること)。言葉の表示のときだけ、字体と文字の色を選べる
         entries = [("時計を始める", "start")]
         if can_saver():
             entries.append(("時計セイバーモードを終了する" if saver else "時計セイバーモードをオンにする", "saver"))
         entries += [
-            ("表示: " + face.style_name(face.kind(lay)), "style"),
-            ("配置: " + lay["name"], "layout"),
+            ("表示: " + L.style_name(style), "style"),
+            ("配置: " + L.title(cfg["layout"]), "layout"),
         ]
         if words:
             entries += [
@@ -439,9 +528,13 @@ def settings(cfg):
             status.append(ws)
         if saver:
             status.append("時計セイバーモード中（電源ボタンで時計）")
+        if broken is not None:
+            status.append("配置が壊れています（時計を始めると詳しく出ます）")
         i = ui.menu("時計", status, [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
         clean = False
-        if i is None or i == -1:
+        if i is None:
+            return "timeout"
+        if i == -1:
             return "start"
         act = entries[i][1]
         if act == "start":
@@ -496,9 +589,11 @@ def main():
     # ランチャー・リーダーの時計ボタン（時計セイバーモード）で起動されたか。印は毎回消す
     saver_start = launcher.take_saver_start() if can_saver() else False
     if not core.resumed():
-        # 背景画像のフォルダが無ければ作る（端末ではフォルダを作れないため）。
+        # 背景画像のフォルダが無ければ作る（端末ではフォルダを作れないため）。配置のファイルが
+        # 無いか空なら、内蔵の配置を書き出す。
         # アラームで起きたときは microSD に触らないよう、ランチャーから起動したときだけ
         C.make_image_dir()
+        L.ensure(power.log)
     cfg = C.load()
     usb = False
     power.log("start (%s)" % ("saver" if saver_start and core.resumed() else "resumed" if core.resumed() else "from launcher"))
@@ -526,16 +621,16 @@ def main():
     if core.resumed() and saver_start:
         # ランチャー・リーダーの時計ボタンで来た。設定画面を出さずに時計を始める
         # （画面にはランチャーなどが残っているので、全体を点滅させて消してから描く）
-        usb = run_clock(cfg, clean=True)  # 電池なら戻らない
-        if saver_on():
+        usb, ok = clock(cfg, clean=True)  # 電池なら戻らない
+        if ok and saver_on():
             leave()  # USB 給電中に触られた。時計セイバーモードなのでランチャーへ
             return
     elif core.resumed() and power.woke_by_alarm():
         # 描いている途中で固まっても、ウォッチドッグでリセットされてまたここへ来るように
         core.set_resume(APP_ID)
         power.start_watchdog()
-        usb = run_clock(cfg, wake=True)  # 電池なら戻らない
-        if saver_on():
+        usb, ok = clock(cfg, wake=True)  # 電池なら戻らない
+        if ok and saver_on():
             leave()
             return
     elif core.resumed() and saver_on():
@@ -546,11 +641,14 @@ def main():
         leave()
         return
     while True:
-        if settings(cfg) == "home":
+        act = settings(cfg)
+        # 配置が壊れたまま時間切れになったら、時計とエラーを行ったり来たりして電池を使い切らないよう
+        # ランチャーへ戻る
+        if act == "home" or (act == "timeout" and not layout_ok(cfg)):
             leave()
             return
-        usb = run_clock(cfg, usb, clean=True)
-        if saver_on():
+        usb, ok = clock(cfg, usb, clean=True)
+        if ok and saver_on():
             leave()
             return
 

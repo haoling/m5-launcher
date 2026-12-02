@@ -211,6 +211,28 @@ def draw_bar(W, H, top, name):
     button(nxt, "", arrow="r")
 
 
+def message(text, overlay=None):
+    """縦向きの白い画面に text を書く（配置が壊れていて時計を描けないときの、選ぶ画面の見本など）。
+    overlay は描き終わる前に呼ぶ関数（pick のバー）。"""
+    lcd = M5.Lcd
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    try:
+        W, H = lcd.width(), lcd.height()
+        lcd.fillScreen(WHITE)
+        f = gfx.font()
+        lcd.setFont(f)
+        lcd.setTextColor(BLACK, WHITE)
+        y = BAR_H + 40
+        for line in gfx.wrap(text, W - MARGIN * 2):
+            lcd.drawString(line, MARGIN, y)
+            y += gfx.font_h(f) + 8
+        if overlay is not None:
+            overlay(W, H)
+    finally:
+        lcd.endWrite()
+
+
 def pick(count, index, show, label, top, timeout_ms):
     """show(i, overlay) で i 番目を描かせ、前後に切り替えて選ばせる。
 

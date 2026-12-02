@@ -1,7 +1,7 @@
 # 時計: 設定（/sd/config/clock.json）と時刻の小物
 #
 #   {
-#     "layout": "center",        配置（face.LAYOUTS の id。表示（アナログ・デジタル・言葉）も決まる）
+#     "layout": "center",        配置（/sd/config/clock_layouts.json の id。表示（アナログ・デジタル・言葉）も決まる。layouts.py）
 #     "layouts": {...},          表示ごとに最後に選んだ配置（表示を切り替えたとき用）
 #     "background": "",          背景画像のパス（"" なら無し）。ふつうは /sd/clock/ の画像
 #     "plate": true,             時計と日付の下に白い板を敷く（背景画像の上でも読みやすく）
