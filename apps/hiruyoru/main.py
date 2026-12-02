@@ -14,7 +14,7 @@
 #   │ クリア 12 / 400            │
 #   └───────────────────────────┘
 #
-# 駒の絵は差し替えられる。microSD の /hiruyoru/a.jpg・b.jpg（PNG でもよい）があればそれを、
+# 駒の絵は差し替えられる。microSD の /config/hiruyoru_s.jpg・hiruyoru_m.jpg（PNG でもよい）があればそれを、
 # 無ければアプリに入っている piece_a.jpg・piece_b.jpg を使う。大きさは自由（マスに合わせて縮める）。
 # 進み具合は /config/hiruyoru.json に残す。
 
@@ -51,7 +51,7 @@ STATUS_Y = 900
 
 QUIT = (W - 12 - 120, 10, 120, HEADER_H - 23)
 
-USER_DIR = "/sd/hiruyoru"
+USER_DIR = "/sd/config"
 STATE_PATH = "/sd/config/hiruyoru.json"
 STAGES = "stages.txt"
 
@@ -213,14 +213,15 @@ def _read(path):
 
 
 def load_pieces():
-    """駒 A・B の絵（bytes と大きさ）。microSD の /hiruyoru にあればそちらを使う。
+    """駒 A・B の絵（bytes と大きさ）。microSD の /config/hiruyoru_s.*・hiruyoru_m.* があればそちらを使う。
 
     microSD は画面と同じ SPI バスにあり、startWrite() 中に読むと止まるので、最初に読んでおく。
     """
     out = {}
-    for p, name in ((1, "a"), (2, "b")):
+    for p, name, user in ((1, "a", "hiruyoru_s"), (2, "b", "hiruyoru_m")):
         data = None
-        for path in (USER_DIR + "/" + name + ".jpg", USER_DIR + "/" + name + ".jpeg", USER_DIR + "/" + name + ".png", "piece_" + name + ".jpg"):
+        base = USER_DIR + "/" + user
+        for path in (base + ".jpg", base + ".jpeg", base + ".png", "piece_" + name + ".jpg"):
             data = _read(path)
             if data:
                 print("hiruyoru: piece", name, path)
@@ -675,7 +676,6 @@ def main():
         con.print("このアプリは M5Paper 用です")
         con.wait_input()
         return
-    _mkdir(USER_DIR)
     total = stage_count()
     if not total:
         raise RuntimeError("stages.txt が読めません")
