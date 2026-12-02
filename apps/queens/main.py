@@ -25,6 +25,9 @@ from game import Game, region_colors
 
 SAVE_IDLE_MS = 3000  # 最後に触ってからこれだけ経ったら途中の盤面を残す
 CELL_MODE = "text"  # マスを描き直すときの電子ペーパーの更新モード（16 階調・点滅しない）
+# なぞって✕を付けている間の更新モード。いちばん速い白黒のモードで✕の線だけを描き、
+# 指を離したときに、なぞったマスを CELL_MODE できれいに描き直す
+DRAG_MODE = "fastest"
 
 RULES = (
     "それぞれの行・列・色エリアに、クイーンをちょうど 1 つずつ置きます。",
@@ -401,6 +404,7 @@ class App:
         btn = None  # 触り始めた盤の外の位置
         drag = None  # なぞって✕を付けている間の、元に戻す用の記録
         visited = None
+        last_pt = None  # なぞっている指の、前に見た位置
 
         while True:
             ev = self.inp.poll()
@@ -419,22 +423,37 @@ class App:
                 cell0 = board.cell_at(x, y)
                 btn = None if cell0 is not None else (x, y)
                 drag = None
-                visited = [cell0]
+                visited = {cell0}
+                last_pt = (x, y)
                 continue
 
             if kind == "move":
                 if cell0 is None:
                     continue
-                c = board.cell_at(ev[1], ev[2])
-                if c is None or c in visited:
+                # 前の位置から今の位置までに通ったマスを全部拾う（書き換えを待つ間に指が進んでも飛ばさない）
+                pt = (ev[1], ev[2])
+                new = [c for c in board.cells_on(last_pt, pt) if c not in visited]
+                last_pt = pt
+                if not new:
                     continue
+                marked = []
                 if drag is None:
                     drag = []
-                    g.mark(cell0, drag)
-                visited.append(c)
-                g.mark(c, drag)
-                ctx["hint"] = None
-                refresh()
+                    if g.mark(cell0, drag):
+                        marked.append(cell0)
+                for c in new:
+                    visited.add(c)
+                    if g.mark(c, drag):
+                        marked.append(c)
+                if marked:
+                    # 盤面の判定や状態の行は離したときにまとめてやり、ここでは✕の線だけを速く描く
+                    gfx.epd_mode(DRAG_MODE)
+                    M5.Lcd.startWrite()
+                    try:
+                        for c in marked:
+                            board.cross(c)
+                    finally:
+                        M5.Lcd.endWrite()
                 continue
 
             if kind == "up":

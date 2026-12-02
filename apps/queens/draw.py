@@ -216,6 +216,35 @@ class Board:
                 k += 1
         return k
 
+    def cross(self, i, ink=None):
+        """✕ の線だけを描く（地は塗らない）。なぞっている間は、これだけを速いモードで描く。"""
+        lcd = M5.Lcd
+        x, y, cs = self.rect(i)
+        if ink is None:
+            ink = BG if self.fill(i)[0] < DARK else FG
+        m = cs * 3 // 10
+        t = max(2, cs // 14)
+        for d in range(-(t // 2), t - t // 2):
+            lcd.drawLine(x + m + d, y + m, x + cs - m + d, y + cs - m, ink)
+            lcd.drawLine(x + cs - m + d, y + m, x + m + d, y + cs - m, ink)
+
+    def cells_on(self, a, b):
+        """点 a から点 b へ指が通ったマスを、通った順に返す（盤の外は飛ばす）。
+
+        なぞる指が速いと、触った位置の間が数マス飛ぶことがあるので、間を細かく区切って拾う。
+        """
+        (x0, y0), (x1, y1) = a, b
+        dx = x1 - x0
+        dy = y1 - y0
+        dist = max(abs(dx), abs(dy))
+        steps = max(1, dist * 4 // self.cs)  # マスの 1/4 ごと
+        out = []
+        for k in range(1, steps + 1):
+            c = self.cell_at(x0 + dx * k // steps, y0 + dy * k // steps)
+            if c is not None and (not out or out[-1] != c):
+                out.append(c)
+        return out
+
     def draw_mark(self, i, lk):
         """マスの中身。lk = (状態, 反則, 点, ヒント)。"""
         state, bad, dot, hint = lk
@@ -225,11 +254,7 @@ class Board:
         cx = x + cs // 2
         cy = y + cs // 2
         if state == 1:  # ✕
-            m = cs * 3 // 10
-            t = max(2, cs // 14)
-            for d in range(-(t // 2), t - t // 2):
-                lcd.drawLine(x + m + d, y + m, x + cs - m + d, y + cs - m, ink)
-                lcd.drawLine(x + cs - m + d, y + m, x + m + d, y + cs - m, ink)
+            self.cross(i, ink)
         elif state == 2:  # クイーン
             self.draw_queen(x, y, cs)
             if bad:
