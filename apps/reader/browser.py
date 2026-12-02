@@ -12,6 +12,7 @@
 # Paper のダイヤル: 上 前のページ / 押し込み 上のフォルダ / 下 次のページ
 
 import os
+import time
 
 import M5
 from launcher import gfx
@@ -171,6 +172,7 @@ class Browser:
                 elif k in ("tap", "long"):
                     x, y = ev[1], ev[2]
                     if _hit(self.quit_btn, x, y):
+                        self._press_quit("終了")
                         return None
                     if _hit(self.up_btn, x, y):
                         if d != ROOT:
@@ -201,6 +203,16 @@ class Browser:
                 for i, (name, _) in enumerate(items):
                     if name == mark:
                         page = i // self.rows
+
+    def _press_quit(self, label):
+        """終了ボタンを反転して、押せたことが分かるようにする。
+
+        この後すぐ再起動するので、書き換えが画面に出るまで少し待つ。
+        """
+        gfx.epd_mode("fastest")
+        x, y, w, h = self.quit_btn
+        ui.button(x, y, w, h, label, inverted=True)
+        time.sleep_ms(400 if ui.PAPER else 150)
 
     def _press(self, slot, name):
         """触った行を反転して、押したことが分かるようにする。"""
