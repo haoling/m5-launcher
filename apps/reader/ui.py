@@ -295,21 +295,17 @@ def notice(text):
     lcd.drawCenterString(text, s.w // 2, y + (th - gfx.font_h(f)) // 2)
 
 
-def menu(title, items, marked=None, disabled=()):
+def menu(title, items, marked=None, disabled=(), clean_back=False):
     """ボタンから選ばせる。選んだ項目の番号を返す。B ボタン・ダイヤル押し込みは None。
 
     items の 1 つが (ラベル, ラベル) のような tuple なら、その行は横に並べる。
     番号は横に並べたものも 1 つずつ数える。marked の番号のボタンは反転して出し、
     disabled の番号のボタンは薄く出して選べなくする。
+    Paper は右上に「画面をきれいにする」ボタンを出す。触ると、clean_back なら CLEAN を返し
+    （閉じてから、呼んだ側が前の画面をきれいに描き直す）、そうでなければメニューをきれいに描き直す。
     """
     s = screen()
     lcd = M5.Lcd
-    begin("quality")  # 電子ペーパーは、メニューを開くとき画面全体をきれいに描き直す
-    lcd.fillScreen(s.bg)
-    f = font(s.list_font)
-    lcd.setTextColor(s.fg, s.bg)
-    lcd.drawCenterString(gfx.fit(title, s.w - 16), s.w // 2, (s.header_h - gfx.font_h(f)) // 2)
-    lcd.fillRect(0, s.header_h - 2, s.w, 2, s.fg)
     gap = 16 if PAPER else 5
     bh = 80 if PAPER else 30
     avail = s.h - s.header_h - gap
@@ -325,18 +321,39 @@ def menu(title, items, marked=None, disabled=()):
         cols = item if isinstance(item, tuple) else (item,)
         cw = (bw - gap * (len(cols) - 1)) // len(cols)
         for k, label in enumerate(cols):
-            x = bx + k * (cw + gap)
-            n = len(labels)
-            button(x, y, cw, bh, label, n not in disabled, n == marked)
-            rects.append((x, y, cw, bh))
+            rects.append((bx + k * (cw + gap), y, cw, bh))
             labels.append(label)
-    end()
+    cr = clean_rect() if PAPER else None
+
+    def draw():
+        begin("quality")  # 電子ペーパーは、メニューを開くとき画面全体をきれいに描き直す
+        lcd.fillScreen(s.bg)
+        f = font(s.list_font)
+        lcd.setTextColor(s.fg, s.bg)
+        tw = s.w - 16
+        if cr is not None:
+            tw = (cr[0] - 8 - s.w // 2) * 2  # 右上のボタンにかからないよう、真ん中に寄せたまま狭める
+        lcd.drawCenterString(gfx.fit(title, tw), s.w // 2, (s.header_h - gfx.font_h(f)) // 2)
+        lcd.fillRect(0, s.header_h - 2, s.w, 2, s.fg)
+        if cr is not None:
+            draw_clean(cr)
+        for n, (x, y, w, h) in enumerate(rects):
+            button(x, y, w, h, labels[n], n not in disabled, n == marked)
+        end()
+
+    draw()
     wait_release()
     while True:
         ev = event()
         if ev[0] == "B":
             return None
         if ev[0] in ("tap", "long"):
+            if cr is not None and _hit(cr, ev[1], ev[2]):
+                if clean_back:
+                    wait_release()
+                    return CLEAN
+                clean(draw)
+                continue
             for i, (x, y, w, h) in enumerate(rects):
                 if i not in disabled and x <= ev[1] < x + w and y <= ev[2] < y + h:
                     gfx.epd_mode("fastest")
@@ -371,16 +388,21 @@ def choose(title, rows, marked=None):
     prev_btn = (s.margin, fy, fbw, fh_)
     next_btn = (s.w - s.margin - fbw, fy, fbw, fh_)
     indent = 24 if PAPER else 12
-    while True:
+    cr = clean_rect() if PAPER else None  # Paper は右上に「画面をきれいにする」ボタン
+
+    def draw(page):
         begin("quality")
         lcd.fillScreen(s.bg)
         button(back[0], back[1], back[2], back[3], "戻る")
         f = font(s.list_font)
         lcd.setTextColor(s.fg, s.bg)
         left = back[0] + back[2] + 6
-        width = s.w - s.margin // 2 - left
+        right = cr[0] - 6 if cr is not None else s.w - s.margin // 2
+        width = right - left
         lcd.drawCenterString(gfx.fit(title, width), left + width // 2, (s.header_h - gfx.font_h(f)) // 2)
         lcd.fillRect(0, s.header_h - 2, s.w, 2, s.fg)
+        if cr is not None:
+            draw_clean(cr)
         fh = gfx.font_h(f)
         if not rows:
             lcd.setTextColor(s.sub, s.bg)
@@ -405,6 +427,9 @@ def choose(title, rows, marked=None):
         lcd.setTextColor(s.fg, s.bg)
         lcd.drawCenterString("%d / %d" % (page + 1, pages), s.w // 2, fy + (fh_ - gfx.font_h(f)) // 2)
         end()
+
+    while True:
+        draw(page)
         wait_release()
         while True:
             ev = event()
@@ -420,6 +445,9 @@ def choose(title, rows, marked=None):
                 x, y = ev[1], ev[2]
                 if _hit(back, x, y):
                     return None
+                if cr is not None and _hit(cr, x, y):
+                    clean(lambda: draw(page))
+                    continue
                 if _hit(prev_btn, x, y):
                     move = -1
                 elif _hit(next_btn, x, y):
@@ -442,6 +470,52 @@ def choose(title, rows, marked=None):
             if move and 0 <= page + move < pages:
                 page += move
                 break
+
+
+# ---------------------------------------------------------------- 画面をきれいにする（Paper）
+
+CLEAN = -1  # menu() で「画面をきれいにする」ボタンを押したとき（clean_back=True のとき）に返す
+
+
+def clean_rect():
+    """メニュー・目次の右上の「画面をきれいにする」ボタン (x, y, w, h)。読書画面の電源ボタンの所。"""
+    px, py, pw, ph = power_rect()
+    return px + pw - gfx.CLEAN_W, py, gfx.CLEAN_W, ph
+
+
+def read_clean_rect():
+    """読書画面の上の端の「画面をきれいにする」ボタン (x, y, w, h)。ランチャーと同じく電源ボタンの左。"""
+    px, py, pw, ph = power_rect()
+    return px - 12 - gfx.CLEAN_W, py, gfx.CLEAN_W, ph
+
+
+def read_clean_hit(x, y):
+    # 右は電源ボタンの反応する所まで（ランチャーと同じ）
+    s = screen()
+    cx = read_clean_rect()[0]
+    return cx - 8 <= x < power_rect()[0] - 12 and y < s.header_h
+
+
+def draw_clean(r, lcd=None):
+    """「画面をきれいにする」ボタンを r (x, y, w, h) に描く。lcd に描く先（page_gfx() など）を渡せる。"""
+    x, y, w, h = r
+    if lcd is None or lcd is M5.Lcd:
+        gfx.clean_button(x, y, w, h)
+        return
+    # キャンバスには gfx.clean_button で描けないので、同じ形をここで描く
+    s = screen()
+    lcd.fillRoundRect(x, y, w, h, 12, s.bg)
+    for k in range(3):
+        lcd.drawRoundRect(x + k, y + k, w - k * 2, h - k * 2, 12 - k, s.fg)
+    gfx.sparkle_glyph(x + w // 2, y + h // 2, min(w, h) * 3 // 8, s.fg, lcd)
+
+
+def clean(redraw):
+    """画面全体を黒→白で塗り直してから redraw() で描き直す。触ったままの指で次の操作が起きないよう、離すのを待つ。"""
+    import launcher
+
+    launcher.clean_screen(redraw)
+    wait_release()
 
 
 # ---------------------------------------------------------------- 電源
