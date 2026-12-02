@@ -116,7 +116,7 @@ def run(apps, dev, sd_ok):
         while True:  # ボタンで再起動して、microSD を読み直す
             M5.update()
             if M5.BtnA.wasPressed() or M5.BtnB.wasPressed() or M5.BtnC.wasPressed():
-                core.home()
+                core.home("microSD を読み直します…")
             time.sleep_ms(50)
 
     index = 0

@@ -75,6 +75,49 @@ def wrap(text, width):
     return lines
 
 
+def modal(text):
+    """画面の真ん中に枠付きの箱を出し、文字を書く（今の画面の上に重ねる）。
+
+    「触ると再起動する」場面で、触ってから再起動が終わるまでの間に何も変わらず、
+    押せたのか分からなくなるのを防ぐために使う。電子ペーパーでは書き換えが終わるまで待つ。
+    """
+    lcd = M5.Lcd
+    paper = is_epd()
+    fg = 0x000000 if paper else 0xFFFFFF
+    bg = 0xFFFFFF if paper else 0x000000
+    w, h = lcd.width(), lcd.height()
+    f = font(LARGE)
+    lcd.setFont(f)
+    lcd.setTextSize(1)
+    pad = 24 if paper else 12
+    border = 4 if paper else 2
+    box_w = w * 4 // 5
+    lines = wrap(str(text), box_w - pad * 2)
+    lh = font_h(f) + (10 if paper else 4)
+    box_h = lh * len(lines) + pad * 2
+    x = (w - box_w) // 2
+    y = (h - box_h) // 2
+    epd_mode("fast")
+    lcd.startWrite()
+    try:
+        r = 12 if paper else 6
+        lcd.fillRoundRect(x, y, box_w, box_h, r, fg)
+        lcd.fillRoundRect(x + border, y + border, box_w - border * 2, box_h - border * 2, r, bg)
+        lcd.setTextColor(fg, bg)
+        ty = y + pad
+        for line in lines:
+            lcd.drawCenterString(line, w // 2, ty)
+            ty += lh
+    finally:
+        lcd.endWrite()
+    if paper:
+        # 書き換えが終わる前に再起動すると表示されないので待つ
+        # （MicroPython からは waitDisplay() が呼べないので、時間で待つ）
+        import time
+
+        time.sleep_ms(800)
+
+
 def load_icon(app):
     """アイコンの中身（bytes）を読む。読めなければ None。
 

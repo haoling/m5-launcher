@@ -417,12 +417,40 @@ def app_dir():
     return _current_app["dir"] if _current_app else None
 
 
-def home():
-    """ランチャーに戻る。状態を残さないよう再起動する。"""
+_AUTO = object()
+
+
+def home(msg=_AUTO):
+    """ランチャーに戻る。状態を残さないよう再起動する。
+
+    再起動には数秒かかり、その間は画面が変わらないので、触ったのが伝わったか分からない。
+    そこで再起動の前に msg を画面の真ん中に出す。既定は「ランチャーへ戻ります…」
+    （set_resume で続きのアプリが決まっていれば「再起動します…」）。
+    自分で「〜します」と出してから呼ぶときは msg=None で出さない。
+    """
     import machine
 
+    if msg is _AUTO:
+        msg = "再起動します…" if _resume_pending() else "ランチャーへ戻ります…"
+    if msg:
+        try:
+            from . import gfx
+
+            gfx.modal(msg)
+        except Exception as e:  # noqa: BLE001  表示に失敗しても再起動はする
+            print("launcher: home modal", e)
     grove_flush()
     machine.reset()
+
+
+def _resume_pending():
+    try:
+        import esp32
+
+        buf = bytearray(64)
+        return esp32.NVS(_NVS_NS).get_blob("resume", buf) > 0
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def grove_flush():

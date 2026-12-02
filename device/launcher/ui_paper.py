@@ -319,7 +319,7 @@ def run(apps, dev, sd_ok):
         x, y = _wait_touch()
         if x != "btn" and _hit_power(x, y):
             _shutdown()
-        core.home()
+        core.home("microSD を読み直します…")
 
     pages = (len(apps) + PER_PAGE - 1) // PER_PAGE
     page = 0
