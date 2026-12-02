@@ -117,7 +117,7 @@ export class RawRepl {
   }
 }
 
-function toBase64(bytes) {
+export function toBase64(bytes) {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s);
@@ -227,7 +227,7 @@ def _sd():
 print(_sd())
 `;
 
-async function ensureSd(repl) {
+export async function ensureSd(repl) {
   const ok = (await repl.exec(SD_MOUNT)).trim();
   if (ok !== "True") throw new Error("microSD が見つかりません（挿さっているか確かめてください）");
 }
