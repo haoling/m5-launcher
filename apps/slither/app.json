@@ -1,7 +1,7 @@
 {
   "name": "スリザーリンク",
   "description": "点を線で結んで 1 本の輪を作るパズル（400 面）",
-  "version": 2,
+  "version": 3,
   "devices": ["paper"],
   "order": 40
 }
