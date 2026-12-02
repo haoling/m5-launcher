@@ -179,6 +179,54 @@ def clock_glyph(cx, cy, r, t, fg, bg, lcd=None):
     lcd.fillCircle(cx, cy, t, fg)  # 軸
 
 
+def sparkle_glyph(cx, cy, r, fg, lcd=None):
+    """キラキラの絵（大きい 4 本足の星と、右上に小さい星）。「画面をきれいにする」ボタンに使う。"""
+    lcd = lcd or M5.Lcd
+
+    def star(x, y, s):
+        w = max(3, s // 3)  # 足の付け根の太さ
+        lcd.fillTriangle(x, y - s, x - w, y, x + w, y, fg)
+        lcd.fillTriangle(x, y + s, x - w, y, x + w, y, fg)
+        lcd.fillTriangle(x - s, y, x, y - w, x, y + w, fg)
+        lcd.fillTriangle(x + s, y, x, y - w, x, y + w, fg)
+
+    star(cx - r // 5, cy + r // 5, r * 4 // 5)
+    star(cx + r * 3 // 5, cy - r * 3 // 5, r * 2 // 5)
+
+
+CLEAN_W = 64  # 「画面をきれいにする」ボタンの幅の目安（Paper）
+
+
+def clean_button(x, y, w, h, fg=0x000000, bg=0xFFFFFF):
+    """「画面をきれいにする」ボタン（枠とキラキラの絵）。触ったら launcher.clean_screen() を呼ぶ。"""
+    lcd = M5.Lcd
+    lcd.fillRoundRect(x, y, w, h, 12, bg)
+    lcd.drawRoundRect(x, y, w, h, 12, fg)
+    lcd.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 11, fg)
+    lcd.drawRoundRect(x + 2, y + 2, w - 4, h - 4, 10, fg)
+    r = min(w, h) * 3 // 8
+    sparkle_glyph(x + w // 2, y + h // 2, r, fg)
+
+
+def flash():
+    """電子ペーパーの画面全体を黒→白の順に、いちばんきれいなモードで塗り直す（残像を消す）。
+
+    塗った後は真っ白なので、呼んだ側が描き直すこと。液晶では何もしない。
+    同じ startWrite() の中で塗ると 1 回の書き換えにまとめられてしまうので、色ごとに endWrite() する。
+    前の書き換えと重なる所を書くときは、M5GFX が終わるのを待ってくれる（quality モード）。
+    """
+    if not is_epd():
+        return
+    lcd = M5.Lcd
+    epd_mode("quality")
+    for color in (0x000000, 0xFFFFFF):
+        lcd.startWrite()
+        try:
+            lcd.fillScreen(color)
+        finally:
+            lcd.endWrite()
+
+
 def battery():
     """電池残量（%）。取れなければ None。"""
     try:

@@ -7,7 +7,7 @@
 import M5
 
 from . import core
-from .core import home, device, app_dir, set_resume, resumed, grove_flush  # noqa: F401  アプリから使う API
+from .core import home, device, app_dir, set_resume, resumed, grove_flush, clean_screen  # noqa: F401  アプリから使う API
 from .core import saver, set_saver, start_saver, take_saver_start  # noqa: F401  時計セイバーモード
 
 
@@ -26,7 +26,11 @@ def main():
     # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する。
     # RTC の割り込みの「鳴った」印も消さない（時計がアラームで起きたかを見分けるのに使う）
     resume = core.take_resume()
-    if resume and _escape_held():
+    # 「画面をきれいにする」でアプリを起動し直すとき（core.clean_screen）は、ランチャーを出さずに起動する。
+    # 記録は使わなくても毎回ここで消す（次の起動まで残らないように）
+    relaunch = core.take_relaunch()
+    escape = _escape_held() if (resume or relaunch) else False
+    if resume and escape:
         # 非常口: ダイヤルの上か下を押したまま起動したら、続きから起動せずにランチャーを出す
         # （続きから起動するアプリが固まって抜けられなくなったとき用）
         print("launcher: resume", resume, "skipped (dial held)")
@@ -61,6 +65,13 @@ def main():
         print("launcher: resume", resume, "found" if app else "not found")
         if app is not None:
             core.launch(app, resume=True)
+            return
+
+    if relaunch and not escape:  # ダイヤルを押したままなら非常口としてランチャーを出す
+        app = core.find_app(relaunch, dev)
+        print("launcher: relaunch", relaunch, "found" if app else "not found")
+        if app is not None:
+            core.launch(app)
             return
 
     apps = core.list_apps(dev)
