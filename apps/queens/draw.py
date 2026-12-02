@@ -217,7 +217,7 @@ class Board:
         return k
 
     def cross(self, i, ink=None):
-        """✕ の線だけを描く（地は塗らない）。なぞっている間は、これだけを速いモードで描く。"""
+        """✕ の線だけを描く（地は塗らない）。"""
         lcd = M5.Lcd
         x, y, cs = self.rect(i)
         if ink is None:
@@ -227,6 +227,24 @@ class Board:
         for d in range(-(t // 2), t - t // 2):
             lcd.drawLine(x + m + d, y + m, x + cs - m + d, y + cs - m, ink)
             lcd.drawLine(x + cs - m + d, y + m, x + m + d, y + cs - m, ink)
+
+    def drag_mark(self, i):
+        """なぞっている間の印: マスの内側に黒と白の二重の枠を描く。
+
+        なぞっている間は白黒だけのいちばん速いモードで描くので、濃い灰色の地は黒くなり、
+        黒い✕は見えなくなる。黒と白の枠を重ねておけば、地が白でも黒でもどちらかが見える。
+        枠は描き直す範囲（INSET より内側）に収め、指を離したときに✕で描き直す。
+        """
+        lcd = M5.Lcd
+        x, y, cs = self.rect(i)
+        t = max(3, cs // 16)
+        for k, color in ((0, FG), (1, BG)):
+            o = INSET + k * t
+            w = cs - o * 2
+            lcd.fillRect(x + o, y + o, w, t, color)
+            lcd.fillRect(x + o, y + o + w - t, w, t, color)
+            lcd.fillRect(x + o, y + o, t, w, color)
+            lcd.fillRect(x + o + w - t, y + o, t, w, color)
 
     def cells_on(self, a, b):
         """点 a から点 b へ指が通ったマスを、通った順に返す（盤の外は飛ばす）。
