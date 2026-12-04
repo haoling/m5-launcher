@@ -5,7 +5,8 @@
 // 端末のアプリ（apps/sync・apps/inbox）と同じ記録ファイルを読み書きするので、どちらで同期・受け取りをしても続きになる。
 //
 //   アプリ同期     … apps/sync/main.py と同じ。ランチャー本体（/flash）→ microSD のアプリ → 共通フォント。
-//                    配信元はこのページと同じ所（/config/launcher.json の repo は使わない）。
+//                    配信元は端末と同じく /config/launcher.json の repo（省略時は DEFAULT_REPO）。
+//                    ブラウザから読むので、配信元は CORS を許している必要がある（GitHub Pages は許している）。
 //                    ついでに端末の時計を PC の時刻に合わせる。
 //   受け取り箱     … apps/inbox/main.py と同じ。箱の一覧を見て、手元と同じものを除いてまとめて受け取り（tar）、
 //                    microSD に書いてから箱から消す。持っている本を受け取り箱に知らせる。
@@ -30,15 +31,27 @@ export function human(n) {
   return (n / 1024 / 1024).toFixed(1) + " MB";
 }
 
+// 端末のアプリ同期（apps/sync/main.py）と同じ既定の配信元
+const DEFAULT_REPO = "https://haoling.github.io/m5-launcher/";
+
+// 配信元に届かない（CORS で断られたときもこうなる）ときは、分かる言葉にする
+async function get(url, init) {
+  try {
+    return await fetch(url, init);
+  } catch (e) {
+    throw new Error(`取ってこられませんでした: ${url}（ネットワークか、配信元がブラウザからの読み込み（CORS）を許していないかもしれません）`);
+  }
+}
+
 async function fetchJson(url) {
-  const r = await fetch(url, { cache: "no-store" });
+  const r = await get(url, { cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}: ${url}`);
   return r.json();
 }
 
 // 取ってきて、SHA-256 を確かめる
 async function fetchChecked(url, sha) {
-  const r = await fetch(url, { cache: "no-cache" });
+  const r = await get(url, { cache: "no-cache" });
   if (!r.ok) throw new Error(`HTTP ${r.status}: ${url}`);
   const data = new Uint8Array(await r.arrayBuffer());
   if (sha && (await sha256hex(data)) !== sha) throw new Error("取ってきた中身が一致しません: " + url);
@@ -232,8 +245,8 @@ except Exception:
 
 // opts: { fonts: 共通フォントも取る }
 export async function syncApps(fs, ui, opts = {}) {
-  const base = new URL("./", location.href).href;
   const conf = (fs.sd && (await fs.readJson("/sd/config/launcher.json"))) || {};
+  const base = (conf.repo || DEFAULT_REPO).replace(/\/?$/, "/");
   const debug = conf.debug === true;
   ui.log("配信元: " + base);
   if (debug) ui.log("デバッグモード: .py を入れます");
