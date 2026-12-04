@@ -236,15 +236,20 @@ class App:
     def update(self):
         self.scr.show(self.values())
 
-    def wait(self, cond, ms):
-        """cond() が真になるか ms 経つまで、画面を書き直しながら待つ。"""
-        end = time.ticks_add(time.ticks_ms(), ms)
+    def wait(self, cond, ms=None):
+        """cond() が真になるか ms 経つまで、画面を書き直しながら待つ。ms が None ならいつまでも。
+
+        （ticks_add に足せるのは 2^29 ミリ秒（約 6 日）未満なので、長く待つときは None にする）
+        """
+        end = None if ms is None else time.ticks_add(time.ticks_ms(), ms)
         while True:
             self.update()
-            step = min(self.redraw_ms, max(0, time.ticks_diff(end, time.ticks_ms())))
+            step = self.redraw_ms
+            if end is not None:
+                step = min(step, max(0, time.ticks_diff(end, time.ticks_ms())))
             if self.p.wait(cond, step):
                 return True
-            if time.ticks_diff(end, time.ticks_ms()) <= 0:
+            if end is not None and time.ticks_diff(end, time.ticks_ms()) <= 0:
                 return False
 
     def run(self):
@@ -256,7 +261,7 @@ class App:
                 p.start()
                 self.state = "アドバタイズ中"
                 log("advertise %s" % p.name)
-                self.wait(lambda: p.conn is not None, 10**9)
+                self.wait(lambda: p.conn is not None)
                 self.state = "つながった"
                 p.wait_time(5000)
                 try:
