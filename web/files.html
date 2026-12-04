@@ -127,7 +127,7 @@
             <input type="text" id="net-run" list="net-runs" placeholder="空ならいつもの配信元。run ID か run の URL" autocomplete="off" spellcheck="false" aria-label="アプリ同期の配信元" style="flex: 1; min-width: 16em">
             <datalist id="net-runs"></datalist>
           </div>
-          <p class="muted" id="net-run-note">GitHub Actions の run ID を入れると、Pages の代わりにその run のビルド（PR のものも）を入れます。共通フォントはいつもの配信元から取ります。ここを閉じていると、入れた run ID は使いません。</p>
+          <p class="muted" id="net-run-note">GitHub Actions の run ID を入れると、Pages の代わりにその run のビルド（PR のものも）を入れます。共通フォントはいつもの配信元から取ります。ここを閉じると、入れた run ID は消えます（ブラウザにも覚えません）。</p>
         </div>
       </details>
       <pre id="net-log" hidden></pre>
@@ -482,6 +482,18 @@
       "アプリ同期が終わりました。「終わって再起動」でランチャーに戻ると使えます。",
     ),
   );
+
+  // 配信元の run ID はブラウザに覚えさせない（ふだんはいつもの配信元から同期するため）。
+  // 入力の履歴は autocomplete="off" で残さず、戻る・再読み込みでブラウザが欄を元に戻したときは空にして閉じる。
+  // 閉じたときも空にする
+  function clearRun() {
+    $("net-run").value = "";
+    $("net-run-box").open = false;
+  }
+  window.addEventListener("pageshow", clearRun);
+  $("net-run-box").addEventListener("toggle", () => {
+    if (!$("net-run-box").open) $("net-run").value = "";
+  });
 
   // run ID の候補（artifact が残っている run）。欄を初めて触ったときに一度だけ取ってくる
   let runsLoaded = false;
