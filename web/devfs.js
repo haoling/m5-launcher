@@ -82,6 +82,26 @@ def _rxf(p, total, bs):
         finally:
             micropython.kbd_intr(3)
     print(binascii.hexlify(h.digest()).decode())
+def _txf(p, total):
+    buf = bytearray(4096)
+    mv = memoryview(buf)
+    h = hashlib.sha256()
+    out = sys.stdout.buffer
+    sent = 0
+    real = 0
+    with open(p, 'rb') as f:
+        while sent < total:
+            n = min(4096, total - sent)
+            k = f.readinto(mv[:n]) or 0
+            if k < n:
+                mv[k:n] = bytes(n - k)
+            out.write(mv[:n])
+            h.update(mv[:k])
+            real += k
+            sent += n
+        if f.read(1):
+            real += 1
+    print(binascii.hexlify(h.digest()).decode(), real)
 `;
 const MAX_BLOCK = 65536;
 const MIN_BLOCK = 4096;
@@ -312,6 +332,7 @@ export class DeviceFs {
     this.baud = SLOW_BAUD;
     this.uart0 = null;
     this.block = MAX_BLOCK;
+    this.binRead = true;
     this.rxReady = false;
     await this._open(SLOW_BAUD);
     try {
@@ -475,6 +496,19 @@ export class DeviceFs {
       const total = JSON.parse((await r.exec(`_size(${py(path)})`)).trim());
       if (total === null) throw new Error("見つかりません");
       if (total < 0) throw new Error("フォルダです");
+      // まず生のバイト列で一気に受け取る。だめなら base64 で 1 かたまりずつ
+      if (this.binRead) {
+        try {
+          const data = await this._readRaw(r, path, total, progress);
+          if (data) return data;
+        } catch (e) {
+          if (!this.connected) throw e;
+          if (/途中までしか/.test(String(e && e.message))) throw e;
+          console.warn("read: raw", e);
+          this.binRead = false;
+          await r.enter(5);
+        }
+      }
       const out = new Uint8Array(total);
       let got = 0;
       await r.exec(`_ro(${py(path)})`);
@@ -493,6 +527,40 @@ export class DeviceFs {
       if (got < total) throw new Error("途中までしか読めませんでした（読んでいる間にファイルが変わりました）");
       return out;
     });
+  }
+
+  // 端末は先に知らせた大きさ（total バイト）ちょうどを生のまま流し、最後に中身の SHA-256 と本当の大きさを出す。
+  // 中身に raw REPL の区切り（\x04）が入っていてもよいよう、長さで区切って読む。PC の受け口は大きいので合図は要らない。
+  // 中身が合わなければ null（呼んだ側が base64 で読み直す）
+  async _readRaw(r, path, total, progress) {
+    if (!this.rxReady) {
+      await r.exec(RX_HELPERS);
+      this.rxReady = true;
+    }
+    const out = new Uint8Array(total);
+    const waitMs = 5000 + (total / (this.baud / 10)) * 2000;
+    const res = await r.execTalk(
+      `_txf(${py(path)}, ${total})`,
+      async () => {
+        progress(0, total);
+        const step = 16384;
+        for (let got = 0; got < total; ) {
+          const n = Math.min(step, total - got);
+          const s = await r.readN(n, waitMs);
+          for (let i = 0; i < n; i++) out[got + i] = s.charCodeAt(i);
+          got += n;
+          progress(got, total);
+        }
+      },
+      waitMs,
+    );
+    const [sha, real] = res.trim().split(/\s+/);
+    if (Number(real) !== total) throw new Error("途中までしか読めませんでした（読んでいる間にファイルが変わりました）");
+    if (sha !== (await sha256hex(out))) {
+      console.warn("read: raw の中身が合わないので base64 で読み直します");
+      return null;
+    }
+    return out;
   }
 
   // data（Uint8Array）を path に書く。足りないフォルダは作る
