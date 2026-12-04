@@ -15,6 +15,8 @@
   ],
   "vars": {
     "TTL_DAYS": "3",   // 受け取られなかったファイルを消すまでの日数
-    "MAX_FILES": "50"  // 1 台の箱に入れられる件数
+    "MAX_FILES": "50", // 1 台の箱に入れられる件数
+    // Actions の run のビルドを中継するリポジトリ（src/runs.js）。トークンは secret の GITHUB_TOKEN
+    "GITHUB_REPO": "haoling/m5-launcher"
   }
 }
