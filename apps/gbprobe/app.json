@@ -4,5 +4,6 @@
   "version": 2,
   "devices": ["core2", "paper"],
   "order": 90,
-  "hidden": true
+  "hidden": true,
+  "auto_off": false
 }

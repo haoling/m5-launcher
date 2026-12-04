@@ -9,6 +9,7 @@ import M5
 from . import core
 from .core import home, device, app_dir, set_resume, resumed, grove_flush, clean_screen  # noqa: F401  アプリから使う API
 from .core import saver, set_saver, start_saver, take_saver_start  # noqa: F401  時計セイバーモード
+from .core import auto_off, activity, on_auto_off  # noqa: F401  オートパワーオフ（autooff.py）
 
 
 def _escape_held():
@@ -60,6 +61,11 @@ def main():
     # 流す。アプリへ移っても続く（アプリは同じ実行の中で動くため）
     if grovelog.start():
         print("launcher: grove log on")
+    if dev == "paper":
+        # 一定時間操作が無ければ、電源ボタンと同じように電源を切る（アプリへ移っても続く）
+        from . import autooff
+
+        autooff.start()
     if resume:
         app = core.find_app(resume, dev)
         print("launcher: resume", resume, "found" if app else "not found")
