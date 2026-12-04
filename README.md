@@ -585,7 +585,7 @@ Grove ケーブルは 4 本ともそのままつなぎます。
 - どちらも見出しの右端の「終了」を触るとランチャーへ戻ります。戻る前に「ケーブルを抜いてから終了してください」と確認を出し、「抜いた・終了する」で戻ります（ランチャーに戻ると再起動し、この端末の Port A に 5V が出るため。受ける側の 5V は受信アプリの中だけで止めています）。確認している間も受信と記録は続けます。
 - 壊れたバイト（雑音など）だけを `?` にし、同じ行のほかの字（日本語も）はそのまま出します。
 
-## スマホとつながる（`launcher/phone.py`）と Gadgetbridge 試験（`apps/gbprobe`）
+## スマホとつながる（`launcher/phone.py`）と Gadgetbridge 試験（`apps/gbprobe`）・スマホのGPS（`apps/gbgps`）
 
 外でも Wi-Fi（テザリング）を使わずに、Android の [Gadgetbridge](https://gadgetbridge.org/) と BLE でつながる部品です。Bangle.js（Espruino の腕時計）のふりをして Nordic UART Service を出します。iPhone では使えません。
 
@@ -616,6 +616,18 @@ r["data"]          # url の応答（JSON なら読んだもの）。取れな�
 - 画面には、つながるまでの秒数、時刻のずれ、http の結果（日本語がそのまま届いたか）、届いたものの種類を出します。届いた書き込みはすべて microSD の `/gbprobe.log` に残します。
 - ボタンか画面を触ると終わります。
 - 設定は `/config/gbprobe.json`（無くてもよい）: `{"cycle_sec": 300, "listen_sec": 20, "calendar_sync": true, "http_url": "https://..."}`。`cycle_sec` を 0 にすると切らずにつなぎっぱなしにします。`http_url` を `""` にすると http は試しません。
+
+### スマホのGPS（`apps/gbgps`）
+
+Gadgetbridge から、スマホの GPS の値を受け取って画面に出す実験アプリです。どの値が届くのか、止まったときに進む向きがどうなるのか、などを見るためのもので、値は加工せずにそのまま出します。
+
+- つながると `{"t":"gps_power","status":true}` を送ります。Gadgetbridge がスマホの GPS を使い始め、`{"t":"gps", ...}` を送ってきます。Gadgetbridge の Bangle.js の端末設定で、スマホの GPS を使う設定をオンにしておいてください。
+- 画面に出すもの: 緯度・経度・高度・速さ（km/h）・進む向き（`course`。度と 16 方位）・衛星の数・HDOP・GPS の時刻（本体の時計とのずれも）・受け取った回数と間隔・最後に届いてからの秒数・知らない項目や gps 以外に届いたもの。
+- 進む向きは、動いた向きを GPS から計算したものです。方位センサーの向きではないので、止まっているときは当てになりません。
+- 衛星は数だけで、衛星ごとの方角や電波の強さは届きません。
+- 届いた gps の行は、手を加えずに microSD の `/gbgps.log` に残します。ESP32 の float は 32 ビットなので、画面の緯度・経度は下の桁が丸まります。正確な値はログで見てください。
+- Gadgetbridge から `{"t":"is_gps_active"}` で尋ねられたら、使っていると答えます。
+- ボタンか画面を触ると、`{"t":"gps_power","status":false}` を送って GPS を止め、ランチャーへ戻ります。
 
 ## 天気（`apps/weather`）
 
@@ -738,6 +750,7 @@ python3 tools/make_slither_levels.py
 /config/hashi.json       橋かけの進み具合（今のステージ・クリアしたステージ・途中の盤面）
 /gbprobe.log             Gadgetbridge 試験の記録
 /config/gbprobe.json     Gadgetbridge 試験の設定
+/gbgps.log               スマホのGPSアプリの記録（届いた gps の行）
 ```
 
 同じ id のアプリが `/flash/apps` と `/sd/apps` の両方にある場合は、microSD 側が優先されます。

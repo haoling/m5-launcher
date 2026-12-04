@@ -110,3 +110,10 @@ def spade(ld,cx,cy,s,col):
 card(c-14*S,c+2*S,12,lambda ld,x,y,w,h:heart(ld,x+w//2,y+h//2,30*S,R))
 card(c+14*S,c-2*S,-10,lambda ld,x,y,w,h:spade(ld,x+w//2,y+h//2,34*S,B))
 save(im,"apps/blackjack/icon.png")
+# gbgps: 位置のピンと地面の輪
+im,d=base((39,174,96)); px,py=c,c+4*S; r=26*S
+d.ellipse([px-r,py-30*S-r,px+r,py-30*S+r],fill=W)
+d.polygon([(px-23*S,py-17*S),(px+23*S,py-17*S),(px,py+34*S)],fill=W)
+d.ellipse([px-10*S,py-40*S,px+10*S,py-20*S],fill=(39,174,96))
+d.ellipse([px-36*S,py+28*S,px+36*S,py+46*S],outline=W,width=6*S)
+save(im,"apps/gbgps/icon.png")
