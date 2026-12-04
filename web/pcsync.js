@@ -8,6 +8,9 @@
 //                    配信元は端末と同じく /config/launcher.json の repo（省略時は DEFAULT_REPO）。
 //                    ブラウザから読むので、配信元は CORS を許している必要がある（GitHub Pages は許している）。
 //                    ついでに端末の時計を PC の時刻に合わせる。
+//                    run ID を指定すると、Pages の代わりにその Actions の run が組み立てたもの（PR のビルドなど）を入れる。
+//                    artifact は受け取り箱の Worker が中継する（/api/runs/<run ID>/。workers/inbox/src/runs.js）。
+//                    共通フォントは artifact に入っていないので、いつもの配信元から取る。
 //   受け取り箱     … apps/inbox/main.py と同じ。箱の一覧を見て、手元と同じものを除いてまとめて受け取り（tar）、
 //                    microSD に書いてから箱から消す。持っている本を受け取り箱に知らせる。
 //
@@ -243,12 +246,57 @@ except Exception:
 `);
 }
 
-// opts: { fonts: 共通フォントも取る }
+// ================================================================ Actions の run から
+
+/** 「123456」や run の URL（…/actions/runs/123456/job/…）から run ID を取り出す。空なら null。 */
+export function parseRun(text) {
+  text = (text || "").trim();
+  if (!text) return null;
+  const m = text.match(/\/actions\/runs\/(\d+)/) || text.match(/^(\d+)$/);
+  if (!m) throw new Error("run ID は数字か、Actions の run の URL にしてください: " + text);
+  return m[1];
+}
+
+// run を中継する受け取り箱（端末の /config/inbox.json の server。無ければいつもの受け取り箱）
+async function runServer(fs) {
+  const conf = (fs && fs.sd && (await fs.readJson(INBOX_CONF))) || {};
+  return (conf.server || DEFAULT_SERVER).replace(/\/?$/, "/");
+}
+
+/** 同期に使える run（artifact が残っているもの）の一覧。新しい順。端末は読まない（ほかの操作とぶつからないよう）ので、いつもの受け取り箱に聞く。 */
+export async function listRuns() {
+  const r = await get(DEFAULT_SERVER + "api/runs", { cache: "no-store" });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data.runs;
+}
+
+// 受け取り箱の Worker はエラーを {"error": …} で返すので、それを見せる
+async function runError(url) {
+  try {
+    const r = await get(url, { cache: "no-store" });
+    if (r.ok) return null;
+    return (await r.json()).error || `HTTP ${r.status}`;
+  } catch (e) {
+    return why(e);
+  }
+}
+
+// opts: { fonts: 共通フォントも取る, run: Actions の run ID（Pages の代わりにその run のビルドを入れる） }
 export async function syncApps(fs, ui, opts = {}) {
   const conf = (fs.sd && (await fs.readJson("/sd/config/launcher.json"))) || {};
-  const base = (conf.repo || DEFAULT_REPO).replace(/\/?$/, "/");
+  const repo = (conf.repo || DEFAULT_REPO).replace(/\/?$/, "/");
+  let base = repo;
+  if (opts.run) {
+    base = (await runServer(fs)) + "api/runs/" + opts.run + "/";
+    const err = await runError(base);
+    if (err) throw new Error("run " + opts.run + ": " + err);
+    ui.log(`配信元: run ${opts.run}（${base}）`);
+    ui.log("（いつもの配信元に戻すときは、run ID を空にしてもう一度アプリ同期してください）");
+  } else {
+    ui.log("配信元: " + base);
+  }
   const debug = conf.debug === true;
-  ui.log("配信元: " + base);
   if (debug) ui.log("デバッグモード: .py を入れます");
 
   try {
@@ -306,7 +354,7 @@ export async function syncApps(fs, ui, opts = {}) {
 
   if (opts.fonts !== false) {
     try {
-      await syncFonts(fs, ui, base);
+      await syncFonts(fs, ui, repo);
     } catch (e) {
       if (!fs.connected) throw e;
       ui.log("共通フォントの同期に失敗: " + why(e));
