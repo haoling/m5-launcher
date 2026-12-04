@@ -22,6 +22,7 @@ export const FAST_BAUD = 921600;
 const SLOW_BAUD = 115200;
 const UART0_CLKDIV = 0x3ff40014; // ESP32 の UART0 の UART_CLKDIV_REG（[19:0] 整数部・[23:20] 小数部 1/16）
 const UART0_CONF0 = 0x3ff40020; // ESP32 の UART0 の UART_CONF0_REG
+const UART0_STATUS = 0x3ff4001c; // ESP32 の UART0 の UART_STATUS_REG（[23:16] が送信 FIFO に残っているバイト数）
 const TICK_APB = 1 << 27; // UART_TICK_REF_ALWAYS_ON（1: APB、0: REF_TICK）
 const APB_HZ = 80e6;
 const BAUD_HELPERS = `
@@ -82,20 +83,34 @@ def _rxf(p, total, bs):
         finally:
             micropython.kbd_intr(3)
     print(binascii.hexlify(h.digest()).decode())
-def _txf(p, total):
+def _txf(p, total, fifo=0):
     buf = bytearray(4096)
     mv = memoryview(buf)
     h = hashlib.sha256()
     out = sys.stdout.buffer
     sent = 0
     real = 0
+    if fifo:
+        import machine
+        m32 = machine.mem32
     with open(p, 'rb') as f:
         while sent < total:
             n = min(4096, total - sent)
             k = f.readinto(mv[:n]) or 0
             if k < n:
                 mv[k:n] = bytes(n - k)
-            out.write(mv[:n])
+            if fifo:
+                # 送信 FIFO（128 バイト）の空いている分だけ書く（一杯だと MicroPython は 10 ms 眠るため）
+                j = 0
+                while j < n:
+                    free = 128 - ((m32[${UART0_STATUS}] >> 16) & 0xff)
+                    if free < 32:
+                        continue
+                    e = min(n, j + free)
+                    out.write(mv[j:e])
+                    j = e
+            else:
+                out.write(mv[:n])
             h.update(mv[:k])
             real += k
             sent += n
@@ -540,7 +555,7 @@ export class DeviceFs {
     const out = new Uint8Array(total);
     const waitMs = 5000 + (total / (this.baud / 10)) * 2000;
     const res = await r.execTalk(
-      `_txf(${py(path)}, ${total})`,
+      `_txf(${py(path)}, ${total}, ${this.board === "core2" || this.board === "paper" ? 1 : 0})`,
       async () => {
         progress(0, total);
         const step = 16384;
