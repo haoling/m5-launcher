@@ -61,7 +61,7 @@ function uartFor(div, conf, baud) {
 // 読んでいる間はメモリを確保しない（ガベージコレクションで止まると、受信バッファ（数百バイト）があふれる）。
 // データに 0x03 が入っていても止まらないよう、読んでいる間は Ctrl-C を切る
 const RX_HELPERS = `
-import sys, gc, micropython
+import sys, gc, micropython, time
 def _rxf(p, total, bs):
     buf = bytearray(max(1, min(bs, total)))
     mv = memoryview(buf)
@@ -90,33 +90,45 @@ def _txf(p, total, fifo=0):
     out = sys.stdout.buffer
     sent = 0
     real = 0
+    tr = tw = tf = calls = spins = 0
+    t0 = time.ticks_us()
     if fifo:
         import machine
         m32 = machine.mem32
     with open(p, 'rb') as f:
         while sent < total:
             n = min(4096, total - sent)
+            a = time.ticks_us()
             k = f.readinto(mv[:n]) or 0
             if k < n:
                 mv[k:n] = bytes(n - k)
+            b = time.ticks_us()
+            tr += time.ticks_diff(b, a)
             if fifo:
-                # 送信 FIFO（128 バイト）の空いている分だけ書く（一杯だと MicroPython は 10 ms 眠るため）
+                # 送信 FIFO（128 バイト）の空いている分だけ書く
                 j = 0
                 while j < n:
                     free = 128 - ((m32[${UART0_STATUS}] >> 16) & 0xff)
                     if free < 32:
+                        spins += 1
                         continue
                     e = min(n, j + free)
                     out.write(mv[j:e])
+                    calls += 1
                     j = e
             else:
                 out.write(mv[:n])
+                calls += 1
+            a = time.ticks_us()
+            tw += time.ticks_diff(a, b)
             h.update(mv[:k])
+            tf += time.ticks_diff(time.ticks_us(), a)
             real += k
             sent += n
         if f.read(1):
             real += 1
-    print(binascii.hexlify(h.digest()).decode(), real)
+    t = time.ticks_diff(time.ticks_us(), t0)
+    print(binascii.hexlify(h.digest()).decode(), real, t // 1000, tr // 1000, tw // 1000, tf // 1000, calls, spins)
 `;
 const MAX_BLOCK = 65536;
 const MIN_BLOCK = 4096;
@@ -553,6 +565,7 @@ export class DeviceFs {
       this.rxReady = true;
     }
     const out = new Uint8Array(total);
+    const t0 = Date.now();
     const waitMs = 5000 + (total / (this.baud / 10)) * 2000;
     const res = await r.execTalk(
       `_txf(${py(path)}, ${total}, ${this.board === "core2" || this.board === "paper" ? 1 : 0})`,
@@ -569,7 +582,13 @@ export class DeviceFs {
       },
       waitMs,
     );
-    const [sha, real] = res.trim().split(/\s+/);
+    const [sha, real, ...dt] = res.trim().split(/\s+/);
+    const ms = Date.now() - t0;
+    // 遅さを調べるため: 端末の内訳（全体・ファイル読み・書き出し・ハッシュ ms、書き出しの回数、FIFO 待ちの回数）
+    console.info(
+      `read: raw ${total} B / PC ${ms} ms（${Math.round(total / Math.max(1, ms))} KB/s）` +
+        ` 端末 全体 ${dt[0]} / 読み ${dt[1]} / 書き出し ${dt[2]} / ハッシュ ${dt[3]} ms、書き出し ${dt[4]} 回、FIFO 待ち ${dt[5]} 回`,
+    );
     if (Number(real) !== total) throw new Error("途中までしか読めませんでした（読んでいる間にファイルが変わりました）");
     if (sha !== (await sha256hex(out))) {
       console.warn("read: raw の中身が合わないので base64 で読み直します");
