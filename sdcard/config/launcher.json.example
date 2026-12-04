@@ -1,5 +1,6 @@
 {
   "repo": "https://haoling.github.io/m5-launcher/",
   "utc_offset": 9,
-  "debug": false
+  "debug": false,
+  "auto_off_minutes": 10
 }

@@ -3,5 +3,6 @@
   "description": "周りのWi-Fiとチャンネルの混み具合",
   "version": 1,
   "devices": ["core2", "paper"],
-  "order": 20
+  "order": 20,
+  "auto_off": false
 }

@@ -433,6 +433,15 @@ def handle(cl):
 # ---------------------------------------------------------------- 本体
 
 
+def _activity():
+    try:
+        import launcher
+
+        launcher.activity()
+    except Exception:  # noqa: BLE001  古いランチャーには無い
+        pass
+
+
 def serve(ip):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -460,12 +469,14 @@ def serve(ip):
             except OSError:
                 continue
             cl.settimeout(20)
+            _activity()  # ブラウザから使われている間は、オートパワーオフで切らない
             try:
                 handle(cl)
             except Exception as e:  # noqa: BLE001  1 件の失敗でサーバーを止めない
                 print("request failed:", e)
             finally:
                 cl.close()
+                _activity()
                 gc.collect()
     finally:
         srv.close()

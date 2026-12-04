@@ -20,6 +20,7 @@
 # 電源を切った後も最後の画面が残る）。
 # 時計セイバーモード（時計アプリの設定）の間は、電源ボタンが時計の絵になり、
 # 触ると電源を切る代わりに時計アプリを起動する（core.start_saver）。
+# 一定時間操作が無いときも、オートパワーオフ（autooff.py）がこのボタンと同じ処理（_shutdown）をする。
 
 import M5
 import time
@@ -142,6 +143,14 @@ def _shutdown(direct=False):
         if app:
             return app
         print("shutdown: saver app not found")
+
+    # ここからは電源を切るだけ。オートパワーオフのタイマーは止める（autooff.py）
+    try:
+        from . import autooff
+
+        autooff.stop()
+    except Exception:  # noqa: BLE001
+        pass
 
     # microSD は画面と同じ SPI バスにあり、startWrite() 中に読むと止まる。
     # 画像は描き始める前に読んでおく。

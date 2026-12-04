@@ -3,5 +3,6 @@
   "description": "配信元からランチャーとアプリを更新",
   "version": 3,
   "order": 0,
-  "builtin": true
+  "builtin": true,
+  "auto_off": false
 }

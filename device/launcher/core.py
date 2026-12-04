@@ -513,6 +513,38 @@ def grove_flush():
         pass
 
 
+# ---------------------------------------------------------------- オートパワーオフ（autooff.py）
+
+
+def auto_off(on=True):
+    """実行中のアプリでオートパワーオフを使う・使わない（M5Paper だけ）。
+
+    app.json の "auto_off": false でアプリ全体を止められる。ここでは、長い処理の間だけ止めるなど、
+    途中で切り替えるときに使う。True に戻すと、そこから数え直す。
+    """
+    from . import autooff
+
+    autooff.set_enabled(on)
+
+
+def activity():
+    """操作があったことにする（オートパワーオフまでの時間を数え直す）。
+
+    タッチやダイヤルは自動で見ているので、それ以外の入力（BLE・Wi-Fi・Grove など）を
+    受けたときに呼ぶ。
+    """
+    from . import autooff
+
+    autooff.activity()
+
+
+def on_auto_off(func):
+    """オートパワーオフで電源を切る直前に func()（引数なし）を呼ぶ。状態の保存などに使う。None で消す。"""
+    from . import autooff
+
+    autooff.on_auto_off(func)
+
+
 def launch(app, resume=False):
     """アプリを実行する。終わったらランチャーへ戻る。
 
@@ -527,6 +559,7 @@ def launch(app, resume=False):
     # アプリや _show_error が使うサブモジュールは chdir の前に読み込んでおく
     # （launcher が相対パスで読み込まれていると、chdir 後は見つからないため）
     from . import console  # noqa: F401
+    from . import autooff
 
     d = app["dir"]
     entry = app["entry"]
@@ -534,6 +567,11 @@ def launch(app, resume=False):
     os.chdir(d)
     if not resume:
         M5.Lcd.clear()
+    # オートパワーオフはアプリごとに app.json の "auto_off" で決める（既定は使う）。
+    # 起動したところから数え直す
+    autooff.on_auto_off(None)
+    autooff.set_enabled(app.get("auto_off", True) is not False)
+    autooff.activity()
     gc.collect()
 
     try:
