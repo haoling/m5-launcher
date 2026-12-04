@@ -11,7 +11,7 @@
 //   受け取り箱     … apps/inbox/main.py と同じ。箱の一覧を見て、手元と同じものを除いてまとめて受け取り（tar）、
 //                    microSD に書いてから箱から消す。持っている本を受け取り箱に知らせる。
 //
-// USB は 1 秒に 8 KB くらいしか書けないので、大きなもの（共通フォントなど）は時間がかかる。
+// USB は 115200 bps だと 1 秒に 8 KB くらいしか書けない（921600 bps でも数十 KB）ので、大きなもの（共通フォントなど）は時間がかかる。
 
 import { DEFAULT_SERVER, loadDevices, rememberDevice } from "./inbox.js";
 import { friendlyError } from "./devfs.js";

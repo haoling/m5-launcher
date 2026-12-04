@@ -90,6 +90,7 @@
         <span class="state" id="state">つないでいません</span>
         <span class="muted" id="free"></span>
         <span class="row" style="margin-left:auto">
+          <label class="check muted" id="fast-box" title="うまくつながらないときは外してください"><input type="checkbox" id="fast" checked> 速くつなぐ（921600 bps）</label>
           <button class="btn" id="connect">端末とつなぐ</button>
           <button class="btn" id="done-reboot" hidden>終わって再起動</button>
           <button class="btn sub small" id="done-stay" hidden>止めたまま切る</button>
@@ -139,7 +140,7 @@
       </div>
       <p id="msg"></p>
       <table class="list"><tbody id="list"></tbody></table>
-      <p class="muted" style="margin-top:12px">ファイルやフォルダをここへドロップしてもアップロードできます。名前を押すと、テキストは編集、画像は表示、それ以外はダウンロードします。USB は遅いので（1 秒に 8 KB くらい）、大きなファイルは時間がかかります。</p>
+      <p class="muted" style="margin-top:12px">ファイルやフォルダをここへドロップしてもアップロードできます。名前を押すと、テキストは編集、画像は表示、それ以外はダウンロードします。USB は遅いので（速くつないで 1 秒に数十 KB、ふつうは 8 KB くらい）、大きなファイルは時間がかかります。</p>
     </div>
   </section>
 
@@ -221,7 +222,8 @@
     "toml", "yaml", "yml", "xml", "sh", "svg",
   ]);
   const IMAGE_EXT = new Set(["jpg", "jpeg", "png", "gif", "bmp", "webp"]);
-  const BYTES_PER_SEC = 8000; // おおよその速さ（待ち時間の見積もり用）
+  // おおよその速さ（待ち時間の見積もり用）。921600 bps は見込み
+  const bytesPerSec = () => (fs.baud > 115200 ? 40000 : 8000);
 
   let root = "/sd";
   let cwd = "/sd";
@@ -308,7 +310,7 @@
   const progressDone = () => ($("progress-box").hidden = true);
 
   function confirmSlow(size, what) {
-    const sec = Math.round(size / BYTES_PER_SEC);
+    const sec = Math.round(size / bytesPerSec());
     if (sec < 20) return true;
     const t = sec < 120 ? `${sec} 秒` : `${Math.round(sec / 60)} 分`;
     return confirm(`${human(size)} あるので、${what}のに ${t}くらいかかります。続けますか？`);
@@ -326,6 +328,7 @@
   function updateControls() {
     const on = fs.connected;
     $("connect").hidden = on;
+    $("fast-box").hidden = on;
     $("connect").disabled = busy || !hasSerial;
     $("done-reboot").hidden = !on;
     $("done-stay").hidden = !on;
@@ -384,7 +387,7 @@
     $("state").textContent = "つないでいます…";
     $("state").className = "state";
     try {
-      await fs.connect(port);
+      await fs.connect(port, { fast: $("fast").checked, log: (t) => showMsg(t, "err") });
     } catch (e) {
       $("state").textContent = "つなげませんでした: " + friendlyError(e);
       busy = false;
@@ -393,13 +396,15 @@
     }
     busy = false;
     const names = { core2: "M5Core2", paper: "M5Paper" };
-    $("state").textContent = `つないでいます（${names[fs.board] || "端末"}）`;
+    $("state").textContent = `つないでいます（${names[fs.board] || "端末"}・${fs.baud} bps）`;
     $("state").className = "state on";
     root = fs.sd ? "/sd" : "/flash";
     cwd = root;
     setView("files");
-    if (!fs.sd) showMsg("microSD が見つかりません。本体（/flash）を表示します。", "err");
+    const note = $("msg").textContent;
+    if (!fs.sd) showMsg((note ? note + " / " : "") + "microSD が見つかりません。本体（/flash）を表示します。", "err");
     await run(refresh);
+    if (note) showMsg(note, "err");
   });
 
   async function finish(reboot) {

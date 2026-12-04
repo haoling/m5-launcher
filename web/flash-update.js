@@ -17,6 +17,7 @@ export class RawRepl {
     this.buf = "";
     this.closed = false;
     this.wake = null;
+    this.pace = 10; // 256 バイトごとに待つ時間（ms）。速い通信速度なら短くする
     this.reader = readable.getReader();
     this.writer = writable.getWriter();
     this._pump();
@@ -50,7 +51,7 @@ export class RawRepl {
     const data = enc.encode(s);
     for (let i = 0; i < data.length; i += 256) {
       await this.writer.write(data.subarray(i, i + 256));
-      if (data.length > 256) await sleep(10);
+      if (data.length > 256 && this.pace) await sleep(this.pace);
     }
   }
 
@@ -73,8 +74,8 @@ export class RawRepl {
     }
   }
 
-  async enter() {
-    for (let i = 0; i < 15; i++) {
+  async enter(tries = 15) {
+    for (let i = 0; i < tries; i++) {
       await this.write("\r\x03\x03");
       await sleep(150);
       this.buf = "";

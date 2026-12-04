@@ -7,12 +7,43 @@
 
 import { RawRepl, toBase64, ensureSd, rebootDevice } from "./flash-update.js";
 
-// 1 回に送る・受け取る量（base64 にする前のバイト数）
-const WRITE_CHUNK = 2048;
-const READ_CHUNK = 6144;
+// 1 回に送る・受け取る量（base64 にする前のバイト数）。速い通信速度のときは大きくする
+const CHUNKS = { slow: [2048, 6144], fast: [6144, 12288] };
+
+// 速いつなぎ方。MicroPython の REPL は 115200 bps なので、つないだ後に端末の UART0（REPL）の
+// 分周の値（UART_CLKDIV_REG）だけを書き換えて、ブラウザも同じ速さで開き直す。UART を作り直す
+// （machine.UART(0)）と REPL の受信が外れることがあるので、レジスタだけを触る。
+// 書き込みページのファーム書き込みも 921600 bps なので、USB シリアルの変換チップまでは通る。
+// 再起動すれば 115200 bps に戻る。止めたまま切るときは、切る直前に戻しておく。
+export const FAST_BAUD = 921600;
+const SLOW_BAUD = 115200;
+const UART0_CLKDIV = 0x3ff40014; // ESP32 の UART0 の UART_CLKDIV_REG（[19:0] 整数部・[23:20] 小数部 1/16）
+const BAUD_HELPERS = `
+import machine, time
+def _setb(v, wait=30):
+    time.sleep_ms(wait)
+    machine.mem32[${UART0_CLKDIV}] = v
+def _bauds_back(v):
+    global _btm
+    _btm = machine.Timer(3)
+    _btm.init(mode=machine.Timer.ONE_SHOT, period=300, callback=lambda t: _setb(v, 0))
+print(machine.mem32[${UART0_CLKDIV}] & 0xffffff)
+`;
+
+// 今の分周の値（115200 bps のときのもの）から、baud にするときの値を出す。おかしければ null
+function clkdivFor(cur, baud) {
+  const d16 = (cur & 0xfffff) * 16 + ((cur >> 20) & 0xf);
+  const clk = (d16 * SLOW_BAUD) / 16; // ふつうは APB の 80 MHz
+  if (clk < 40e6 || clk > 81e6) return null;
+  const n16 = Math.round((clk * 16) / baud);
+  if (n16 < 16 * 16) return null;
+  return ((n16 & 0xf) << 20) | (n16 >> 4);
+}
 
 // Python の文字列にする。JSON の文字列は（\uXXXX も含めて）そのまま Python の文字列として読める
 const py = (s) => JSON.stringify(s);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // RawRepl は受けたバイトを 1 文字ずつの文字列にしているので、UTF-8 として読み直す
 function utf8(s) {
@@ -216,6 +247,12 @@ export class DeviceFs {
     this.queue = Promise.resolve();
     this.board = "unknown";
     this.sd = false;
+    this.baud = SLOW_BAUD;
+    this.clkdiv = null; // 115200 bps のときの分周の値（止めたまま切るときに戻す）
+  }
+
+  get chunks() {
+    return CHUNKS[this.baud > SLOW_BAUD ? "fast" : "slow"];
   }
 
   get connected() {
@@ -223,10 +260,12 @@ export class DeviceFs {
   }
 
   // ポートを開いて raw REPL に入る（動いているランチャー・アプリは止まる）
-  async connect(port) {
+  // fast なら、つないだ後に 921600 bps に上げる（だめなら 115200 bps のまま続ける）
+  async connect(port, { fast = true, log = () => {} } = {}) {
     this.port = port;
-    await port.open({ baudRate: 115200, bufferSize: 8192 });
-    this.repl = new RawRepl(port.readable, port.writable);
+    this.baud = SLOW_BAUD;
+    this.clkdiv = null;
+    await this._open(SLOW_BAUD);
     try {
       await this.repl.enter();
       await this.repl.exec(HELPERS);
@@ -237,9 +276,79 @@ export class DeviceFs {
         this.sd = false; // microSD が無くても本体（/flash）は見られる
       }
       this.board = (await this.repl.exec("print(_board())")).trim();
+      if (fast && (this.board === "core2" || this.board === "paper")) await this._speedUp(log);
     } catch (e) {
       await this._close();
       throw e;
+    }
+  }
+
+  async _open(baud) {
+    await this.port.open({ baudRate: baud, bufferSize: 65536 });
+    this.repl = new RawRepl(this.port.readable, this.port.writable);
+    this.repl.pace = baud > SLOW_BAUD ? 2 : 10;
+  }
+
+  async _reopen(baud) {
+    await this.repl.release();
+    await this.port.close();
+    await this._open(baud);
+  }
+
+  async _speedUp(log) {
+    let cur;
+    try {
+      cur = Number((await this.repl.exec(BAUD_HELPERS)).trim());
+    } catch (e) {
+      log("速いつなぎ方は使えません: " + friendlyError(e));
+      return;
+    }
+    const v = clkdivFor(cur, FAST_BAUD);
+    if (v === null) {
+      log("速いつなぎ方は使えません（UART の設定が思ったものと違います）");
+      return;
+    }
+    // 返事（OK）を 115200 bps で受けてから、端末が少し待って速さを変える。終わりの印は読めないので捨てる
+    await this.repl.send(`_setb(${v}, 50)`);
+    await this.repl.readUntil("OK", 3000);
+    await sleep(150);
+    await this._reopen(FAST_BAUD);
+    try {
+      await this.repl.enter(4);
+      const echo = (await this.repl.exec("print('m5-' + 'fast')")).trim();
+      if (echo !== "m5-fast") throw new Error("応答が違います");
+      this.baud = FAST_BAUD;
+      this.clkdiv = cur;
+      return;
+    } catch (e) {
+      log("速いつなぎ方に切り替えられませんでした: " + friendlyError(e));
+    }
+    // 元の速さで入り直す。端末が速くなったまま話せないときは、リセットして（RTS。書き込みページの
+    // ターミナルの「端末をリセット」と同じ）115200 bps に戻してから入り直す
+    await this._reopen(SLOW_BAUD);
+    try {
+      await this.repl.enter(3);
+      return;
+    } catch (e) {
+      if (this.repl.closed) throw e;
+    }
+    log("速いつなぎ方に切り替えられなかったので、端末をリセットしてつなぎ直しました");
+    await this.port.setSignals({ dataTerminalReady: false, requestToSend: true });
+    await sleep(100);
+    await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    await sleep(1500);
+    try {
+      await this.repl.enter();
+    } catch (e) {
+      throw new Error("端末と話せなくなりました。USB を挿し直すか、端末を再起動してください");
+    }
+    // 起動し直したので、関数と microSD を用意し直す
+    await this.repl.exec(HELPERS);
+    try {
+      await ensureSd(this.repl);
+      this.sd = true;
+    } catch (e) {
+      this.sd = false;
     }
   }
 
@@ -249,7 +358,12 @@ export class DeviceFs {
     if (this.connected) {
       try {
         if (reboot) await rebootDevice(this.repl);
-        else await this.repl.write("\x02");
+        else {
+          // 止めたまま切る: 少し後で 115200 bps に戻るようにしてから、raw REPL を抜ける
+          if (this.clkdiv !== null) await this.repl.exec(`_bauds_back(${this.clkdiv})`);
+          await this.repl.write("\x02");
+          if (this.clkdiv !== null) await sleep(400);
+        }
       } catch (e) {
         /* 抜かれた後など */
       }
@@ -315,7 +429,7 @@ export class DeviceFs {
       try {
         progress(0, total);
         while (got < total) {
-          const part = fromBase64(await r.exec(`_rn(${READ_CHUNK})`));
+          const part = fromBase64(await r.exec(`_rn(${this.chunks[1]})`));
           if (!part.length) break;
           out.set(part.subarray(0, total - got), got);
           got += part.length;
@@ -339,9 +453,10 @@ export class DeviceFs {
       await r.exec(`_wo(${py(tmp)})`);
       try {
         progress(0, data.length);
-        for (let i = 0; i < data.length; i += WRITE_CHUNK) {
-          await r.exec(`_ww(${py(toBase64(data.subarray(i, i + WRITE_CHUNK)))})`);
-          progress(Math.min(i + WRITE_CHUNK, data.length), data.length);
+        const n = this.chunks[0];
+        for (let i = 0; i < data.length; i += n) {
+          await r.exec(`_ww(${py(toBase64(data.subarray(i, i + n)))})`);
+          progress(Math.min(i + n, data.length), data.length);
         }
       } finally {
         await r.exec("_fc()");
