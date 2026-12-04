@@ -30,7 +30,11 @@
   #progress-box { margin: 0 0 12px; }
   #progress-box .muted { margin: 0 0 4px; }
   #msg { margin: 0 0 12px; font-size: .9rem; min-height: 0; }
-  #msg:empty { display: none; }
+  #msg:empty, #net-msg:empty { display: none; }
+  #net-msg { margin: 10px 0 0; font-size: .9rem; }
+  #net-msg.err { color: var(--err); }
+  #net-msg.ok { color: var(--ok); }
+  #net-log { margin: 12px 0 0; max-height: 16em; overflow: auto; font-size: .85rem; white-space: pre-wrap; word-break: break-all; }
   #msg.err { color: var(--err); }
   #msg.ok { color: var(--ok); }
   #edit-text { font-family: var(--mono); font-size: .88rem; line-height: 1.55; height: 60vh; min-height: 240px; tab-size: 4; }
@@ -73,7 +77,7 @@
 <main>
   <div class="page-head">
     <h1>ファイル（USB）</h1>
-    <p>USB でつないだ端末の microSD（と本体の <code>/flash</code>）のファイルを、ブラウザから見る・取り出す・入れる・編集します。Wi-Fi は使いません。ランチャーに出すアプリの並び順と表示・非表示もここで変えられます。</p>
+    <p>USB でつないだ端末の microSD（と本体の <code>/flash</code>）のファイルを、ブラウザから見る・取り出す・入れる・編集します。Wi-Fi は使いません。ランチャーに出すアプリの並び順と表示・非表示もここで変えられます。端末の Wi-Fi の代わりにこのパソコンのネットワークで、アプリ同期と受け取り箱の受け取りもできます。</p>
   </div>
 
   <div id="unsupported" class="note" hidden>
@@ -86,6 +90,7 @@
         <span class="state" id="state">つないでいません</span>
         <span class="muted" id="free"></span>
         <span class="row" style="margin-left:auto">
+          <label class="check muted" id="fast-box" title="うまくつながらないときは外してください"><input type="checkbox" id="fast" checked> 速くつなぐ（921600 bps）</label>
           <button class="btn" id="connect">端末とつなぐ</button>
           <button class="btn" id="done-reboot" hidden>終わって再起動</button>
           <button class="btn sub small" id="done-stay" hidden>止めたまま切る</button>
@@ -100,6 +105,23 @@
         <progress id="progress" max="1" value="0"></progress>
       </div>
       <p class="muted" id="connect-help" style="margin-top:12px">ファームを書き込んだ後の端末を USB でつなぎ、「端末とつなぐ」を押してポートを選んでください。つないでいる間、端末のランチャーやアプリは止まります。終わったら「終わって再起動」を押すと、ランチャーに戻ります。</p>
+    </div>
+  </section>
+
+  <section id="net-view" hidden>
+    <div class="card">
+      <div class="head-row">
+        <h3>PC のネットワークで</h3>
+        <span class="muted">端末の Wi-Fi は使いません</span>
+      </div>
+      <p class="muted">このパソコンのネットワークで取ってきて、USB で端末に書き込みます。端末のアプリと同じ記録を使うので、端末の「アプリ同期」「受け取り箱」とどちらを使っても続きになります。</p>
+      <div class="row">
+        <button class="btn" id="net-sync" data-op>アプリ同期</button>
+        <button class="btn" id="net-inbox" data-op>受け取り箱から受け取る</button>
+        <label class="check muted"><input type="checkbox" id="net-fonts" checked> 共通フォントも取る（大きいので時間がかかります）</label>
+      </div>
+      <pre id="net-log" hidden></pre>
+      <p id="net-msg"></p>
     </div>
   </section>
 
@@ -118,7 +140,7 @@
       </div>
       <p id="msg"></p>
       <table class="list"><tbody id="list"></tbody></table>
-      <p class="muted" style="margin-top:12px">ファイルやフォルダをここへドロップしてもアップロードできます。名前を押すと、テキストは編集、画像は表示、それ以外はダウンロードします。USB は遅いので（1 秒に 8 KB くらい）、大きなファイルは時間がかかります。</p>
+      <p class="muted" style="margin-top:12px">ファイルやフォルダをここへドロップしてもアップロードできます。名前を押すと、テキストは編集、画像は表示、それ以外はダウンロードします。USB は遅いので（速くつないで 1 秒に数十 KB、ふつうは 8 KB くらい）、大きなファイルは時間がかかります。</p>
     </div>
   </section>
 
@@ -187,6 +209,7 @@
 
 <script type="module">
   import { DeviceFs, friendlyError } from "./devfs.js";
+  import { syncApps, receiveInbox } from "./pcsync.js";
 
   const $ = (id) => document.getElementById(id);
   const hasSerial = "serial" in navigator;
@@ -199,7 +222,8 @@
     "toml", "yaml", "yml", "xml", "sh", "svg",
   ]);
   const IMAGE_EXT = new Set(["jpg", "jpeg", "png", "gif", "bmp", "webp"]);
-  const BYTES_PER_SEC = 8000; // おおよその速さ（待ち時間の見積もり用）
+  // おおよその速さ（待ち時間の見積もり用）。921600 bps は見込み
+  const bytesPerSec = () => (fs.baud > 115200 ? 40000 : 8000);
 
   let root = "/sd";
   let cwd = "/sd";
@@ -286,7 +310,7 @@
   const progressDone = () => ($("progress-box").hidden = true);
 
   function confirmSlow(size, what) {
-    const sec = Math.round(size / BYTES_PER_SEC);
+    const sec = Math.round(size / bytesPerSec());
     if (sec < 20) return true;
     const t = sec < 120 ? `${sec} 秒` : `${Math.round(sec / 60)} 分`;
     return confirm(`${human(size)} あるので、${what}のに ${t}くらいかかります。続けますか？`);
@@ -304,6 +328,7 @@
   function updateControls() {
     const on = fs.connected;
     $("connect").hidden = on;
+    $("fast-box").hidden = on;
     $("connect").disabled = busy || !hasSerial;
     $("done-reboot").hidden = !on;
     $("done-stay").hidden = !on;
@@ -317,6 +342,8 @@
     for (const b of document.querySelectorAll("[data-op]")) b.disabled = busy || !on;
     for (const b of document.querySelectorAll("#list button, #applist button, #applist input")) b.disabled = busy;
     $("connect-help").hidden = on;
+    $("net-view").hidden = !on;
+    $("net-inbox").disabled = busy || !on || !fs.sd;
   }
 
   // 端末とやりとりする操作は 1 つずつ。失敗したら msgId の所に出す
@@ -360,7 +387,7 @@
     $("state").textContent = "つないでいます…";
     $("state").className = "state";
     try {
-      await fs.connect(port);
+      await fs.connect(port, { fast: $("fast").checked, log: (t) => showMsg(t, "err") });
     } catch (e) {
       $("state").textContent = "つなげませんでした: " + friendlyError(e);
       busy = false;
@@ -369,13 +396,15 @@
     }
     busy = false;
     const names = { core2: "M5Core2", paper: "M5Paper" };
-    $("state").textContent = `つないでいます（${names[fs.board] || "端末"}）`;
+    $("state").textContent = `つないでいます（${names[fs.board] || "端末"}・${fs.baud} bps）`;
     $("state").className = "state on";
     root = fs.sd ? "/sd" : "/flash";
     cwd = root;
     setView("files");
-    if (!fs.sd) showMsg("microSD が見つかりません。本体（/flash）を表示します。", "err");
+    const note = $("msg").textContent;
+    if (!fs.sd) showMsg((note ? note + " / " : "") + "microSD が見つかりません。本体（/flash）を表示します。", "err");
     await run(refresh);
+    if (note) showMsg(note, "err");
   });
 
   async function finish(reboot) {
@@ -412,6 +441,38 @@
   window.addEventListener("beforeunload", (ev) => {
     if (fs.connected || isDirty()) ev.preventDefault();
   });
+
+  // ---------------------------------------------------------------- PC のネットワークで（アプリ同期・受け取り箱）
+
+  function netUi() {
+    const box = $("net-log");
+    box.hidden = false;
+    box.textContent = "";
+    return {
+      log(text) {
+        box.textContent += text + "\n";
+        box.scrollTop = box.scrollHeight;
+      },
+      progress: progressFor,
+      progressDone,
+    };
+  }
+
+  async function netRun(fn, doneText) {
+    await run(async () => {
+      await fn(netUi());
+      showMsg(doneText, "ok", "net-msg");
+      if (view === "files") await refresh();
+    }, "net-msg");
+  }
+
+  $("net-sync").addEventListener("click", () =>
+    netRun(
+      (ui) => syncApps(fs, ui, { fonts: $("net-fonts").checked }),
+      "アプリ同期が終わりました。「終わって再起動」でランチャーに戻ると使えます。",
+    ),
+  );
+  $("net-inbox").addEventListener("click", () => netRun((ui) => receiveInbox(fs, ui), "受け取りが終わりました。"));
 
   // ---------------------------------------------------------------- 一覧
 

@@ -17,6 +17,8 @@ export class RawRepl {
     this.buf = "";
     this.closed = false;
     this.wake = null;
+    this.pace = 10; // 256 バイトごとに待つ時間（ms）。raw-paste が使えないときだけ効く
+    this.paste = null; // raw-paste モードが使えるか（null: まだ分からない）
     this.reader = readable.getReader();
     this.writer = writable.getWriter();
     this._pump();
@@ -50,7 +52,7 @@ export class RawRepl {
     const data = enc.encode(s);
     for (let i = 0; i < data.length; i += 256) {
       await this.writer.write(data.subarray(i, i + 256));
-      if (data.length > 256) await sleep(10);
+      if (data.length > 256 && this.pace) await sleep(this.pace);
     }
   }
 
@@ -73,8 +75,8 @@ export class RawRepl {
     }
   }
 
-  async enter() {
-    for (let i = 0; i < 15; i++) {
+  async enter(tries = 15) {
+    for (let i = 0; i < tries; i++) {
       await this.write("\r\x03\x03");
       await sleep(150);
       this.buf = "";
@@ -89,11 +91,116 @@ export class RawRepl {
     throw new Error("REPL に入れませんでした（他のソフトがポートを使っていないか確認してください）");
   }
 
+  // markers のどれかが来るまで待ち、来たものを返す。consume に無いものは読まずに残す
+  async waitAny(markers, consume, timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      let best = -1;
+      let which = null;
+      for (const m of markers) {
+        const i = this.buf.indexOf(m);
+        if (i >= 0 && (best < 0 || i < best)) {
+          best = i;
+          which = m;
+        }
+      }
+      if (which !== null) {
+        if (consume.includes(which)) this.buf = this.buf.slice(best + which.length);
+        return which;
+      }
+      if (this.closed) throw new Error("シリアルが切れました");
+      const left = end - Date.now();
+      if (left <= 0) return null;
+      await new Promise((r) => {
+        this.wake = r;
+        setTimeout(r, left);
+      });
+    }
+  }
+
+  // n 文字（バイト）をそのまま読む
+  async readN(n, timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    while (this.buf.length < n) {
+      if (this.closed) throw new Error("シリアルが切れました");
+      const left = end - Date.now();
+      if (left <= 0) throw new Error("端末から応答がありません");
+      await new Promise((r) => {
+        this.wake = r;
+        setTimeout(r, left);
+      });
+    }
+    const out = this.buf.slice(0, n);
+    this.buf = this.buf.slice(n);
+    return out;
+  }
+
+  // raw-paste モード（MicroPython 1.14 から。mpremote と同じ）でコードを送る。端末が受け取れた分だけ
+  // 合図（\x01）を返すので、速い通信速度でも端末の受信バッファがあふれない。
+  // 使えない端末なら false を返す（そのときは raw REPL のまま、ふつうに送れる状態に戻っている）
+  async _pasteWrite(code) {
+    if (this.paste === false) return false;
+    await this.write("\x05A\x01");
+    const head = await this.readN(2, 3000);
+    if (head === "R\x00") {
+      this.paste = false; // 分かるが使えない。raw REPL のまま
+      return false;
+    }
+    if (head !== "R\x01") {
+      // raw-paste を知らない端末: \x01 で raw REPL に入り直している
+      this.paste = false;
+      await this.readUntil("raw REPL; CTRL-B to exit\r\n>", 3000);
+      return false;
+    }
+    this.paste = true;
+    const w = await this.readN(2, 3000);
+    const win = w.charCodeAt(0) | (w.charCodeAt(1) << 8);
+    const data = enc.encode(code);
+    let remain = win;
+    let i = 0;
+    while (i < data.length) {
+      while (remain === 0 || this.buf.length) {
+        const c = await this.readN(1, 10000);
+        if (c === "\x01") remain += win;
+        else if (c === "\x04") {
+          await this.writer.write(enc.encode("\x04")); // 端末が受け取りをやめた
+          throw new Error("端末がコードの受け取りを止めました");
+        } else throw new Error("raw-paste の途中で思わぬ応答がありました: " + c.charCodeAt(0));
+      }
+      const n = Math.min(remain, data.length - i);
+      await this.writer.write(data.subarray(i, i + n));
+      remain -= n;
+      i += n;
+    }
+    await this.writer.write(enc.encode("\x04"));
+    await this.readUntil("\x04", 10000); // 受け取り終わりの返事
+    return true;
+  }
+
+  // コードを送って実行を始める（終わるのは待たない）
+  async _start(code) {
+    if (!(await this._pasteWrite(code))) {
+      await this.write(code);
+      await this.write("\x04");
+      await this.readUntil("OK", 3000);
+    }
+  }
+
   // コードを実行して、標準出力を返す。例外が出たら Error にする
   async exec(code, timeoutMs = 20000) {
-    await this.write(code);
-    await this.write("\x04");
-    await this.readUntil("OK", 3000);
+    await this._start(code);
+    return this._finish(timeoutMs);
+  }
+
+  // コードを実行し、その間 talk() で端末とじかにやりとりする（バイナリを送るときなど）。
+  // talk() が終わったら、ふつうの exec と同じく標準出力を返す
+  async execTalk(code, talk, timeoutMs = 20000) {
+    await this._start(code);
+    await talk();
+    return this._finish(timeoutMs);
+  }
+
+  async _finish(timeoutMs) {
     const out = await this.readUntil("\x04", timeoutMs);
     const err = await this.readUntil("\x04", 3000);
     await this.readUntil(">", 3000);
