@@ -1,0 +1,7 @@
+{
+  "name": "道案内",
+  "description": "スマホの Google マップの道案内を、矢印と距離で大きく出す（Gadgetbridge 経由）",
+  "version": 1,
+  "devices": ["core2", "paper"],
+  "order": 92
+}

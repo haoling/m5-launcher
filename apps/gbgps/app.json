@@ -1,0 +1,7 @@
+{
+  "name": "スマホのGPS",
+  "description": "Gadgetbridge 経由でスマホの GPS の値を受け取って表示する（実験）",
+  "version": 1,
+  "devices": ["core2", "paper"],
+  "order": 91
+}
