@@ -22,6 +22,7 @@ export const FAST_BAUD = 921600;
 const SLOW_BAUD = 115200;
 const UART0_CLKDIV = 0x3ff40014; // ESP32 の UART0 の UART_CLKDIV_REG（[19:0] 整数部・[23:20] 小数部 1/16）
 const UART0_CONF0 = 0x3ff40020; // ESP32 の UART0 の UART_CONF0_REG
+const UART0_FIFO_AHB = 0x60000000; // ESP32 の UART0 の UART_FIFO_REG（AHB 側。DPORT 側から書くと欠けることがある）
 const UART0_STATUS = 0x3ff4001c; // ESP32 の UART0 の UART_STATUS_REG（[23:16] が送信 FIFO に残っているバイト数）
 const TICK_APB = 1 << 27; // UART_TICK_REF_ALWAYS_ON（1: APB、0: REF_TICK）
 const APB_HZ = 80e6;
@@ -83,6 +84,29 @@ def _rxf(p, total, bs):
         finally:
             micropython.kbd_intr(3)
     print(binascii.hexlify(h.digest()).decode())
+# 実機で測ると、標準出力（sys.stdout.buffer.write）は 1 バイトに 85 µs ほど（115200 bps の 1 バイト分）
+# かかり、921600 bps でも 1 秒に 12 KB ほどしか出なかった。読み出しのときは標準出力を通さず、UART0 の
+# 送信 FIFO（ESP32 の errata に従い、FIFO は AHB 側の 0x60000000 から書く）にじかに書く。
+# viper の使えないファームでは _txraw は None になり、標準出力で書く
+try:
+    exec('''
+@micropython.viper
+def _txraw(buf, n: int) -> int:
+    p = ptr8(buf)
+    fifo = ptr32(${UART0_FIFO_AHB})
+    st = ptr32(${UART0_STATUS})
+    i = 0
+    w = 0
+    while i < n:
+        if ((st[0] >> 16) & 0xff) < 120:
+            fifo[0] = p[i]
+            i += 1
+        else:
+            w += 1
+    return w
+''')
+except Exception:
+    _txraw = None
 def _txf(p, total, fifo=0):
     buf = bytearray(4096)
     mv = memoryview(buf)
@@ -104,7 +128,11 @@ def _txf(p, total, fifo=0):
                 mv[k:n] = bytes(n - k)
             b = time.ticks_us()
             tr += time.ticks_diff(b, a)
-            if fifo:
+            if fifo and _txraw:
+                # 標準出力を通さず、UART0 の送信 FIFO にじかに書く（viper）
+                spins += _txraw(buf, n)
+                calls += 1
+            elif fifo:
                 # 1 回に 20 バイトまで、送信 FIFO（128 バイト）の空いている分だけ書く。
                 # MicroPython は 20 バイトを超えて出すと GIL を手放し、そのたびに 1 tick（10 ms）取られる。
                 # FIFO が一杯でも 1 tick 眠るので、空きも見る
@@ -362,6 +390,7 @@ export class DeviceFs {
     this.block = MAX_BLOCK;
     this.binRead = true;
     this.rxReady = false;
+    this.txraw = undefined;
     await this._open(SLOW_BAUD);
     try {
       await this.repl.enter();
@@ -565,6 +594,10 @@ export class DeviceFs {
       await r.exec(RX_HELPERS);
       this.rxReady = true;
     }
+    if (this.txraw === undefined) {
+      this.txraw = (await r.exec("print(_txraw is not None)")).trim() === "True";
+      if (!this.txraw) console.info("read: viper が使えないので、標準出力で書きます");
+    }
     const out = new Uint8Array(total);
     const t0 = Date.now();
     const waitMs = 5000 + (total / (this.baud / 10)) * 2000;
@@ -587,7 +620,7 @@ export class DeviceFs {
     const ms = Date.now() - t0;
     // 遅さを調べるため: 端末の内訳（全体・ファイル読み・書き出し・ハッシュ ms、書き出しの回数、FIFO 待ちの回数）
     console.info(
-      `read: raw ${total} B / PC ${ms} ms（${Math.round(total / Math.max(1, ms))} KB/s）` +
+      `read: raw ${total} B / PC ${ms} ms（${Math.round(total / Math.max(1, ms))} KB/s・${this.txraw ? "FIFO にじか" : "標準出力"}）` +
         ` 端末 全体 ${dt[0]} / 読み ${dt[1]} / 書き出し ${dt[2]} / ハッシュ ${dt[3]} ms、書き出し ${dt[4]} 回、FIFO 待ち ${dt[5]} 回`,
     );
     if (Number(real) !== total) throw new Error("途中までしか読めませんでした（読んでいる間にファイルが変わりました）");
