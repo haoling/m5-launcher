@@ -189,7 +189,8 @@ class App:
                 self.first_ticks = self.gps_ticks
             return
         self.others[t] = self.others.get(t, 0) + 1
-        log("msg %r" % d)
+        # 通知などは中身（本文）を残さない。種類と項目の名前だけ
+        log("msg %s %s" % (t, ",".join(sorted(k for k in d if k != "t"))))
         if t == "is_gps_active":
             self.send_power(True)
 
