@@ -56,6 +56,36 @@ function uartFor(div, conf, baud) {
   return { div: ((n16 & 0xf) << 20) | (n16 >> 4), conf: newConf };
 }
 
+// 生のバイト列で受け取る（DeviceFs._writeBlocks）。窓の入れ物は先に確保し、gc.collect() も先に済ませて、
+// 読んでいる間はメモリを確保しない（ガベージコレクションで止まると、受信バッファ（数百バイト）があふれる）。
+// データに 0x03 が入っていても止まらないよう、読んでいる間は Ctrl-C を切る
+const RX_HELPERS = `
+import sys, gc, micropython
+def _rxf(p, total, bs):
+    buf = bytearray(max(1, min(bs, total)))
+    mv = memoryview(buf)
+    h = hashlib.sha256()
+    inp = sys.stdin.buffer
+    got = 0
+    with open(p, 'wb') as f:
+        gc.collect()
+        micropython.kbd_intr(-1)
+        try:
+            while got < total:
+                n = min(len(buf), total - got)
+                part = mv[:n]
+                sys.stdout.write('\x06')
+                inp.readinto(part)
+                f.write(part)
+                h.update(part)
+                got += n
+        finally:
+            micropython.kbd_intr(3)
+    print(binascii.hexlify(h.digest()).decode())
+`;
+const MAX_BLOCK = 65536;
+const MIN_BLOCK = 4096;
+
 // Python の文字列にする。JSON の文字列は（\uXXXX も含めて）そのまま Python の文字列として読める
 const py = (s) => JSON.stringify(s);
 
@@ -281,6 +311,8 @@ export class DeviceFs {
     this.port = port;
     this.baud = SLOW_BAUD;
     this.uart0 = null;
+    this.block = MAX_BLOCK;
+    this.rxReady = false;
     await this._open(SLOW_BAUD);
     try {
       await this.repl.enter();
@@ -470,6 +502,25 @@ export class DeviceFs {
       const dir = path.slice(0, path.lastIndexOf("/"));
       if (dir) await r.exec(`_mkp(${py(dir)})`);
       const tmp = path + ".tmp";
+      // まず生のバイト列でまとめて送る。欠けたら窓を小さくしてやり直し、だめなら base64 で送る
+      while (this.block) {
+        let ok;
+        try {
+          ok = await this._writeBlocks(r, tmp, data, want, progress);
+        } catch (e) {
+          if (!this.connected) throw e;
+          console.warn("write: blocks", this.block, e);
+          // 入れ物を取れないなら窓を小さく、それ以外（sys.stdin.buffer が無いなど）なら生のバイト列はやめる
+          if (!/MemoryError/.test(String(e && e.message))) this.block = MIN_BLOCK;
+          ok = false;
+        }
+        if (ok) {
+          await r.exec(`_mv(${py(tmp)}, ${py(path)})`);
+          return;
+        }
+        this.block = this.block > MIN_BLOCK ? this.block / 4 : 0;
+        console.warn("write: 窓を小さくします", this.block);
+      }
       await r.exec(`_wo(${py(tmp)})`);
       try {
         progress(0, data.length);
@@ -488,6 +539,66 @@ export class DeviceFs {
       }
       await r.exec(`_mv(${py(tmp)}, ${py(path)})`);
     });
+  }
+
+  // 生のバイト列を窓（this.block バイト）ずつ送る。端末は窓の分の入れ物を先に用意してから、
+  // 「送って」の合図（\x06）を出し、届いた分を microSD に書いてから次の合図を出す。
+  // 欠けたら端末は読み終わらないので、合図が来なくなる。そのときは残りを 0 で埋めて端末の読み込みを
+  // 終わらせ、raw REPL に入り直して false を返す（呼んだ側が窓を小さくしてやり直す）
+  async _writeBlocks(r, tmp, data, want, progress) {
+    if (!this.rxReady) {
+      await r.exec(RX_HELPERS);
+      this.rxReady = true;
+    }
+    const bs = this.block;
+    const bps = this.baud / 10;
+    const waitMs = 3000 + (bs / bps) * 2000; // 窓 1 つ分を送る時間の 2 倍と、microSD に書く時間
+    let lost = false;
+    let off = 0;
+    progress(0, data.length);
+    let out = "";
+    try {
+      out = await r.execTalk(
+        `_rxf(${py(tmp)}, ${data.length}, ${bs})`,
+        async () => {
+          // 合図（\x06）ごとに窓 1 つ分を送る。終わり（\x04）が来たら、そこからは _finish が読む
+          let stalls = 0;
+          for (;;) {
+            if (off >= data.length && !lost) break;
+            const m = await r.waitAny(["\x06", "\x04"], ["\x06"], waitMs);
+            if (m === "\x04") break;
+            if (m === null) {
+              // 合図が来ない: 途中が欠けて、端末が窓の残りを待っている。0 で埋めて読み終わらせる
+              // （microSD に書いている間に送った分は端末で落ちるので、埋めるのも合図ごとに窓 1 つ分）
+              if (++stalls > 8) throw new Error("端末から応答がありません");
+              lost = true;
+              await r.writer.write(new Uint8Array(bs));
+              continue;
+            }
+            const n = Math.min(bs, Math.max(0, data.length - off)) || bs;
+            await r.writer.write(lost || off >= data.length ? new Uint8Array(n) : data.subarray(off, off + n));
+            off += n;
+            if (!lost) progress(Math.max(0, off - bs), data.length); // microSD に書けたのは 1 つ前の窓まで
+          }
+        },
+        waitMs + 60000,
+      );
+    } catch (e) {
+      if (r.closed || !lost) throw e; // 端末の Python の例外（MemoryError など）はそのまま
+    }
+    if (lost) {
+      // 端末に余った 0 は raw REPL に入り直して捨てる
+      await sleep(300);
+      await r.enter(5);
+      await r.exec(`_rm(${py(tmp)})`).catch(() => {});
+      return false;
+    }
+    if (out.trim() !== want) {
+      await r.exec(`_rm(${py(tmp)})`).catch(() => {});
+      return false;
+    }
+    progress(data.length, data.length);
+    return true;
   }
 
   async mkdir(path) {

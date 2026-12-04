@@ -91,6 +91,33 @@ export class RawRepl {
     throw new Error("REPL に入れませんでした（他のソフトがポートを使っていないか確認してください）");
   }
 
+  // markers のどれかが来るまで待ち、来たものを返す。consume に無いものは読まずに残す
+  async waitAny(markers, consume, timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      let best = -1;
+      let which = null;
+      for (const m of markers) {
+        const i = this.buf.indexOf(m);
+        if (i >= 0 && (best < 0 || i < best)) {
+          best = i;
+          which = m;
+        }
+      }
+      if (which !== null) {
+        if (consume.includes(which)) this.buf = this.buf.slice(best + which.length);
+        return which;
+      }
+      if (this.closed) throw new Error("シリアルが切れました");
+      const left = end - Date.now();
+      if (left <= 0) return null;
+      await new Promise((r) => {
+        this.wake = r;
+        setTimeout(r, left);
+      });
+    }
+  }
+
   // n 文字（バイト）をそのまま読む
   async readN(n, timeoutMs) {
     const end = Date.now() + timeoutMs;
@@ -150,13 +177,30 @@ export class RawRepl {
     return true;
   }
 
-  // コードを実行して、標準出力を返す。例外が出たら Error にする
-  async exec(code, timeoutMs = 20000) {
+  // コードを送って実行を始める（終わるのは待たない）
+  async _start(code) {
     if (!(await this._pasteWrite(code))) {
       await this.write(code);
       await this.write("\x04");
       await this.readUntil("OK", 3000);
     }
+  }
+
+  // コードを実行して、標準出力を返す。例外が出たら Error にする
+  async exec(code, timeoutMs = 20000) {
+    await this._start(code);
+    return this._finish(timeoutMs);
+  }
+
+  // コードを実行し、その間 talk() で端末とじかにやりとりする（バイナリを送るときなど）。
+  // talk() が終わったら、ふつうの exec と同じく標準出力を返す
+  async execTalk(code, talk, timeoutMs = 20000) {
+    await this._start(code);
+    await talk();
+    return this._finish(timeoutMs);
+  }
+
+  async _finish(timeoutMs) {
     const out = await this.readUntil("\x04", timeoutMs);
     const err = await this.readUntil("\x04", 3000);
     await this.readUntil(">", 3000);
