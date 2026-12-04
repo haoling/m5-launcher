@@ -593,7 +593,7 @@ Grove ケーブルは 4 本ともそのままつなぎます。
 - どちらも見出しの右端の「終了」を触るとランチャーへ戻ります。戻る前に「ケーブルを抜いてから終了してください」と確認を出し、「抜いた・終了する」で戻ります（ランチャーに戻ると再起動し、この端末の Port A に 5V が出るため。受ける側の 5V は受信アプリの中だけで止めています）。確認している間も受信と記録は続けます。
 - 壊れたバイト（雑音など）だけを `?` にし、同じ行のほかの字（日本語も）はそのまま出します。
 
-## スマホとつながる（`launcher/phone.py`）と Gadgetbridge 試験（`apps/gbprobe`）・スマホのGPS（`apps/gbgps`）
+## スマホとつながる（`launcher/phone.py`）と Gadgetbridge 試験（`apps/gbprobe`）・スマホのGPS（`apps/gbgps`）・道案内（`apps/gbnav`）
 
 外でも Wi-Fi（テザリング）を使わずに、Android の [Gadgetbridge](https://gadgetbridge.org/) と BLE でつながる部品です。Bangle.js（Espruino の腕時計）のふりをして Nordic UART Service を出します。iPhone では使えません。
 
@@ -636,6 +636,20 @@ Gadgetbridge から、スマホの GPS の値を受け取って画面に出す�
 - 届いた gps の行は、手を加えずに microSD の `/gbgps.log` に残します。ESP32 の float は 32 ビットなので、画面の緯度・経度は下の桁が丸まります。正確な値はログで見てください。
 - Gadgetbridge から `{"t":"is_gps_active"}` で尋ねられたら、使っていると答えます。
 - ボタンか画面を触ると、`{"t":"gps_power","status":false}` を送って GPS を止め、ランチャーへ戻ります。
+
+### 道案内（`apps/gbnav`）
+
+スマホの Google マップ（か OsmAnd）の道案内を、Gadgetbridge 経由で受け取って、次に曲がる向きの矢印と、そこまでの距離を大きく出すアプリです。スマホをかばんに入れたまま、端末だけを見て歩けます。
+
+- Gadgetbridge は、道案内中の Google マップの通知を読み取って、`{"t":"nav","instr":"…","distance":"120 m","action":"right","eta":"11:55"}` を送ってきます。道案内が終わると `instr` の無い `{"t":"nav"}` が来ます。
+  - `distance` は通知のタイトルそのままの文字（単位付き）です。
+  - `action` は、Gadgetbridge が通知の矢印の絵を見分けて決めます。見分けられなかったときは無く、画面には「?」が出ます。値は `continue`・`left`・`right`・`left_slight`・`right_slight`・`left_sharp`・`right_sharp`・`keep_left`・`keep_right`・`uturn_left`・`uturn_right`・`offroute`・`roundabout_left`・`roundabout_right`・`roundabout_straight`・`roundabout_uturn`・`finish` です。
+  - `eta` は、通知の「… · 11:55 ETA」から取るので、日本語の Google マップでは来ないかもしれません。
+- スマホ側の準備: Gadgetbridge の設定の「ナビゲーション」（Navigation preferences）で、「Send navigation to watch」と使うアプリ（Google Maps / OsmAnd）がオンになっていること（どちらも最初からオン）。通知へのアクセスも要ります（通知が端末に届いていれば大丈夫）。
+- 次の動きが変わったときと、残りが 50 m を切ったときに、震わせて（Core2）音を鳴らします。
+- Core2 は、15 秒なにも変わらなければ画面を暗くし、変わるか画面・ボタンを触ると明るくします。
+- B を長押し（Paper はダイヤルを長押し）すると終わってランチャーへ戻ります。
+- 届いた nav の行は、microSD の `/gbnav.log` に残します。
 
 ## 天気（`apps/weather`）
 
@@ -759,6 +773,7 @@ python3 tools/make_slither_levels.py
 /gbprobe.log             Gadgetbridge 試験の記録
 /config/gbprobe.json     Gadgetbridge 試験の設定
 /gbgps.log               スマホのGPSアプリの記録（届いた gps の行）
+/gbnav.log               道案内アプリの記録（届いた nav の行）
 ```
 
 同じ id のアプリが `/flash/apps` と `/sd/apps` の両方にある場合は、microSD 側が優先されます。

@@ -117,3 +117,11 @@ d.polygon([(px-23*S,py-17*S),(px+23*S,py-17*S),(px,py+34*S)],fill=W)
 d.ellipse([px-10*S,py-40*S,px+10*S,py-20*S],fill=(39,174,96))
 d.ellipse([px-36*S,py+28*S,px+36*S,py+46*S],outline=W,width=6*S)
 save(im,"apps/gbgps/icon.png")
+# gbnav: 右に曲がる矢印
+im,d=base((41,128,185)); w=15*S
+d.line([(c-18*S,c+44*S),(c-18*S,c-2*S)],fill=W,width=w)
+d.ellipse([c-18*S-w//2,c-2*S-w//2,c-18*S+w//2,c-2*S+w//2],fill=W)
+d.ellipse([c-18*S-w//2,c+44*S-w//2,c-18*S+w//2,c+44*S+w//2],fill=W)
+d.line([(c-18*S,c-2*S),(c+14*S,c-2*S)],fill=W,width=w)
+d.polygon([(c+44*S,c-2*S),(c+10*S,c-30*S),(c+10*S,c+26*S)],fill=W)
+save(im,"apps/gbnav/icon.png")
