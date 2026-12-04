@@ -91,6 +91,36 @@ def _sha(p):
                 break
             h.update(b)
     print(binascii.hexlify(h.digest()).decode())
+def _shaof(p):
+    h = hashlib.sha256()
+    try:
+        with open(p, 'rb') as f:
+            while True:
+                b = f.read(4096)
+                if not b:
+                    break
+                h.update(b)
+    except OSError:
+        return None
+    return binascii.hexlify(h.digest()).decode()
+def _shas(ps):
+    _j({p: _shaof(p) for p in ps})
+def _sizes(ps):
+    out = {}
+    for p in ps:
+        try:
+            st = os.stat(p)
+            out[p] = None if st[0] & 0x4000 else st[6]
+        except OSError:
+            out[p] = None
+    _j(out)
+def _jl(p):
+    try:
+        with open(p) as f:
+            x = json.load(f)
+    except Exception:
+        x = None
+    _j(x)
 def _mkp(p):
     cur = ''
     for part in p.split('/')[1:]:
@@ -338,6 +368,36 @@ export class DeviceFs {
   // フォルダは中身ごと消す。消した数を返す
   async remove(path) {
     return this._json(`_j(_rm(${py(path)}))`, 300000);
+  }
+
+  // 端末で Python を実行して、標準出力（文字列）を返す。アプリ同期・受け取り箱（pcsync.js）が使う
+  async exec(code, timeoutMs = 60000) {
+    return this._run(async (r) => utf8(await r.exec(code, timeoutMs)));
+  }
+
+  // 端末で Python を実行して、print した JSON を返す（_j(...) で出す）
+  async execJson(code, timeoutMs = 60000) {
+    return this._json(code, timeoutMs);
+  }
+
+  // JSON のファイルを読む。無い・読めなければ null
+  async readJson(path) {
+    return this._json(`_jl(${py(path)})`);
+  }
+
+  // JSON のファイルを書く（書いて確かめてから置き換える）
+  async writeJson(path, data) {
+    return this.write(path, new TextEncoder().encode(JSON.stringify(data)));
+  }
+
+  // {パス: SHA-256（無ければ null）}
+  async shas(paths) {
+    return paths.length ? this._json(`_shas(${py(paths)})`, 300000) : {};
+  }
+
+  // {パス: 大きさ（無い・フォルダなら null）}
+  async sizes(paths) {
+    return paths.length ? this._json(`_sizes(${py(paths)})`, 60000) : {};
   }
 
   // {board, apps: [{id, name, description, order, hidden, devices, where}]}

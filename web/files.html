@@ -30,7 +30,11 @@
   #progress-box { margin: 0 0 12px; }
   #progress-box .muted { margin: 0 0 4px; }
   #msg { margin: 0 0 12px; font-size: .9rem; min-height: 0; }
-  #msg:empty { display: none; }
+  #msg:empty, #net-msg:empty { display: none; }
+  #net-msg { margin: 10px 0 0; font-size: .9rem; }
+  #net-msg.err { color: var(--err); }
+  #net-msg.ok { color: var(--ok); }
+  #net-log { margin: 12px 0 0; max-height: 16em; overflow: auto; font-size: .85rem; white-space: pre-wrap; word-break: break-all; }
   #msg.err { color: var(--err); }
   #msg.ok { color: var(--ok); }
   #edit-text { font-family: var(--mono); font-size: .88rem; line-height: 1.55; height: 60vh; min-height: 240px; tab-size: 4; }
@@ -73,7 +77,7 @@
 <main>
   <div class="page-head">
     <h1>ファイル（USB）</h1>
-    <p>USB でつないだ端末の microSD（と本体の <code>/flash</code>）のファイルを、ブラウザから見る・取り出す・入れる・編集します。Wi-Fi は使いません。ランチャーに出すアプリの並び順と表示・非表示もここで変えられます。</p>
+    <p>USB でつないだ端末の microSD（と本体の <code>/flash</code>）のファイルを、ブラウザから見る・取り出す・入れる・編集します。Wi-Fi は使いません。ランチャーに出すアプリの並び順と表示・非表示もここで変えられます。端末の Wi-Fi の代わりにこのパソコンのネットワークで、アプリ同期と受け取り箱の受け取りもできます。</p>
   </div>
 
   <div id="unsupported" class="note" hidden>
@@ -100,6 +104,23 @@
         <progress id="progress" max="1" value="0"></progress>
       </div>
       <p class="muted" id="connect-help" style="margin-top:12px">ファームを書き込んだ後の端末を USB でつなぎ、「端末とつなぐ」を押してポートを選んでください。つないでいる間、端末のランチャーやアプリは止まります。終わったら「終わって再起動」を押すと、ランチャーに戻ります。</p>
+    </div>
+  </section>
+
+  <section id="net-view" hidden>
+    <div class="card">
+      <div class="head-row">
+        <h3>PC のネットワークで</h3>
+        <span class="muted">端末の Wi-Fi は使いません</span>
+      </div>
+      <p class="muted">このパソコンのネットワークで取ってきて、USB で端末に書き込みます。端末のアプリと同じ記録を使うので、端末の「アプリ同期」「受け取り箱」とどちらを使っても続きになります。</p>
+      <div class="row">
+        <button class="btn" id="net-sync" data-op>アプリ同期</button>
+        <button class="btn" id="net-inbox" data-op>受け取り箱から受け取る</button>
+        <label class="check muted"><input type="checkbox" id="net-fonts" checked> 共通フォントも取る（大きいので時間がかかります）</label>
+      </div>
+      <pre id="net-log" hidden></pre>
+      <p id="net-msg"></p>
     </div>
   </section>
 
@@ -187,6 +208,7 @@
 
 <script type="module">
   import { DeviceFs, friendlyError } from "./devfs.js";
+  import { syncApps, receiveInbox } from "./pcsync.js";
 
   const $ = (id) => document.getElementById(id);
   const hasSerial = "serial" in navigator;
@@ -317,6 +339,8 @@
     for (const b of document.querySelectorAll("[data-op]")) b.disabled = busy || !on;
     for (const b of document.querySelectorAll("#list button, #applist button, #applist input")) b.disabled = busy;
     $("connect-help").hidden = on;
+    $("net-view").hidden = !on;
+    $("net-inbox").disabled = busy || !on || !fs.sd;
   }
 
   // 端末とやりとりする操作は 1 つずつ。失敗したら msgId の所に出す
@@ -412,6 +436,38 @@
   window.addEventListener("beforeunload", (ev) => {
     if (fs.connected || isDirty()) ev.preventDefault();
   });
+
+  // ---------------------------------------------------------------- PC のネットワークで（アプリ同期・受け取り箱）
+
+  function netUi() {
+    const box = $("net-log");
+    box.hidden = false;
+    box.textContent = "";
+    return {
+      log(text) {
+        box.textContent += text + "\n";
+        box.scrollTop = box.scrollHeight;
+      },
+      progress: progressFor,
+      progressDone,
+    };
+  }
+
+  async function netRun(fn, doneText) {
+    await run(async () => {
+      await fn(netUi());
+      showMsg(doneText, "ok", "net-msg");
+      if (view === "files") await refresh();
+    }, "net-msg");
+  }
+
+  $("net-sync").addEventListener("click", () =>
+    netRun(
+      (ui) => syncApps(fs, ui, { fonts: $("net-fonts").checked }),
+      "アプリ同期が終わりました。「終わって再起動」でランチャーに戻ると使えます。",
+    ),
+  );
+  $("net-inbox").addEventListener("click", () => netRun((ui) => receiveInbox(fs, ui), "受け取りが終わりました。"));
 
   // ---------------------------------------------------------------- 一覧
 
