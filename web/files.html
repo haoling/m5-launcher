@@ -120,12 +120,16 @@
         <button class="btn" id="net-inbox" data-op>受け取り箱から受け取る</button>
         <label class="check muted"><input type="checkbox" id="net-fonts" checked> 共通フォントも取る（大きいので時間がかかります）</label>
       </div>
-      <div class="row">
-        <label class="muted" for="net-run">アプリ同期の配信元</label>
-        <input type="text" id="net-run" list="net-runs" placeholder="空ならいつもの配信元。run ID か run の URL" autocomplete="off" spellcheck="false" style="flex: 1; min-width: 16em">
-        <datalist id="net-runs"></datalist>
-      </div>
-      <p class="muted" id="net-run-note">GitHub Actions の run ID を入れると、Pages の代わりにその run のビルド（PR のものも）を入れます。共通フォントはいつもの配信元から取ります。</p>
+      <details class="plain" id="net-run-box">
+        <summary>アプリ同期の配信元（ふだんは使いません）</summary>
+        <div class="body">
+          <div class="row">
+            <input type="text" id="net-run" list="net-runs" placeholder="空ならいつもの配信元。run ID か run の URL" autocomplete="off" spellcheck="false" aria-label="アプリ同期の配信元" style="flex: 1; min-width: 16em">
+            <datalist id="net-runs"></datalist>
+          </div>
+          <p class="muted" id="net-run-note">GitHub Actions の run ID を入れると、Pages の代わりにその run のビルド（PR のものも）を入れます。共通フォントはいつもの配信元から取ります。ここを閉じていると、入れた run ID は使いません。</p>
+        </div>
+      </details>
       <pre id="net-log" hidden></pre>
       <p id="net-msg"></p>
     </div>
@@ -474,7 +478,7 @@
 
   $("net-sync").addEventListener("click", () =>
     netRun(
-      (ui) => syncApps(fs, ui, { fonts: $("net-fonts").checked, run: parseRun($("net-run").value) }),
+      (ui) => syncApps(fs, ui, { fonts: $("net-fonts").checked, run: $("net-run-box").open ? parseRun($("net-run").value) : null }),
       "アプリ同期が終わりました。「終わって再起動」でランチャーに戻ると使えます。",
     ),
   );
