@@ -11,33 +11,49 @@ import { RawRepl, toBase64, ensureSd, rebootDevice } from "./flash-update.js";
 const CHUNKS = { slow: [2048, 6144], fast: [6144, 12288] };
 
 // 速いつなぎ方。MicroPython の REPL は 115200 bps なので、つないだ後に端末の UART0（REPL）の
-// 分周の値（UART_CLKDIV_REG）だけを書き換えて、ブラウザも同じ速さで開き直す。UART を作り直す
-// （machine.UART(0)）と REPL の受信が外れることがあるので、レジスタだけを触る。
+// レジスタ（UART_CLKDIV_REG と UART_CONF0_REG）だけを書き換えて、ブラウザも同じ速さで開き直す。
+// UART を作り直す（machine.UART(0)）と REPL の受信が外れることがあるので、レジスタだけを触る。
+// ESP32 の MicroPython は、REPL の UART の時計に REF_TICK（1 MHz。CPU の周波数が変わっても速さが
+// 変わらない）を使っていることがある。1 MHz では 921600 bps を作れないので、そのときは時計を APB
+// （80 MHz）に切り替える（UART_CONF0_REG の bit 27 = UART_TICK_REF_ALWAYS_ON。1 で APB）。
 // 書き込みページのファーム書き込みも 921600 bps なので、USB シリアルの変換チップまでは通る。
 // 再起動すれば 115200 bps に戻る。止めたまま切るときは、切る直前に戻しておく。
 export const FAST_BAUD = 921600;
 const SLOW_BAUD = 115200;
 const UART0_CLKDIV = 0x3ff40014; // ESP32 の UART0 の UART_CLKDIV_REG（[19:0] 整数部・[23:20] 小数部 1/16）
+const UART0_CONF0 = 0x3ff40020; // ESP32 の UART0 の UART_CONF0_REG
+const TICK_APB = 1 << 27; // UART_TICK_REF_ALWAYS_ON（1: APB、0: REF_TICK）
+const APB_HZ = 80e6;
 const BAUD_HELPERS = `
 import machine, time
-def _setb(v, wait=30):
+def _setb(d, c, wait=30):
     time.sleep_ms(wait)
-    machine.mem32[${UART0_CLKDIV}] = v
-def _bauds_back(v):
+    machine.mem32[${UART0_CONF0}] = c
+    machine.mem32[${UART0_CLKDIV}] = d
+def _bauds_back(d, c):
     global _btm
     _btm = machine.Timer(3)
-    _btm.init(mode=machine.Timer.ONE_SHOT, period=300, callback=lambda t: _setb(v, 0))
-print(machine.mem32[${UART0_CLKDIV}] & 0xffffff)
+    _btm.init(mode=machine.Timer.ONE_SHOT, period=300, callback=lambda t: _setb(d, c, 0))
+print(machine.mem32[${UART0_CLKDIV}] & 0xffffff, machine.mem32[${UART0_CONF0}] & 0xffffffff)
 `;
 
-// 今の分周の値（115200 bps のときのもの）から、baud にするときの値を出す。おかしければ null
-function clkdivFor(cur, baud) {
-  const d16 = (cur & 0xfffff) * 16 + ((cur >> 20) & 0xf);
-  const clk = (d16 * SLOW_BAUD) / 16; // ふつうは APB の 80 MHz
-  if (clk < 40e6 || clk > 81e6) return null;
-  const n16 = Math.round((clk * 16) / baud);
-  if (n16 < 16 * 16) return null;
-  return ((n16 & 0xf) << 20) | (n16 >> 4);
+// 今のレジスタ（115200 bps のときのもの）から、baud にするときの値 {div, conf} を出す。
+// おかしければ理由の文字列を返す
+function uartFor(div, conf, baud) {
+  const d16 = (div & 0xfffff) * 16 + ((div >> 20) & 0xf);
+  const clk = (d16 * SLOW_BAUD) / 16; // 今の UART の時計
+  const apb = (conf & TICK_APB) !== 0;
+  let newConf = conf;
+  if (apb && clk > 40e6 && clk < 81e6) {
+    // APB のまま（ふつうは 80 MHz）
+  } else if (!apb && clk > 0.9e6 && clk < 1.1e6) {
+    newConf = (conf | TICK_APB) >>> 0; // REF_TICK（1 MHz）から APB（80 MHz）へ
+  } else {
+    return `UART の設定が思ったものと違います: CLKDIV=0x${div.toString(16)} CONF0=0x${conf.toString(16)}`;
+  }
+  const n16 = Math.round(((newConf === conf ? clk : APB_HZ) * 16) / baud);
+  if (n16 < 16 * 16) return `分周の値が小さすぎます: ${n16}`;
+  return { div: ((n16 & 0xf) << 20) | (n16 >> 4), conf: newConf };
 }
 
 // Python の文字列にする。JSON の文字列は（\uXXXX も含めて）そのまま Python の文字列として読める
@@ -248,7 +264,7 @@ export class DeviceFs {
     this.board = "unknown";
     this.sd = false;
     this.baud = SLOW_BAUD;
-    this.clkdiv = null; // 115200 bps のときの分周の値（止めたまま切るときに戻す）
+    this.uart0 = null; // 115200 bps のときの [CLKDIV, CONF0]（止めたまま切るときに戻す）
   }
 
   get chunks() {
@@ -264,7 +280,7 @@ export class DeviceFs {
   async connect(port, { fast = true, log = () => {} } = {}) {
     this.port = port;
     this.baud = SLOW_BAUD;
-    this.clkdiv = null;
+    this.uart0 = null;
     await this._open(SLOW_BAUD);
     try {
       await this.repl.enter();
@@ -296,20 +312,20 @@ export class DeviceFs {
   }
 
   async _speedUp(log) {
-    let cur;
+    let div, conf;
     try {
-      cur = Number((await this.repl.exec(BAUD_HELPERS)).trim());
+      [div, conf] = (await this.repl.exec(BAUD_HELPERS)).trim().split(/\s+/).map(Number);
     } catch (e) {
       log("速いつなぎ方は使えません: " + friendlyError(e));
       return;
     }
-    const v = clkdivFor(cur, FAST_BAUD);
-    if (v === null) {
-      log("速いつなぎ方は使えません（UART の設定が思ったものと違います）");
+    const v = uartFor(div, conf, FAST_BAUD);
+    if (typeof v === "string") {
+      log("速いつなぎ方は使えません（" + v + "）");
       return;
     }
     // 返事（OK）を 115200 bps で受けてから、端末が少し待って速さを変える。終わりの印は読めないので捨てる
-    await this.repl.send(`_setb(${v}, 50)`);
+    await this.repl.send(`_setb(${v.div}, ${v.conf}, 50)`);
     await this.repl.readUntil("OK", 3000);
     await sleep(150);
     await this._reopen(FAST_BAUD);
@@ -318,7 +334,7 @@ export class DeviceFs {
       const echo = (await this.repl.exec("print('m5-' + 'fast')")).trim();
       if (echo !== "m5-fast") throw new Error("応答が違います");
       this.baud = FAST_BAUD;
-      this.clkdiv = cur;
+      this.uart0 = [div, conf];
       return;
     } catch (e) {
       log("速いつなぎ方に切り替えられませんでした: " + friendlyError(e));
@@ -360,9 +376,9 @@ export class DeviceFs {
         if (reboot) await rebootDevice(this.repl);
         else {
           // 止めたまま切る: 少し後で 115200 bps に戻るようにしてから、raw REPL を抜ける
-          if (this.clkdiv !== null) await this.repl.exec(`_bauds_back(${this.clkdiv})`);
+          if (this.uart0) await this.repl.exec(`_bauds_back(${this.uart0[0]}, ${this.uart0[1]})`);
           await this.repl.write("\x02");
-          if (this.clkdiv !== null) await sleep(400);
+          if (this.uart0) await sleep(400);
         }
       } catch (e) {
         /* 抜かれた後など */
