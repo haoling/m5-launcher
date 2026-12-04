@@ -105,14 +105,15 @@ def _txf(p, total, fifo=0):
             b = time.ticks_us()
             tr += time.ticks_diff(b, a)
             if fifo:
-                # 送信 FIFO（128 バイト）の空いている分だけ書く
+                # 1 回に 20 バイトまで、送信 FIFO（128 バイト）の空いている分だけ書く。
+                # MicroPython は 20 バイトを超えて出すと GIL を手放し、そのたびに 1 tick（10 ms）取られる。
+                # FIFO が一杯でも 1 tick 眠るので、空きも見る
                 j = 0
                 while j < n:
-                    free = 128 - ((m32[${UART0_STATUS}] >> 16) & 0xff)
-                    if free < 32:
+                    if 128 - ((m32[${UART0_STATUS}] >> 16) & 0xff) < 20:
                         spins += 1
                         continue
-                    e = min(n, j + free)
+                    e = min(n, j + 20)
                     out.write(mv[j:e])
                     calls += 1
                     j = e
