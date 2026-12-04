@@ -140,6 +140,18 @@ jobs:
             --version "uiflow-$(cat firmware/uiflow-version.txt)+$(git rev-parse --short HEAD)" \
             --out _site
 
+      # 配る部分（アプリとランチャー）を artifact に入れる。PR でも入れるので、ファイル（USB）ページの
+      # アプリ同期で run ID を指定すると、マージ前のビルドを端末に入れて試せる（受け取り箱の Worker が中継する）。
+      # ファームと共通フォントは大きいので入れない（共通フォントはいつもの Pages から取る）
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-sync
+          path: |
+            _site/apps
+            _site/device
+          retention-days: 14
+          if-no-files-found: error
+
       - uses: actions/configure-pages@v5
         if: github.event_name != 'pull_request'
 

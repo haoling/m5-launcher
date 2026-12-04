@@ -30,6 +30,8 @@
 //   GET    /api/devices/<id>/have           {"files": {"フォルダ/名前": SHA-256, …}, "t"} 端末が持っているファイル
 //   PUT    /api/devices/<id>/have           {"files": {…}} 端末が知らせる（Authorization: Bearer <key> が要る）
 //                                           分けた本（.m5b と .m5b1, .m5b2, …）だけ。送る側は、同じものを送らずに済む
+//   GET    /api/runs[/<run ID>/<パス>]      Actions の run が組み立てたサイトの中継（ファイル（USB）ページのアプリ同期用）。
+//                                           受け取り箱とは別のもの。src/runs.js を参照
 //
 // KV のキー:
 //   dev:<id>          {"k": sha256(key), "name", "d": 取り込み先（"books" など。先頭の / なし）, "t"}
@@ -52,6 +54,8 @@
 //
 // KV は結果整合なので、入れたファイルが一覧に出るまで・消したファイルが一覧から消えるまで
 // 最大 1 分ほどかかることがある。端末側は受け取った fid を覚えておき、二重に取り込まない。
+
+import { handleRuns } from "./runs.js";
 
 const MAX_SIZE = 25 * 1024 * 1024; // KV の値の上限
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; // Crockford の base32
@@ -422,6 +426,7 @@ async function handle(request, env, ctx) {
     if (url.pathname === "/") return new Response("m5-inbox\n", { headers: { "Content-Type": "text/plain", ...CORS } });
     return error(404, "ありません");
   }
+  if (parts[1] === "runs") return handleRuns(request, env, ctx, parts, { json, error, CORS, limited });
   if (parts[1] !== "devices") return error(404, "ありません");
 
   if (parts.length === 2) {

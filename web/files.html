@@ -120,6 +120,12 @@
         <button class="btn" id="net-inbox" data-op>受け取り箱から受け取る</button>
         <label class="check muted"><input type="checkbox" id="net-fonts" checked> 共通フォントも取る（大きいので時間がかかります）</label>
       </div>
+      <div class="row">
+        <label class="muted" for="net-run">アプリ同期の配信元</label>
+        <input type="text" id="net-run" list="net-runs" placeholder="空ならいつもの配信元。run ID か run の URL" autocomplete="off" spellcheck="false" style="flex: 1; min-width: 16em">
+        <datalist id="net-runs"></datalist>
+      </div>
+      <p class="muted" id="net-run-note">GitHub Actions の run ID を入れると、Pages の代わりにその run のビルド（PR のものも）を入れます。共通フォントはいつもの配信元から取ります。</p>
       <pre id="net-log" hidden></pre>
       <p id="net-msg"></p>
     </div>
@@ -209,7 +215,7 @@
 
 <script type="module">
   import { DeviceFs, friendlyError } from "./devfs.js";
-  import { syncApps, receiveInbox } from "./pcsync.js";
+  import { syncApps, receiveInbox, listRuns, parseRun } from "./pcsync.js";
 
   const $ = (id) => document.getElementById(id);
   const hasSerial = "serial" in navigator;
@@ -468,10 +474,29 @@
 
   $("net-sync").addEventListener("click", () =>
     netRun(
-      (ui) => syncApps(fs, ui, { fonts: $("net-fonts").checked }),
+      (ui) => syncApps(fs, ui, { fonts: $("net-fonts").checked, run: parseRun($("net-run").value) }),
       "アプリ同期が終わりました。「終わって再起動」でランチャーに戻ると使えます。",
     ),
   );
+
+  // run ID の候補（artifact が残っている run）。欄を初めて触ったときに一度だけ取ってくる
+  let runsLoaded = false;
+  $("net-run").addEventListener("focus", async () => {
+    if (runsLoaded) return;
+    runsLoaded = true;
+    try {
+      const list = $("net-runs");
+      for (const r of await listRuns()) {
+        const o = document.createElement("option");
+        o.value = String(r.run);
+        o.label = `${r.branch || "?"} @ ${(r.sha || "").slice(0, 7)}（${new Date(r.created).toLocaleString()}）`;
+        list.append(o);
+      }
+    } catch (e) {
+      runsLoaded = false;
+      $("net-run-note").textContent = "run の一覧を取ってこられませんでした（run ID は手で入れられます）: " + e.message;
+    }
+  });
   $("net-inbox").addEventListener("click", () => netRun((ui) => receiveInbox(fs, ui), "受け取りが終わりました。"));
 
   // ---------------------------------------------------------------- 一覧
