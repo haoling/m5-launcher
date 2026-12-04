@@ -302,7 +302,6 @@ export class DeviceFs {
   async _open(baud) {
     await this.port.open({ baudRate: baud, bufferSize: 65536 });
     this.repl = new RawRepl(this.port.readable, this.port.writable);
-    this.repl.pace = baud > SLOW_BAUD ? 2 : 10;
   }
 
   async _reopen(baud) {
@@ -312,6 +311,11 @@ export class DeviceFs {
   }
 
   async _speedUp(log) {
+    // 速い通信速度では、端末が受け取れた分ずつ送る raw-paste モードが要る（無いと受信バッファがあふれる）
+    if (!this.repl.paste) {
+      log("速いつなぎ方は使えません（このファームは raw-paste モードに対応していません）");
+      return;
+    }
     let div, conf;
     try {
       [div, conf] = (await this.repl.exec(BAUD_HELPERS)).trim().split(/\s+/).map(Number);

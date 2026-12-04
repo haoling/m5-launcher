@@ -17,7 +17,8 @@ export class RawRepl {
     this.buf = "";
     this.closed = false;
     this.wake = null;
-    this.pace = 10; // 256 バイトごとに待つ時間（ms）。速い通信速度なら短くする
+    this.pace = 10; // 256 バイトごとに待つ時間（ms）。raw-paste が使えないときだけ効く
+    this.paste = null; // raw-paste モードが使えるか（null: まだ分からない）
     this.reader = readable.getReader();
     this.writer = writable.getWriter();
     this._pump();
@@ -90,11 +91,72 @@ export class RawRepl {
     throw new Error("REPL に入れませんでした（他のソフトがポートを使っていないか確認してください）");
   }
 
+  // n 文字（バイト）をそのまま読む
+  async readN(n, timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    while (this.buf.length < n) {
+      if (this.closed) throw new Error("シリアルが切れました");
+      const left = end - Date.now();
+      if (left <= 0) throw new Error("端末から応答がありません");
+      await new Promise((r) => {
+        this.wake = r;
+        setTimeout(r, left);
+      });
+    }
+    const out = this.buf.slice(0, n);
+    this.buf = this.buf.slice(n);
+    return out;
+  }
+
+  // raw-paste モード（MicroPython 1.14 から。mpremote と同じ）でコードを送る。端末が受け取れた分だけ
+  // 合図（\x01）を返すので、速い通信速度でも端末の受信バッファがあふれない。
+  // 使えない端末なら false を返す（そのときは raw REPL のまま、ふつうに送れる状態に戻っている）
+  async _pasteWrite(code) {
+    if (this.paste === false) return false;
+    await this.write("\x05A\x01");
+    const head = await this.readN(2, 3000);
+    if (head === "R\x00") {
+      this.paste = false; // 分かるが使えない。raw REPL のまま
+      return false;
+    }
+    if (head !== "R\x01") {
+      // raw-paste を知らない端末: \x01 で raw REPL に入り直している
+      this.paste = false;
+      await this.readUntil("raw REPL; CTRL-B to exit\r\n>", 3000);
+      return false;
+    }
+    this.paste = true;
+    const w = await this.readN(2, 3000);
+    const win = w.charCodeAt(0) | (w.charCodeAt(1) << 8);
+    const data = enc.encode(code);
+    let remain = win;
+    let i = 0;
+    while (i < data.length) {
+      while (remain === 0 || this.buf.length) {
+        const c = await this.readN(1, 10000);
+        if (c === "\x01") remain += win;
+        else if (c === "\x04") {
+          await this.writer.write(enc.encode("\x04")); // 端末が受け取りをやめた
+          throw new Error("端末がコードの受け取りを止めました");
+        } else throw new Error("raw-paste の途中で思わぬ応答がありました: " + c.charCodeAt(0));
+      }
+      const n = Math.min(remain, data.length - i);
+      await this.writer.write(data.subarray(i, i + n));
+      remain -= n;
+      i += n;
+    }
+    await this.writer.write(enc.encode("\x04"));
+    await this.readUntil("\x04", 10000); // 受け取り終わりの返事
+    return true;
+  }
+
   // コードを実行して、標準出力を返す。例外が出たら Error にする
   async exec(code, timeoutMs = 20000) {
-    await this.write(code);
-    await this.write("\x04");
-    await this.readUntil("OK", 3000);
+    if (!(await this._pasteWrite(code))) {
+      await this.write(code);
+      await this.write("\x04");
+      await this.readUntil("OK", 3000);
+    }
     const out = await this.readUntil("\x04", timeoutMs);
     const err = await this.readUntil("\x04", 3000);
     await this.readUntil(">", 3000);
