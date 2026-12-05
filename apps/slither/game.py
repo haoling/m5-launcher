@@ -88,6 +88,10 @@ class Game:
         """触った: 空 → 線 → × → 空。"""
         return self.change([(e, (self.edges[e] + 1) % 3)])
 
+    def cross_cell(self, i):
+        """マス i の 4 辺を全部×にする（1 手）。変わったら True。"""
+        return self.change([(e, CROSS) for e in self.cell_edges[i]])
+
     def put(self, e, s, undo):
         """なぞって線を引く・消す。まとめて 1 手にするため、元の状態を undo に足す。"""
         if self.edges[e] == s:

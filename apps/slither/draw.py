@@ -188,6 +188,18 @@ class Board:
                     best = (dx, g.v_edge(r, c))
         return best[1] if best else None
 
+    def cell_at(self, x, y):
+        """(x, y) を含むマス（盤の外なら None）。"""
+        g = self.g
+        fx = x - self.x0
+        fy = y - self.y0
+        if fx < 0 or fy < 0:
+            return None
+        r, c = fy // self.cs, fx // self.cs
+        if r < g.rows and c < g.cols:
+            return r * g.cols + c
+        return None
+
     def dot_at(self, x, y):
         """(x, y) のすぐ近くの点（なぞるときに使う）。"""
         g = self.g
