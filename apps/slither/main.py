@@ -7,6 +7,7 @@
 # 操作（画面を触る）:
 #   辺を 1 回触ると線、もう 1 回で×（線を引かない印）、もう 1 回で空に戻る。
 #   点から点へなぞると線を引く（線の上からなぞり始めると消す）。
+#   0 のマスを長押しすると、そのマスの 4 辺を全部×にする。
 #   ダイヤルを押し込むと 1 手戻す。
 #
 # ステージは levels.bin（tools/make_slither_levels.py で作る。答えが 1 つで、推理だけで解けるもの）。
@@ -22,6 +23,7 @@ import data
 import draw
 from game import EMPTY, LINE, Game
 
+LONG_MS = 450  # これより長く動かさずに触ると長押し
 SAVE_IDLE_MS = 3000  # 最後に触ってからこれだけ経ったら途中の盤面を残す
 CELL_MODE = "text"  # マスを描き直すときの電子ペーパーの更新モード（16 階調・点滅しない）
 # なぞって線を引いている間の更新モード。いちばん速い白黒のモードで線だけを描き、
@@ -34,6 +36,7 @@ RULES = (
     "",
     "辺を 1 回触ると線、もう 1 回で×（線を引かない印）、もう 1 回で空に戻ります。",
     "点から点へなぞると線を引きます。線の上からなぞり始めると、なぞった線を消します。",
+    "0 のマスを長押しすると、そのマスの 4 辺を全部×にします。",
     "ダイヤルを押し込むと 1 手戻します。",
     "",
     "数字に合わなくなったマスは数字を白黒反転し、枝分かれや行き止まりになった点は丸で囲みます。",
@@ -419,6 +422,7 @@ class App:
         dirty = False
         last_touch = time.ticks_ms()
         down = None  # 触り始めた位置
+        down_ms = 0  # 触り始めた時刻
         on_board = False  # 盤の上で触り始めたか
         drag = None  # なぞって線を引いている間の、元に戻す用の記録
         mode = None  # なぞるときに 線を引く（LINE）か 消す（EMPTY）か
@@ -428,6 +432,20 @@ class App:
 
         while True:
             ev = self.inp.poll()
+            # 長押し: 0 のマスを動かさずに触り続けたら、4 辺を全部×にする
+            if (down is not None and drag is None and self.inp.touching
+                    and abs(self.inp.last[0] - down[0]) <= slop and abs(self.inp.last[1] - down[1]) <= slop
+                    and time.ticks_diff(time.ticks_ms(), down_ms) > LONG_MS):
+                ci = board.cell_at(*down)
+                if ci is not None and g.clues[ci] == 0:
+                    down = None  # 指を離したときに、触った扱いにしない
+                    if g.cross_cell(ci):
+                        dirty = True
+                        ctx["hint"] = None
+                        ctx["msg"] = status_msg()
+                        refresh()
+                    last_touch = time.ticks_ms()
+                    continue
             if ev is None:
                 if dirty and not self.inp.touching and time.ticks_diff(time.ticks_ms(), last_touch) > SAVE_IDLE_MS:
                     keep()
@@ -441,6 +459,7 @@ class App:
             if kind == "down":
                 x, y = ev[1], ev[2]
                 down = (x, y)
+                down_ms = time.ticks_ms()
                 on_board = board.edge_at(x, y) is not None or board.dot_at(x, y) is not None
                 drag = None
                 mode = None
