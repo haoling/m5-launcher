@@ -9,10 +9,11 @@
 # 最初に開けるマスとそのまわりには地雷を置かない（最初の 1 手で負けない）。
 #
 # ボタン:
-#   Paper  画面下の「触ると: 開ける / 旗」「新しく」「メニュー」と右上の「終了」。
+#   Paper  画面下の「触ると: 開ける / 旗」「新しく」「メニュー」と、右上の「終了」「画面をきれいにする」
+#          「電源」（時計セイバーモードの間は時計の絵）。メニューでは右上に「画面をきれいにする」「電源」。
 #          ダイヤルの上・下で開ける / 旗を切り替え、押し込みでメニュー。
-#          「終了」の左（メニューでは同じ所）に「画面をきれいにする」ボタン
 #   Core2  画面下の A: 開ける / 旗、B: 新しく、C: メニュー
+# 遊び方はメニューの「遊び方」で出す。
 #
 # 難しさごとの一番速い記録を /config/mines.json に残す。
 
@@ -201,9 +202,25 @@ def fmt_time(sec):
 # ---------------------------------------------------------------- 描く部品
 
 
+def power_rect():
+    """電源ボタンの位置（Paper のヘッダーの右端）。"""
+    return (T.w - 12 - gfx.CLEAN_W, 10, gfx.CLEAN_W, T.hdr - 23)
+
+
 def clean_rect():
-    """「画面をきれいにする」ボタンの位置（Paper のヘッダー、「終了」の左隣）。"""
-    return (T.w - 12 - 100 - 8 - gfx.CLEAN_W, 10, gfx.CLEAN_W, T.hdr - 23)
+    """「画面をきれいにする」ボタンの位置（Paper のヘッダー、電源ボタンの左隣）。"""
+    return (power_rect()[0] - 8 - gfx.CLEAN_W, 10, gfx.CLEAN_W, T.hdr - 23)
+
+
+def quit_rect():
+    """「終了」ボタンの位置（Paper のヘッダー、「画面をきれいにする」の左隣）。"""
+    return (clean_rect()[0] - 8 - 100, 10, 100, T.hdr - 23)
+
+
+def power_off(st):
+    """記録を残して電源を切る（時計セイバーモードなら時計を起動する）。戻らない。"""
+    save_state(st)
+    launcher.power_off(power_rect())
 
 
 def button(rect, label, inverted=False, enabled=True):
@@ -297,9 +314,10 @@ class Game:
             self.btn_mode = (24, y, bw, T.ftr - 32)
             self.btn_new = (24 + bw + 12, y, bw, T.ftr - 32)
             self.btn_menu = (24 + (bw + 12) * 2, y, bw, T.ftr - 32)
-            # 「終了」は少し細くして、左隣に「画面をきれいにする」ボタンを置く
-            self.btn_quit = (T.w - 12 - 100, 10, 100, T.hdr - 23)
+            # 右上に「終了」「画面をきれいにする」「電源」を並べる
+            self.btn_quit = quit_rect()
             self.btn_clean = clean_rect()
+            self.btn_power = power_rect()
 
     def neighbors(self, i):
         r, c = divmod(i, self.cols)
@@ -392,11 +410,12 @@ class Game:
         lcd.setFont(T.font)
         lcd.setTextColor(T.fg, T.bg)
         if PAPER:
-            text = gfx.fit(self.header_text(), self.btn_clean[0] - 8 - 20)
+            text = gfx.fit(self.header_text(), self.btn_quit[0] - 8 - 20)
             lcd.drawString(text, 20, (T.hdr - 3 - T.font_h) // 2)
             lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
-            gfx.clean_button(*self.btn_clean)
             button(self.btn_quit, "終了")
+            gfx.clean_button(*self.btn_clean)
+            gfx.power_button(*self.btn_power)
         else:
             lcd.drawString(self.header_text(), 4, (T.hdr - T.font_h) // 2)
             mode = "旗" if self.flag_mode else "開"
@@ -604,6 +623,8 @@ class Game:
                         return ("quit",)
                     elif hit(x, y, self.btn_clean):
                         launcher.clean_screen(self.draw_all)
+                    elif hit(x, y, self.btn_power):
+                        power_off(self.st)
                 wait_release()
                 continue
             if k == "A":
@@ -636,10 +657,17 @@ def menu(st, current):
     top = (T.hdr + 24) if PAPER else T.hdr + 4
     rects = [(pad, top + k * (bh + gap), T.w - pad * 2, bh) for k in range(len(items))]
     small_y = top + len(items) * (bh + gap) + gap
-    back = (pad, small_y, (T.w - pad * 3) // 2, bh)
-    quit_ = (pad * 2 + back[2], small_y, back[2], bh)
+    sw = (T.w - pad * 4) // 3
+    back = (pad, small_y, sw, bh)
+    help_ = (pad * 2 + sw, small_y, sw, bh)
+    quit_ = (T.w - pad - sw, small_y, sw, bh)
     clean = clean_rect() if PAPER else None
-    draw_menu(items, rects, back, quit_, clean, current)
+    power = power_rect() if PAPER else None
+
+    def draw():
+        draw_menu(items, rects, back, help_, quit_, clean, power, current)
+
+    draw()
     wait_release()
     while True:
         ev = event()
@@ -654,15 +682,63 @@ def menu(st, current):
                 return ("back",)
             if hit(x, y, quit_):
                 return ("quit",)
-            if clean and hit(x, y, clean):
-                launcher.clean_screen(lambda: draw_menu(items, rects, back, quit_, clean, current))
+            if hit(x, y, help_):
                 wait_release()
+                rules()
+                draw()
+                wait_release()
+            if clean and hit(x, y, clean):
+                launcher.clean_screen(draw)
+                wait_release()
+            if power and hit(x, y, power):
+                power_off(st)
 
 
-def draw_menu(items, rects, back, quit_, clean, current):
+RULES = (
+    "地雷の無いマスを全部開ければクリアです。",
+    "開けたマスの数字は、まわり 8 マスにある地雷の数です。",
+    "最初に開けるマスとそのまわりには、地雷を置きません。",
+    "",
+    "触る: マスを開ける（旗モードのときは旗を立てる・外す）",
+    "長押し: 旗を立てる・外す（旗モードのときは開ける）",
+    "数字を触る: まわりの旗の数が数字と同じなら、残りのまわりのマスをまとめて開ける",
+    "",
+)
+RULES_PAPER = ("ダイヤルの上・下: 開ける / 旗の切り替え", "ダイヤルの押し込み: メニュー")
+RULES_CORE2 = ("A: 開ける / 旗の切り替え　B: 新しく　C: メニュー",)
+
+
+def rules():
+    """遊び方を出す。触るかボタンを押すと戻る。"""
+    lcd = M5.Lcd
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    lcd.fillScreen(T.bg)
+    lcd.setFont(T.font)
+    lcd.setTextColor(T.fg, T.bg)
+    if PAPER:
+        lcd.drawString("遊び方", 20, (T.hdr - 3 - T.font_h) // 2)
+        lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
+        x, y, gap = 28, T.hdr + 24, 8
+    else:
+        lcd.drawString("遊び方", 4, (T.hdr - T.font_h) // 2)
+        x, y, gap = 6, T.hdr + 4, 2
+    for para in RULES + (RULES_PAPER if PAPER else RULES_CORE2):
+        if not para:
+            y += T.font_h // 2
+            continue
+        for line in gfx.wrap(para, T.w - x * 2):
+            lcd.drawString(line, x, y)
+            y += T.font_h + gap
+    lcd.setTextColor(T.sub, T.bg)
+    lcd.drawCenterString("触ると戻ります", T.w // 2, T.h - (60 if PAPER else T.ftr + T.font_h))
+    lcd.endWrite()
+    event()
+
+
+def draw_menu(items, rects, back, help_, quit_, clean, power, current):
     """難しさを選ぶ画面を全部描く。"""
     lcd = M5.Lcd
-    bh = back[3]
     gfx.epd_mode("quality")
     lcd.startWrite()
     lcd.fillScreen(T.bg)
@@ -672,6 +748,7 @@ def draw_menu(items, rects, back, quit_, clean, current):
         lcd.drawString("難しさを選ぶ", 20, (T.hdr - 3 - T.font_h) // 2)
         lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
         gfx.clean_button(*clean)
+        gfx.power_button(*power)
     else:
         lcd.drawString("難しさを選ぶ", 4, (T.hdr - T.font_h) // 2)
     for k, (name, sub) in enumerate(items):
@@ -691,21 +768,8 @@ def draw_menu(items, rects, back, quit_, clean, current):
             lcd.drawString(name, x + 8, y + (h - T.font_h) // 2)
             lcd.drawRightString(sub, x + w - 8, y + (h - T.font_h) // 2)
     button(back, "もどる")
+    button(help_, "遊び方")
     button(quit_, "終了")
-    if PAPER:
-        lcd.setTextColor(T.sub, T.bg)
-        y = back[1] + bh + 40
-        for line in (
-            "触る: 開ける　長押し: 旗",
-            "数字を触ると、まわりの旗が",
-            "数字と同じなら残りを開けます",
-            "ダイヤルの上・下: 開ける / 旗の切り替え",
-        ):
-            lcd.drawCenterString(line, T.w // 2, y)
-            y += T.font_h + 12
-    else:
-        lcd.setTextColor(T.sub, T.bg)
-        lcd.drawCenterString("触る: 開ける　長押し: 旗　A: 切り替え", T.w // 2, T.h - T.ftr - 2)
     lcd.endWrite()
 
 

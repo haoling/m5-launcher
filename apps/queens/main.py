@@ -125,6 +125,11 @@ class App:
         self.store.save()
         raise Quit()
 
+    def power_off(self):
+        """記録を残して電源を切る（時計セイバーモードなら時計を起動する）。戻らない。"""
+        self.store.save()
+        launcher.power_off(draw.POWER)
+
     # ------------------------------------------------------------ ルール
 
     def rules(self):
@@ -184,10 +189,8 @@ class App:
             down = None
             if draw.hit(x, y, 8, 8, 116, draw.HDR - 16):
                 self.leave()
-            if draw.hit(x, y, draw.W - 124, 8, 116, draw.HDR - 16):
-                self.rules()
-                self.draw_list(tab, page)
-                continue
+            if draw.hit(x, y, *draw.POWER):
+                self.power_off()
             if draw.TAB_Y <= y < draw.TAB_Y + draw.TAB_H:
                 t = x * len(lv.groups) // draw.W
                 if t != tab:
@@ -198,8 +201,11 @@ class App:
                 launcher.clean_screen(lambda: self.draw_list(tab, page))
                 continue
             pages = self.pages(tab)
-            if draw.hit(x, y, 16, draw.PAGER_Y, 170, draw.TOOL_H) and page > 0:
-                page -= 1
+            if draw.hit(x, y, 16, draw.PAGER_Y, 170, draw.TOOL_H):
+                if page > 0:
+                    page -= 1
+                else:  # 1 ページ目は「前」の代わりに「遊び方」
+                    self.rules()
                 self.draw_list(tab, page)
                 continue
             if draw.hit(x, y, draw.W - 186, draw.PAGER_Y, 170, draw.TOOL_H) and page < pages - 1:
@@ -244,7 +250,7 @@ class App:
         lcd.startWrite()
         try:
             lcd.fillScreen(draw.BG)
-            draw.header("終了", "クイーン置き %d/%d" % (done, len(lv)), "遊び方")
+            draw.header("終了", "クイーン置き %d/%d" % (done, len(lv)))
             # 大きさのタブ
             tw = draw.W // len(lv.groups)
             for t, (n, first, cnt) in enumerate(lv.groups):
@@ -276,6 +282,8 @@ class App:
             pages = self.pages(tab)
             if page > 0:
                 draw.arrow_button(16, draw.PAGER_Y, 170, draw.TOOL_H, True, "前")
+            else:
+                draw.button(16, draw.PAGER_Y, 170, draw.TOOL_H, "遊び方")
             if page < pages - 1:
                 draw.arrow_button(draw.W - 186, draw.PAGER_Y, 170, draw.TOOL_H, False, "次")
             # 「前」「次」の間に、ページ番号と「画面をきれいにする」ボタンを並べる
@@ -338,10 +346,11 @@ class App:
                     return k
             return None
 
-        # 「前の面」と「次の面」の間に「画面をきれいにする」ボタンを置く
-        nav_w = (draw.W - 16 * 2 - 16 * 2 - gfx.CLEAN_W) // 2
-        clean_x = 16 + nav_w + 16
-        next_x = clean_x + gfx.CLEAN_W + 16
+        # 「前の面」「一覧」「画面をきれいにする」「次の面」を並べる
+        nav_w = (draw.W - 16 * 2 - 12 * 3 - gfx.CLEAN_W) // 3
+        list_x = 16 + nav_w + 12
+        clean_x = list_x + nav_w + 12
+        next_x = clean_x + gfx.CLEAN_W + 12
 
         def draw_all():
             lcd = M5.Lcd
@@ -349,13 +358,14 @@ class App:
             lcd.startWrite()
             try:
                 lcd.fillScreen(draw.BG)
-                draw.header("一覧", title, "遊び方")
+                draw.header("終了", title)
                 board.draw_all(looks())
                 draw_status()
                 if i > 0:
                     draw.arrow_button(16, draw.NAV_Y, nav_w, draw.NAV_H, True, "前の面")
                 if i < len(lv) - 1:
                     draw.arrow_button(next_x, draw.NAV_Y, nav_w, draw.NAV_H, False, "次の面")
+                draw.button(list_x, draw.NAV_Y, nav_w, draw.NAV_H, "一覧")
                 gfx.clean_button(clean_x, draw.NAV_Y, gfx.CLEAN_W, draw.NAV_H)
                 draw_tools()
             finally:
@@ -483,14 +493,13 @@ class App:
                     btn = None
                     if draw.hit(x, y, 8, 8, 116, draw.HDR - 16):
                         keep()
-                        return "list", i
-                    if draw.hit(x, y, draw.W - 124, 8, 116, draw.HDR - 16):
+                        self.leave()
+                    if draw.hit(x, y, list_x, draw.NAV_Y, nav_w, draw.NAV_H):
                         keep()
-                        ctx["base"] = elapsed()  # 遊び方を読んでいた間は数えない
-                        self.rules()
-                        ctx["start"] = time.ticks_ms()
-                        draw_all()
-                        continue
+                        return "list", i
+                    if draw.hit(x, y, *draw.POWER):
+                        keep()
+                        self.power_off()
                     if draw.hit(x, y, clean_x, draw.NAV_Y, gfx.CLEAN_W, draw.NAV_H):
                         launcher.clean_screen(draw_all)
                         continue

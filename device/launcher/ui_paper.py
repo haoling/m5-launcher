@@ -77,35 +77,13 @@ def _header(text=None):
     lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
 
 
-_saver = None  # 時計セイバーモードなら True（電源ボタンの代わりに時計を起動する）
-
-
 def _saver_on():
-    global _saver
-    if _saver is None:
-        _saver = core.saver() is not None
-    return _saver
+    return gfx.saver_on()
 
 
 def _power_button(fg=BLACK, bg=WHITE):
-    """ヘッダー右端の電源ボタン。フォントに ⏻ が無いので図形で描く。
-
-    時計セイバーモードの間は、時計の絵にする（触ると電源を切る代わりに時計を起動する）。
-    """
-    lcd = M5.Lcd
-    lcd.fillRoundRect(PWR_X, PWR_Y, PWR_W, PWR_H, 12, bg)
-    lcd.drawRoundRect(PWR_X, PWR_Y, PWR_W, PWR_H, 12, fg)
-    lcd.drawRoundRect(PWR_X + 1, PWR_Y + 1, PWR_W - 2, PWR_H - 2, 11, fg)
-    cx = PWR_X + PWR_W // 2
-    cy = PWR_Y + PWR_H // 2 + 2
-    r = 14
-    if _saver_on():
-        gfx.clock_glyph(cx, cy - 2, r + 2, 3, fg, bg)
-        return
-    lcd.fillCircle(cx, cy, r, fg)  # 輪
-    lcd.fillCircle(cx, cy, r - 3, bg)
-    lcd.fillRect(cx - 6, cy - r - 1, 12, r, bg)  # 輪の上を切り欠く
-    lcd.fillRect(cx - 1, cy - r - 4, 3, r + 2, fg)  # 縦棒
+    """ヘッダー右端の電源ボタン（時計セイバーモードの間は時計の絵。gfx.power_button）。"""
+    gfx.power_button(PWR_X, PWR_Y, PWR_W, PWR_H, fg, bg)
 
 
 def _hit_power(x, y):
@@ -117,8 +95,11 @@ def _hit_clean(x, y):
     return _hit(x, y, CLEAN_X - 8, 0, CLEAN_W + 8, HEADER_H)  # 右は電源ボタンの反応する所まで
 
 
-def _shutdown(direct=False):
+def _shutdown(direct=False, rect=None):
     """終了画面（/config/shutdown.jpg か白い画面）を出してから電源を切る。
+
+    rect はアプリの画面から呼ぶときの電源ボタンの位置 (x, y, w, h)（押したことが分かるよう反転する）。
+    省略するとランチャーのヘッダーの電源ボタン。
 
     時計セイバーモードで direct なら、再起動せずにセイバーのアプリ（dict）を返す
     （ランチャーの run から呼ぶとき。core.start_saver を参照）。そうでなければ戻らない。
@@ -133,7 +114,10 @@ def _shutdown(direct=False):
     print("shutdown: start")
     # 押したことがすぐ分かるよう、まずボタンだけ反転する
     gfx.epd_mode("fastest")
-    _power_button(WHITE, BLACK)
+    if rect:
+        gfx.power_button(*rect, fg=WHITE, bg=BLACK)
+    else:
+        _power_button(WHITE, BLACK)
 
     # 時計セイバーモードなら、電源を切る代わりに時計を起動する（direct でなければ戻らない）。
     # 時計が見つからなければ、普通に電源を切る

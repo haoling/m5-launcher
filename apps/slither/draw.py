@@ -91,13 +91,18 @@ def arrow_button(x, y, w, h, left, label):
         gfx.arrow(sx + tw + gap + 10, cy, 20, False, FG)
 
 
-def header(left, title, right):
-    """上の帯: 左右に小さなボタン、真ん中に題。"""
+POWER = (W - 124, 8, 116, HDR - 16)  # 右上の電源ボタン（時計セイバーモードの間は時計の絵）
+
+
+def header(left, title, right="power"):
+    """上の帯: 左右に小さなボタン、真ん中に題。right が "power" なら電源ボタン。"""
     lcd = M5.Lcd
     lcd.fillRect(0, 0, W, HDR, BG)
     if left:
         button(8, 8, 116, HDR - 16, left)
-    if right:
+    if right == "power":
+        gfx.power_button(*POWER)
+    elif right:
         button(W - 124, 8, 116, HDR - 16, right)
     text(title, W // 2, (HDR - gfx.font_h(font())) // 2)
     lcd.fillRect(0, HDR - 2, W, 2, FG)

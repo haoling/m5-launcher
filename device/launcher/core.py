@@ -466,6 +466,21 @@ def clean_screen(redraw=None):
     machine.reset()
 
 
+def power_off(rect=None):
+    """電源を切る（アプリの電源ボタン用。gfx.power_button で描く）。戻らない。
+
+    M5Paper はランチャーの電源ボタンと同じ（終了画面を出して切る。時計セイバーモードなら、
+    代わりに時計を起動する）。rect は押された電源ボタンの位置 (x, y, w, h)（反転して見せる）。
+    保存しておきたいものがあれば、呼ぶ前に保存しておく。
+    """
+    if device() == "paper":
+        from .ui_paper import _shutdown
+
+        _shutdown(rect=rect)
+    grove_flush()
+    M5.Power.powerOff()
+
+
 def _set_nvs(key, value):
     import esp32
 
