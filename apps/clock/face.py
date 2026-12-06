@@ -591,17 +591,25 @@ class _Look:
         self.words_white = cfg.get("words_color") == "white"  # 言葉を白抜きにする
 
 
+def _on_sd(image):
+    return isinstance(image, str) and image.startswith("/sd/")
+
+
 def _background(lay, look, x, y, w, h, g=None):
     """(x, y, w, h) の中だけ背景を描く（白・背景画像・帯）。外にははみ出さない。
 
     g にキャンバスを渡すと、その (0, 0) を画面の (x, y) として描く。
     """
-    ox, oy = (x, y) if g is not None else (0, 0)
+    canvas = g is not None
+    ox, oy = (x, y) if canvas else (0, 0)
     g = g or M5.Lcd
-    crumb("bg: fill %s" % ("canvas" if ox or oy else "lcd"))
+    crumb("bg: fill %s" % ("canvas" if canvas else "lcd"))
     g.fillRect(x - ox, y - oy, w, h, WHITE)
-    if look.image:
-        crumb("bg: image %s" % ("canvas" if ox or oy else "lcd"))
+    # キャンバスには microSD のファイルから描かせない。画面と違って、microSD を読む間に画面の
+    # 書き込みを止めてくれないので、SPI バスの取り合いで固まる（背景を選ぶ画面で固まっていた）。
+    # 時計は /flash の写しから描くので、ここを通るのは選ぶ画面と、/flash に写せなかったときだけ
+    if look.image and not (canvas and _on_sd(look.image)):
+        crumb("bg: image %s" % ("canvas" if canvas else "lcd"))
         try:
             # 画像の (x, y) から w x h だけを、(x, y) に描く
             g.drawImage(look.image, x - ox, y - oy, w, h, x, y)
@@ -863,14 +871,17 @@ def load_fonts(cfg):
     want = set()
     if L.kind_of(cfg.get("layout") or "") == "words" and fid != "builtin":
         want = {(fid, size) for size in _font_sizes(fid)}
+    dropped = False
     for key in list(_font_data):
         if key not in want:
             del _font_data[key]
-    gc.collect()
+            dropped = True
+    if dropped:
+        gc.collect()  # メモリが多いと 1 回 1 秒ほどかかるので、手放したときだけ
     for key in want:
         if key not in _font_data:
             try:
-                _font_data[key] = C.read_file("fonts/%s-%d.vlw" % key)
+                _font_data[key] = C.read_file("fonts/%s-%d.vlw" % key, print)
             except OSError as e:
                 print("clock: font:", key, e)
 

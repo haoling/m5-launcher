@@ -110,7 +110,7 @@ def store_image(path):
         if free < size + CACHE_SPARE:
             power.log("image cache: no room on /flash (%d bytes free)" % free)
             return None
-        buf = bytearray(4096)
+        buf = bytearray(32768)  # 小さく分けると /flash に書くのが遅い
         mv = memoryview(buf)
         with open(path, "rb") as src, open(dst, "wb") as out:
             while True:
