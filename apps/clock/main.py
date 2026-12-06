@@ -289,6 +289,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     配置のファイルが壊れていたら、何も描かずに LayoutError。
     """
     lay = prepare_layout(cfg)
+    power.log("layout ready")
     image = load_image(cfg)
     face.load_fonts(cfg)
     power.log("loaded (image %s)" % image)
@@ -590,6 +591,7 @@ def settings(cfg):
         power.log("settings")
         face.weather_cache = weather.load() if cfg.get("weather", True) else None
         face.set_rotation(False)
+        power.log("settings: weather loaded")
         broken = None
         try:
             prepare_layout(cfg)
