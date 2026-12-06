@@ -95,11 +95,12 @@ def log_error(e):
     power.log("error: " + " / ".join(x.strip() for x in buf.getvalue().strip().split("\n")[-2:]))
 
 
-def start_weather(cfg):
+def start_weather(cfg, later=False):
     """残してある天気を face に渡し、取り直す時なら BLE のアドバタイズを始めておく。
 
     microSD を読むので、描き始める前に呼ぶ。取り直すときは weather.begin() の結果を返す
     （描き終わってから finish_weather() に渡す）。取り直さないなら None。
+    later なら BLE はまだ始めずに "later" を返す（描き終わってから begin_weather() で始める）。
     """
     face.weather_cache = None
     if not cfg.get("weather", True):
@@ -108,11 +109,17 @@ def start_weather(cfg):
         cache = weather.load()
         face.weather_cache = cache
         if weather.due(cache) and weather.configured():
-            power.log("weather: ble start")
-            return weather.begin(power.log)
+            if later:
+                return "later"
+            return begin_weather()
     except Exception as e:  # noqa: BLE001  天気が取れなくても時計は描く
         log_error(e)
     return None
+
+
+def begin_weather():
+    power.log("weather: ble start")
+    return weather.begin(power.log)
 
 
 def finish_weather(cfg, handle, f, image, known_all):
@@ -233,9 +240,13 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             prev = face.Frame(cfg, last[0], last[1], last[2], last[3], last[4])
     known = False
     known_all = False  # この起動で画面全体を描いたか
+    # 時計セイバーモード・設定画面から始めたとき（人が待っている）は、天気の BLE を描き終わってから
+    # 始める。描いている間に BLE が動くと、背景の展開などが遅くなる（1.0 秒が 1.5 秒になっていた）
+    ble_later = clean
     while True:
         power.feed()
-        ble = start_weather(cfg)  # BLE はアドバタイズだけ始めて、時計は待たずに描く
+        ble = start_weather(cfg, ble_later)  # BLE はアドバタイズだけ始めて、時計は待たずに描く
+        ble_later = False
         start, end = window(cfg, usb)
         try:
             f = face.Frame(cfg, start, end, usb)
@@ -263,6 +274,8 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
         except Exception as e:  # noqa: BLE001  描けなくても、眠らずに電池を使い切らないように
             log_error(e)
             prev = None
+        if ble == "later":
+            ble = begin_weather()  # 書き換わるのを待つ間に、スマホがつないでくる
         time.sleep_ms(REFRESH_WAIT_MS)
         if ble is not None:
             power.feed()
