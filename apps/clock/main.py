@@ -44,9 +44,11 @@ def load_image(cfg):
     path = cfg.get("background")
     if not path:
         return None
+    t = time.ticks_ms()
     try:
-        with open(path, "rb") as f:
-            return f.read()
+        data = C.read_file(path)
+        power.log("image read: %d bytes, %d ms" % (len(data), time.ticks_diff(time.ticks_ms(), t)))
+        return data
     except OSError as e:
         print("clock: background:", path, e)
         return None
@@ -455,6 +457,7 @@ def pick_background(cfg):
     if i is not None:
         cfg["background"] = paths[i]
         C.save(cfg)
+        power.log("background saved")
 
 
 def sync_time():
@@ -534,6 +537,7 @@ def settings(cfg):
             status.append("背景を BMP にすると速く描けます（画像の変換ページ）")
         if broken is not None:
             status.append("配置が壊れています（時計を始めると詳しく出ます）")
+        power.log("menu")
         i = ui.menu("時計", status, [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
         clean = False
         if i is None:

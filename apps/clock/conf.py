@@ -102,6 +102,24 @@ def images():
     return result
 
 
+def read_file(path):
+    """ファイルの中身を bytearray で読む。読めなければ OSError。
+
+    f.read() は大きさを知らないまま少しずつ読み、そのたびに入れ物を伸ばし直すので、
+    数百 KB の画像だととても遅い（メモリも細切れになる）。大きさを調べて、一度に読む。
+    """
+    import gc
+
+    size = os.stat(path)[6]
+    gc.collect()  # 前の画像などを手放してから、まとまった大きさを取る
+    buf = bytearray(size)
+    with open(path, "rb") as f:
+        n = f.readinto(buf)
+    if n is not None and n < size:
+        buf = buf[:n]
+    return buf
+
+
 def image_fast(path):
     """背景が無いか、速く描ける形式（BMP）なら True。
 

@@ -870,8 +870,7 @@ def load_fonts(cfg):
     for key in want:
         if key not in _font_data:
             try:
-                with open("fonts/%s-%d.vlw" % key, "rb") as fp:
-                    _font_data[key] = fp.read()
+                _font_data[key] = C.read_file("fonts/%s-%d.vlw" % key)
             except OSError as e:
                 print("clock: font:", key, e)
 
