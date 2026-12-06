@@ -92,6 +92,10 @@ class Game:
         """マス i の 4 辺を全部×にする（1 手）。変わったら True。"""
         return self.change([(e, CROSS) for e in self.cell_edges[i]])
 
+    def cross_rest(self, i):
+        """マス i の線を引いていない辺を全部×にする（1 手）。変わったら True。"""
+        return self.change([(e, CROSS) for e in self.cell_edges[i] if self.edges[e] == EMPTY])
+
     def put(self, e, s, undo):
         """なぞって線を引く・消す。まとめて 1 手にするため、元の状態を undo に足す。"""
         if self.edges[e] == s:
