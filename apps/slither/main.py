@@ -346,10 +346,11 @@ class App:
                     return k
             return None
 
-        # 「前の面」と「次の面」の間に「画面をきれいにする」ボタンを置く
-        nav_w = (draw.W - 16 * 2 - 16 * 2 - gfx.CLEAN_W) // 2
-        clean_x = 16 + nav_w + 16
-        next_x = clean_x + gfx.CLEAN_W + 16
+        # 「前の面」「一覧」「画面をきれいにする」「次の面」を並べる
+        nav_w = (draw.W - 16 * 2 - 12 * 3 - gfx.CLEAN_W) // 3
+        list_x = 16 + nav_w + 12
+        clean_x = list_x + nav_w + 12
+        next_x = clean_x + gfx.CLEAN_W + 12
 
         def draw_all():
             lcd = M5.Lcd
@@ -357,13 +358,14 @@ class App:
             lcd.startWrite()
             try:
                 lcd.fillScreen(draw.BG)
-                draw.header("一覧", title)
+                draw.header("終了", title)
                 board.draw_all(looks())
                 draw_status()
                 if i > 0:
                     draw.arrow_button(16, draw.NAV_Y, nav_w, draw.NAV_H, True, "前の面")
                 if i < len(lv) - 1:
                     draw.arrow_button(next_x, draw.NAV_Y, nav_w, draw.NAV_H, False, "次の面")
+                draw.button(list_x, draw.NAV_Y, nav_w, draw.NAV_H, "一覧")
                 gfx.clean_button(clean_x, draw.NAV_Y, gfx.CLEAN_W, draw.NAV_H)
                 draw_tools()
             finally:
@@ -541,6 +543,9 @@ class App:
                     ctx["msg"] = status_msg()
                 else:
                     if draw.hit(x, y, 8, 8, 116, draw.HDR - 16):
+                        keep()
+                        self.leave()
+                    if draw.hit(x, y, list_x, draw.NAV_Y, nav_w, draw.NAV_H):
                         keep()
                         return "list", i
                     if draw.hit(x, y, *draw.POWER):
