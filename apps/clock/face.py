@@ -13,6 +13,7 @@
 # 画面は M5.Lcd に直接描き、startWrite() から endWrite() までを 1 回の書き換えにする。
 
 import math
+import time
 
 import M5
 from launcher import gfx
@@ -596,15 +597,18 @@ def _background(lay, look, x, y, w, h, g=None):
 
     g にキャンバスを渡すと、その (0, 0) を画面の (x, y) として描く。
     """
-    ox, oy = (x, y) if g is not None else (0, 0)
+    canvas = g is not None
+    ox, oy = (x, y) if canvas else (0, 0)
     g = g or M5.Lcd
-    crumb("bg: fill %s" % ("canvas" if ox or oy else "lcd"))
+    crumb("bg: fill %s" % ("canvas" if canvas else "lcd"))
     g.fillRect(x - ox, y - oy, w, h, WHITE)
     if look.image:
-        crumb("bg: image %s" % ("canvas" if ox or oy else "lcd"))
+        crumb("bg: image %s" % ("canvas" if canvas else "lcd"))
         try:
             # 画像の (x, y) から w x h だけを、(x, y) に描く
+            t = time.ticks_ms()
             g.drawImage(look.image, x - ox, y - oy, w, h, x, y)
+            crumb("bg: image done %d ms" % time.ticks_diff(time.ticks_ms(), t))
         except Exception as e:  # noqa: BLE001  壊れた画像なら白いまま
             note("image: %r" % e)
             look.image = None
@@ -810,11 +814,19 @@ from words import phrase  # noqa: E402  言い回しは words.py（フォント�
 
 # 言葉の字体。"builtin" は内蔵の 24 ドットのフォント（倍率で大きくする）、それ以外は
 # fonts/ の VLW（tools/make_clock_fonts.py で作る、言い回しに出る字だけを入れたもの）。
-# VLW と字体の一覧は microSD から読むので、描き始める前に load_fonts() で読んでおくこと
-# （画面の書き込み中に microSD を読むと、同じ SPI バスなので固まる）。
+#
+# 言葉の欄は、なめらかなフォントの縁を背景になじませるためキャンバスに描いてから画面へ送る。
+# キャンバスは画面の書き込みを始める前（prepare_words）に描き上げておく。キャンバスへの描画は、
+# 画面と違って microSD を読む間に画面の書き込みを止めないので、画面の書き込み中に microSD の
+# 背景やフォントを読ませると SPI バスを取り合って固まる。
+# VLW は Python で読まず、パスを渡して M5GFX に読ませる（数百 KB の中身を Python のメモリに
+# 置くと、メモリの片付けが 1 回 1 秒以上かかるようになり、何をしても遅くなる）。
+# M5GFX はキャンバスごとにフォントのファイルを開いたまま持つので、キャンバスは 1 つを使い回し、
+# setFont で開き直す（setFont は前のファイルを閉じる。loadFont は閉じない）。
 
 _font_list = None
-_font_data = {}  # (id, 大きさ) -> VLW の中身
+_font_paths = {}  # (id, 大きさ) -> VLW のパス（load_fonts で、あるものだけ入れる）
+_canvas = None  # 言葉の欄のキャンバス（使い回す）
 
 
 def font_list_builtin():
@@ -853,27 +865,26 @@ def _font_sizes(fid):
 
 
 def load_fonts(cfg):
-    """言葉の表示で使う VLW を読んでおく（使わないものは手放す）。"""
-    import gc
+    """言葉の表示で使う VLW のパスを調べておく（中身は読まない）。microSD を見るので、描き始める前に呼ぶ。"""
+    import os
+    import launcher
 
-    # 字体の一覧も microSD から読むので、ここで読んでおく。画面の書き込み中（_draw_words）に
-    # 初めて読むと、microSD と画面が同じ SPI バスなので固まる（アラームで起きた直後に固まっていた）
+    # 字体の一覧も microSD から読むので、ここで読んでおく
     font_list()
     fid = cfg.get("words_font") or "builtin"
-    want = set()
-    if L.kind_of(cfg.get("layout") or "") == "words" and fid != "builtin":
-        want = {(fid, size) for size in _font_sizes(fid)}
-    for key in list(_font_data):
-        if key not in want:
-            del _font_data[key]
-    gc.collect()
-    for key in want:
-        if key not in _font_data:
-            try:
-                with open("fonts/%s-%d.vlw" % key, "rb") as fp:
-                    _font_data[key] = fp.read()
-            except OSError as e:
-                print("clock: font:", key, e)
+    _font_paths.clear()
+    if L.kind_of(cfg.get("layout") or "") != "words" or fid == "builtin":
+        return
+    # M5GFX はパスに "flash" があれば内蔵フラッシュ、"sd" があれば microSD として開くので、
+    # 相対パスではなく、アプリのフォルダからのパスにする
+    base = (launcher.app_dir() or "/sd/apps/clock") + "/fonts/"
+    for size in _font_sizes(fid):
+        path = "%s%s-%d.vlw" % (base, fid, size)
+        try:
+            os.stat(path)
+            _font_paths[(fid, size)] = path
+        except OSError as e:
+            print("clock: font:", path, e)
 
 
 def _words_font(g, fid, size):
@@ -882,85 +893,115 @@ def _words_font(g, fid, size):
         g.setFont(_font("EFontJA24"))
         g.setTextSize(size // 24)
         return True
-    data = _font_data.get((fid, size))
-    if data is None:
+    path = _font_paths.get((fid, size))
+    if path is None:
         return False
     g.setTextSize(1)
-    return bool(g.loadFont(data))
+    g.setFont(path)
+    return True
+
+
+def _words_canvas(w, h):
+    """言葉の欄のキャンバス（w x h）。作れなければ None。"""
+    global _canvas
+    if _canvas is not None and (_canvas.width() != w or _canvas.height() != h):
+        crumb("words: delete")
+        _canvas.delete()
+        _canvas = None
+    if _canvas is None:
+        try:
+            crumb("words: newCanvas %dx%d" % (w, h))
+            g = M5.Lcd.newCanvas(w, h, 16, True)
+            if g.width() != w or g.height() != h:
+                g.delete()
+                raise MemoryError("canvas")
+            _canvas = g
+        except Exception as e:  # noqa: BLE001
+            note("words canvas: %r" % e)
+            return None
+    return _canvas
+
+
+def prepare_words(f, look):
+    """言葉の欄をキャンバスに描き上げておく（画面の書き込みを始める前に呼ぶ）。
+
+    描けたら look.words_canvas にキャンバスを入れ、_draw_words は送るだけにする。
+    """
+    look.words_canvas = None
+    if kind(f.lay) != "words":
+        return
+    d = f.lay["words"]
+    g = _words_canvas(d["w"], d["h"])
+    if g is None:
+        return
+    try:
+        _background(f.lay, look, d["x"], d["y"], d["w"], d["h"], g)
+        _words_text(f, look, g, look.words_font, d["x"], d["y"])
+        look.words_canvas = g
+    except Exception as e:  # noqa: BLE001  描けなければ、内蔵の字で画面に直接描く
+        note("words prepare: %r" % e)
 
 
 def _draw_words(f, look):
-    """言葉の欄。なめらかなフォントの縁を背景になじませるため、キャンバスに描いてから送る。"""
+    """言葉の欄。prepare_words で描き上げたキャンバスを送る。無ければ内蔵の字で画面に直接描く。"""
+    d = f.lay["words"]
+    g = getattr(look, "words_canvas", None)
+    if g is not None:
+        crumb("words: push")
+        g.push(d["x"], d["y"])
+        return
+    _words_text(f, look, M5.Lcd, "builtin", 0, 0)
+    M5.Lcd.setFont(_font("EFontJA24"))
+
+
+def _words_text(f, look, tg, fid, ox, oy):
+    """言葉を tg に描く。tg の (0, 0) を画面の (ox, oy) として描く。"""
     d = f.lay["words"]
     x, y, w, h, align = d["x"], d["y"], d["w"], d["h"], d["align"]
     lines = phrase(f.hour, f.minute, f.width)
-    g = None
-    try:
-        crumb("words: newCanvas %dx%d" % (w, h))
-        g = M5.Lcd.newCanvas(w, h, 16, True)
-        if g.width() != w or g.height() != h:
-            raise MemoryError("canvas")
-    except Exception as e:  # noqa: BLE001  キャンバスを作れなければ、内蔵の字で画面に直接描く
-        note("words canvas: %r" % e)
-        g = None
-    try:
-        fid = look.words_font if g is not None else "builtin"
-        tg = g or M5.Lcd
-        ox, oy = (x, y) if g is not None else (0, 0)
-        if g is not None:
-            _background(f.lay, look, x, y, w, h, g)
+    # 設定の「白抜き」は配置の色より優先する
+    fg, bg = (WHITE, BLACK) if look.words_white else (d["color"], _halo_color(d["color"]))
+    if look.words_white and (look.plate or not look.image):
+        tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, BLACK)  # 白抜き: 黒い板に白い字
+    elif look.plate and not f.lay["band"]:
+        tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, WHITE)
+    halo = look.halo  # 背景画像に直接描くときは、字のまわりを地の色で縁取る
+    crumb("words: font")
 
-        # 設定の「白抜き」は配置の色より優先する
-        fg, bg = (WHITE, BLACK) if look.words_white else (d["color"], _halo_color(d["color"]))
-        if look.words_white and (look.plate or not look.image):
-            tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, BLACK)  # 白抜き: 黒い板に白い字
-        elif look.plate and not f.lay["band"]:
-            tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, WHITE)
-        halo = look.halo  # 背景画像に直接描くときは、字のまわりを地の色で縁取る
-        crumb("words: font")
-
-        # 欄に収まるいちばん大きい字にする
-        limit = d["size"]
-        sizes = sorted((s for s in _font_sizes(fid) if s <= limit), reverse=True) or [min(_font_sizes(fid))]
-        chosen = None
-        for size in sizes:
-            if not _words_font(tg, fid, size):
-                continue
-            lh = tg.fontHeight()
-            gap = size // 3
-            tw = max(tg.textWidth(ln) for ln in lines)
-            chosen = (size, lh, gap)
-            if tw <= w - 24 and lh * len(lines) + gap * (len(lines) - 1) <= h - 16:
-                break
-        if chosen is None:  # VLW が読めなかった
-            fid = "builtin"
-            _words_font(tg, fid, 24)
-            chosen = (24, tg.fontHeight(), 8)
-        size, lh, gap = chosen
-        crumb("words: text %d" % size)
-        ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
-        for ln in lines:
-            tw = tg.textWidth(ln)
-            tx = x + 12 if align == "l" else (x + w - 12 - tw if align == "r" else x + (w - tw) // 2)
-            if halo:
-                sp = max(2, size // 24)
-                tg.setTextColor(bg, bg)
-                for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
-                    tg.drawString(ln, tx - ox + dx, ty - oy + dy)
-            tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
-            tg.drawString(ln, tx - ox, ty - oy)
-            ty += lh + gap
-        tg.setTextSize(1)
-        if g is not None:
-            g.unloadFont()
-            crumb("words: push")
-            g.push(x, y)
-        else:
-            M5.Lcd.setFont(_font("EFontJA24"))
-    finally:
-        if g is not None:
-            crumb("words: delete")
-            g.delete()  # 途中で例外になっても、キャンバスの領域を返す
+    # 欄に収まるいちばん大きい字にする
+    limit = d["size"]
+    sizes = sorted((s for s in _font_sizes(fid) if s <= limit), reverse=True) or [min(_font_sizes(fid))]
+    chosen = None
+    for size in sizes:
+        if not _words_font(tg, fid, size):
+            continue
+        lh = tg.fontHeight()
+        gap = size // 3
+        tw = max(tg.textWidth(ln) for ln in lines)
+        chosen = (size, lh, gap)
+        if tw <= w - 24 and lh * len(lines) + gap * (len(lines) - 1) <= h - 16:
+            break
+    if chosen is None:  # VLW が使えなかった
+        fid = "builtin"
+        _words_font(tg, fid, 24)
+        chosen = (24, tg.fontHeight(), 8)
+    size, lh, gap = chosen
+    crumb("words: text %d" % size)
+    ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
+    for ln in lines:
+        tw = tg.textWidth(ln)
+        tx = x + 12 if align == "l" else (x + w - 12 - tw if align == "r" else x + (w - tw) // 2)
+        if halo:
+            sp = max(2, size // 24)
+            tg.setTextColor(bg, bg)
+            for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
+                tg.drawString(ln, tx - ox + dx, ty - oy + dy)
+        tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
+        tg.drawString(ln, tx - ox, ty - oy)
+        ty += lh + gap
+    tg.setTextSize(1)
+    if tg is not M5.Lcd:
+        tg.unloadFont()
 
 
 def _draw_date(f, look):
@@ -1085,12 +1126,13 @@ def _begin(f, mode):
 def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None):
     """start〜end（UTC の秒）の時計を、画面全体に描く。
 
-    image は背景画像の中身（bytes）。microSD は画面と同じ SPI バスにあり、startWrite() 中に
-    読むと止まるので、呼ぶ前に読んでおくこと。overlay は描き終わる前に呼ぶ関数（設定画面の
+    image は背景画像のパス（M5GFX の drawImage がファイルから直接描く。main.load_image）。
+    overlay は描き終わる前に呼ぶ関数（設定画面の
     ボタンなど）。描いた Frame を返す。
     """
     f = Frame(cfg, start, end, usb)
     look = _Look(cfg, image)
+    prepare_words(f, look)  # microSD を読むことがあるので、画面の書き込みを始める前に
     _begin(f, mode)
     lcd = M5.Lcd
     try:
@@ -1119,6 +1161,8 @@ def render_part(cfg, f, image, name, box, mode):
     """
     look = _Look(cfg, image)
     crumb("part %s: begin" % name)
+    if name == "words":
+        prepare_words(f, look)  # 画面の書き込みを始める前に
     _begin(f, mode)
     try:
         x, y, w, h = box

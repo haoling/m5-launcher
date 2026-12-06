@@ -247,10 +247,20 @@ def forget():
 
 
 def _sig(data):
-    h = 5381
-    for b in data:
-        h = (h * 33 + b) & 0xFFFFFFF
-    return h
+    """ファイルの印。中身が変わったかを見るだけ（前に描いた絵を描き直せるか。main.run_clock）。
+
+    Python で 1 バイトずつ回すと 16 KB で時間がかかる（アラームで起きるたびに読む）ので、
+    C で書かれた crc32 を使う。無ければ Python で回す。
+    """
+    try:
+        import binascii
+
+        return binascii.crc32(data) & 0xFFFFFFF
+    except (ImportError, AttributeError):
+        h = 5381
+        for b in data:
+            h = (h * 33 + b) & 0xFFFFFFF
+        return h
 
 
 def _shown(path):

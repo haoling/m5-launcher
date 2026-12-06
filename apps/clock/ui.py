@@ -139,7 +139,10 @@ def full_refresh():
         lcd.startWrite()
         lcd.fillScreen(color)
         lcd.endWrite()
-        time.sleep_ms(600)
+        if color == BLACK:
+            time.sleep_ms(600)
+    # 白の後は待たない。次に画面へ書くときに M5GFX が書き換えの終わりを待つので、その間に
+    # 次の絵の支度（時計のキャンバスなど）を進められる
 
 
 def menu(title, status, items, timeout_ms, clean=False):

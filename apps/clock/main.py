@@ -20,6 +20,7 @@
 # 配置は microSD の /config/clock_layouts.json から読む（layouts.py）。ファイルか選んでいる配置が
 # 壊れていたら、エラーを出して設定画面に戻る。
 
+import os
 import time
 
 import M5
@@ -39,17 +40,36 @@ MENU_TIMEOUT_MS = 90000
 REFRESH_WAIT_MS = 1800  # 描き換えが終わる前に電源を切ると、画面が中途半端に残る
 
 
+# 背景画像は Python で読まず、パスを M5GFX の drawImage に渡してファイルから直接描かせる。
+# 500 KB ほどの画像を Python のメモリに読むと、確保とメモリの片付け（1 回 1 秒ほど）が何度も走り、
+# 読むのにも数秒かかっていた（その後もしばらく何をしても遅くなる）。
+# M5GFX は microSD を読む間は画面の書き込みを止めるので、画面に描いている最中でも読める
+# （言葉の欄のキャンバスは止めないので、画面の書き込みの前に描く。face.prepare_words）。
+
+# 前の版が内蔵フラッシュに置いていた背景の写し（microSD から直接描いても速さはほぼ同じだったのでやめた）
+OLD_CACHE = ("/flash/clock_bg.key", "/flash/clock_bg.img", "/flash/clock_bg.bmp", "/flash/clock_bg.jpg",
+             "/flash/clock_bg.png")
+
+
+def drop_old_cache():
+    for p in OLD_CACHE:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
 def load_image(cfg):
-    """背景画像の中身。microSD は画面と同じ SPI バスなので、描き始める前に読む。"""
+    """描くときに drawImage へ渡す背景画像のパス。無いか見つからなければ None。"""
     path = cfg.get("background")
     if not path:
         return None
     try:
-        with open(path, "rb") as f:
-            return f.read()
+        os.stat(path)
     except OSError as e:
         print("clock: background:", path, e)
         return None
+    return path
 
 
 def window(cfg, usb):
@@ -75,11 +95,12 @@ def log_error(e):
     power.log("error: " + " / ".join(x.strip() for x in buf.getvalue().strip().split("\n")[-2:]))
 
 
-def start_weather(cfg):
+def start_weather(cfg, later=False):
     """残してある天気を face に渡し、取り直す時なら BLE のアドバタイズを始めておく。
 
     microSD を読むので、描き始める前に呼ぶ。取り直すときは weather.begin() の結果を返す
     （描き終わってから finish_weather() に渡す）。取り直さないなら None。
+    later なら BLE はまだ始めずに "later" を返す（描き終わってから begin_weather() で始める）。
     """
     face.weather_cache = None
     if not cfg.get("weather", True):
@@ -88,11 +109,17 @@ def start_weather(cfg):
         cache = weather.load()
         face.weather_cache = cache
         if weather.due(cache) and weather.configured():
-            power.log("weather: ble start")
-            return weather.begin(power.log)
+            if later:
+                return "later"
+            return begin_weather()
     except Exception as e:  # noqa: BLE001  天気が取れなくても時計は描く
         log_error(e)
     return None
+
+
+def begin_weather():
+    power.log("weather: ble start")
+    return weather.begin(power.log)
 
 
 def finish_weather(cfg, handle, f, image, known_all):
@@ -192,13 +219,15 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     """時計を描いて電源を切る。USB 給電中なら起きたまま描き直し、触られたら戻る。
 
     wake はアラームで電源が入ったとき True（前回描いた絵が画面に残っている）。
-    clean なら、最初に描く前に画面全体を点滅させて残像を消す（設定画面から戻ったとき）。
+    clean なら、まず前の画面の上にそのまま描いてから、もう一度描き直して残像を消す
+    （設定画面・時計セイバーモードから始めたとき。時計になったことをすぐ見せるため）。
     配置のファイルが壊れていたら、何も描かずに LayoutError。
     """
     lay = prepare_layout(cfg)
+    power.log("layout ready")
     image = load_image(cfg)
     face.load_fonts(cfg)
-    power.log("loaded (image %d bytes)" % (len(image) if image else 0))
+    power.log("loaded (image %s)" % image)
     soft = cfg.get("refresh") != "full"
     # 画面に出ている絵。点滅を減らすときは、変わるところ（文字盤のまわり・電池の行）だけを
     # 書き換える。電子ペーパーの制御チップ（IT8951）は電源を切ると今の画面を忘れるので、
@@ -212,9 +241,13 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             prev = face.Frame(cfg, last[0], last[1], last[2], last[3], last[4])
     known = False
     known_all = False  # この起動で画面全体を描いたか
+    # 時計セイバーモード・設定画面から始めたとき（人が待っている）は、天気の BLE を描き終わってから
+    # 始める。描いている間に BLE が動くと、背景の展開などが遅くなる（1.0 秒が 1.5 秒になっていた）
+    ble_later = clean
     while True:
         power.feed()
-        ble = start_weather(cfg)  # BLE はアドバタイズだけ始めて、時計は待たずに描く
+        ble = start_weather(cfg, ble_later)  # BLE はアドバタイズだけ始めて、時計は待たずに描く
+        ble_later = False
         start, end = window(cfg, usb)
         try:
             f = face.Frame(cfg, start, end, usb)
@@ -222,10 +255,13 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             if not soft or prev is None or f.day != prev.day:
                 # 初めて・設定を変えた後・日付が変わったときは、画面全体をきれいに描く
                 if clean:
-                    face.set_rotation(f.lay["land"])
-                    ui.full_refresh()
+                    # まず前の画面（ランチャーなど）の上にそのまま描いて、時計になったことをすぐ見せる。
+                    # そのあともう一度同じ絵を quality（GC16）で描き直して、前の画面の残像を消す。
+                    # 黒→白に塗ってから描き直すと、描いている 3 秒ほどの間、画面が白いままになる。
+                    # 同じ絵を描き直すなら、描いている間は今の絵が見えたままで、最後に一度ちらつくだけ
+                    face.render(cfg, start, end, image, usb, "quality")
+                    power.log("drawn (first)")
                     clean = False
-                    power.log("cleaned")
                 f = face.render(cfg, start, end, image, usb, "quality")
                 known_all = True
             else:
@@ -242,6 +278,8 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
         except Exception as e:  # noqa: BLE001  描けなくても、眠らずに電池を使い切らないように
             log_error(e)
             prev = None
+        if ble == "later":
+            ble = begin_weather()  # 書き換わるのを待つ間に、スマホがつないでくる
         time.sleep_ms(REFRESH_WAIT_MS)
         if ble is not None:
             power.feed()
@@ -431,7 +469,6 @@ def pick_background(cfg):
         con.print("")
         con.print("JPEG（ベースライン）・PNG・BMP を /clock に置いてください。")
         con.print("縦の配置なら 540x960、横向きなら 960x540 の大きさにします（左上に合わせて描きます）。")
-        con.print("BMP（8 ビットのグレー）がいちばん速く描けます。Pages の画像の変換ページで作れます。")
         con.print("受け取り箱で送るときは、送り先のフォルダを clock にします。")
         con.print("")
         con.print("触るとメニューに戻ります")
@@ -455,6 +492,7 @@ def pick_background(cfg):
     if i is not None:
         cfg["background"] = paths[i]
         C.save(cfg)
+        power.log("background saved")
 
 
 def sync_time():
@@ -491,13 +529,16 @@ def settings(cfg):
     clean = True  # 時計から開いたときは、画面全体を点滅させて残像を消してからメニューを描く
     while True:
         # 配置などを選ぶときに描いて見せる時計にも、残してある天気を出す
+        power.log("settings")
         face.weather_cache = weather.load() if cfg.get("weather", True) else None
         face.set_rotation(False)
+        power.log("settings: weather loaded")
         broken = None
         try:
             prepare_layout(cfg)
         except L.LayoutError as e:
             broken = e
+        power.log("settings: layout ready")
         style = L.kind_of(cfg["layout"]) or "analog"
         words = style == "words"
         saver = saver_on()
@@ -530,10 +571,9 @@ def settings(cfg):
             status.append(ws)
         if saver:
             status.append("時計セイバーモード中（電源ボタンで時計）")
-        if not C.image_fast(cfg.get("background")):
-            status.append("背景を BMP にすると速く描けます（画像の変換ページ）")
         if broken is not None:
             status.append("配置が壊れています（時計を始めると詳しく出ます）")
+        power.log("menu")
         i = ui.menu("時計", status, [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
         clean = False
         if i is None:
@@ -597,6 +637,7 @@ def main():
         # 無いか空なら、内蔵の配置を書き出す。
         # アラームで起きたときは microSD に触らないよう、ランチャーから起動したときだけ
         C.make_image_dir()
+        drop_old_cache()
         L.ensure(power.log)
     cfg = C.load()
     usb = False
