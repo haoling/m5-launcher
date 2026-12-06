@@ -8,6 +8,7 @@
 #   辺を 1 回触ると線、もう 1 回で×（線を引かない印）、もう 1 回で空に戻る。
 #   点から点へなぞると線を引く（線の上からなぞり始めると消す）。
 #   0 のマスを長押しすると、そのマスの 4 辺を全部×にする。
+#   おたすけが入のときは、線の数が数字と合ったマスを長押しすると、残りの辺を×にする。
 #   ダイヤルを押し込むと 1 手戻す。
 #
 # ステージは levels.bin（tools/make_slither_levels.py で作る。答えが 1 つで、推理だけで解けるもの）。
@@ -40,7 +41,7 @@ RULES = (
     "ダイヤルを押し込むと 1 手戻します。",
     "",
     "数字に合わなくなったマスは数字を白黒反転し、枝分かれや行き止まりになった点は丸で囲みます。",
-    "おたすけ: 入にすると、線の数が合ったマスの数字を薄くします。",
+    "おたすけ: 入にすると、線の数が合ったマスの数字を薄くします。そのマスを長押しすると、残りの辺を×にします。",
     "ヒント: 間違った線や×、次に線が入る辺を灰色で示します。",
 )
 
@@ -443,13 +444,16 @@ class App:
         while True:
             ev = self.inp.poll()
             # 長押し: 0 のマスを動かさずに触り続けたら、4 辺を全部×にする
+            # （おたすけが入なら、線の数が数字と合ったマスの残りの辺を×にする）
             if (down is not None and drag is None and self.inp.touching
                     and abs(self.inp.last[0] - down[0]) <= slop and abs(self.inp.last[1] - down[1]) <= slop
                     and time.ticks_diff(time.ticks_ms(), down_ms) > LONG_MS):
                 ci = board.cell_at(*down)
-                if ci is not None and g.clues[ci] == 0:
+                k = g.clues[ci] if ci is not None else None
+                rest = st.assist and k and g.cell_count(ci)[0] == k
+                if k == 0 or rest:
                     down = None  # 指を離したときに、触った扱いにしない
-                    if g.cross_cell(ci):
+                    if g.cross_rest(ci) if rest else g.cross_cell(ci):
                         dirty = True
                         ctx["hint"] = None
                         ctx["msg"] = status_msg()
