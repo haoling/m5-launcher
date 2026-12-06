@@ -78,7 +78,7 @@ def _cached(key):
 
 
 def _drop_cache():
-    for p in [CACHE_KEY] + [CACHE + e for e in CACHE_EXTS]:
+    for p in [CACHE_KEY, CACHE + ".img"] + [CACHE + e for e in CACHE_EXTS]:  # .img は前の版の写し
         try:
             os.remove(p)
         except OSError:
