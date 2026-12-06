@@ -102,5 +102,14 @@ def images():
     return result
 
 
+def image_fast(path):
+    """背景が無いか、速く描ける形式（BMP）なら True。
+
+    JPEG・PNG は描くたびに展開するので遅い（部分だけ書き換えるときも、前の絵と今の絵の 2 回、
+    画像を展開し直す）。BMP（8 ビットのグレー）は展開しないので速い。
+    """
+    return not path or path.lower().endswith(".bmp")
+
+
 def image_name(path):
     return path.rsplit("/", 1)[-1] if path else "なし"

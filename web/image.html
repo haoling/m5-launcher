@@ -34,13 +34,14 @@
 <main>
   <div class="page-head">
     <h1>画像の変換</h1>
-    <p>写真やイラストを端末の画面の大きさに切り抜いて、グレースケールのベースライン JPEG にします。リーダーで見る画像や、M5Paper の電源オフの画面に使えます。変換はこのブラウザの中だけで行います（「できたら」で端末を選んだときだけ、受け取り箱へ送ります）。</p>
+    <p>写真やイラストを端末の画面の大きさに切り抜いて、グレースケールのベースライン JPEG（または BMP）にします。リーダーで見る画像や、M5Paper の電源オフの画面・時計の背景に使えます。変換はこのブラウザの中だけで行います（「できたら」で端末を選んだときだけ、受け取り箱へ送ります）。</p>
     <details class="plain">
       <summary>くわしく</summary>
       <div class="body">
         <ul class="muted">
           <li>端末（M5GFX）はプログレッシブ JPEG を描けないので、必ずベースラインで書き出します。色の成分は持たない 1 成分のグレー JPEG なので、カラーの JPEG より小さく、端末での表示も速くなります。</li>
           <li>M5Paper の電源を切るときの画面（<code>/config/shutdown.jpg</code>）は、縦 540×960 で作ってください。</li>
+          <li>「BMP」は 8 ビットのグレーの BMP です。JPEG の数倍の大きさになりますが、端末で展開しなくてよいので速く描けます。時計の背景（<code>/clock/</code>）のように何度も描き直す画像に向いています（時計は電源を入れるたびに背景を描き直します）。</li>
         </ul>
       </div>
     </details>
@@ -78,8 +79,16 @@
         <div class="ctrl row"><input type="range" id="gamma" min="-100" max="100" value="0"> <span id="gammaLabel" class="muted"></span>
           <button class="btn sub small" id="gammaReset">戻す</button></div>
 
-        <div class="label">画質</div>
-        <div class="ctrl row"><input type="range" id="quality" min="30" max="100" value="85"> <span id="qualityLabel" class="muted"></span></div>
+        <div class="label">形式</div>
+        <div class="ctrl chips">
+          <label class="chip"><input type="radio" name="fmt" value="jpeg" checked> JPEG <small>小さい</small></label>
+          <label class="chip"><input type="radio" name="fmt" value="bmp"> BMP <small>描くのが速い・時計の背景向け</small></label>
+        </div>
+
+        <div id="qualityBox" class="contents">
+          <div class="label">画質</div>
+          <div class="ctrl row"><input type="range" id="quality" min="30" max="100" value="85"> <span id="qualityLabel" class="muted"></span></div>
+        </div>
 
         <div class="label">できたら</div>
         <div class="ctrl">
@@ -138,6 +147,7 @@
 
 <script type="module">
   import { encodeGrayJpeg, rgbaToGray } from "./grayjpeg.js";
+  import { encodeGrayBmp } from "./graybmp.js";
   import { loadDevices, sendFile } from "./inbox.js";
 
   const $ = (id) => document.getElementById(id);
@@ -174,6 +184,10 @@
   // 明るさのつまみ（-100〜100）をガンマにする。右に寄せるほど明るい
   const gamma = () => Math.pow(2, -$("gamma").value / 100);
   const quality = () => +$("quality").value;
+  const bmp = () => radio("fmt") === "bmp";
+  const ext = () => (bmp() ? ".bmp" : ".jpg");
+  /** ファイル名の拡張子を、選んでいる形式のものにする。 */
+  const withExt = (name) => name.replace(/\.(jpe?g|bmp)$/i, "") + ext();
 
   // ---------------------------------------------------------------- 描く
 
@@ -300,7 +314,7 @@
       }
       const it = {
         file, bmp, rot: 0, zoom: 1, cx: bmp.width / 2, cy: bmp.height / 2, alpha: hasAlpha(file),
-        name: file.name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "") + ".jpg",
+        name: file.name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "") + ext(),
       };
       const t = document.createElement("div");
       t.className = "thumb";
@@ -349,8 +363,10 @@
       try {
         const [W, H] = outSize(it);
         const { gray } = render(it, W, H, document.createElement("canvas"));
-        const blob = new Blob([encodeGrayJpeg(gray, W, H, quality())], { type: "image/jpeg" });
-        const name = /\.jpe?g$/i.test(it.name) ? it.name : it.name + ".jpg";
+        const blob = bmp()
+          ? new Blob([encodeGrayBmp(gray, W, H)], { type: "image/bmp" })
+          : new Blob([encodeGrayJpeg(gray, W, H, quality())], { type: "image/jpeg" });
+        const name = withExt(it.name);
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
         a.download = name;
@@ -476,10 +492,17 @@
     const g = +$("gamma").value;
     $("gammaLabel").textContent = g === 0 ? "そのまま" : g > 0 ? `明るく ${g}` : `暗く ${-g}`;
     $("qualityLabel").textContent = quality();
+    $("qualityBox").hidden = bmp();
     for (const it of items) if (it !== cur) drawThumb(it);
     redraw();
   }
   document.querySelectorAll("input[name=dev], input[name=orient], input[name=fit]").forEach((e) => e.addEventListener("change", refreshAll));
+  // 形式を変えたら、ファイル名の拡張子も変える
+  document.querySelectorAll("input[name=fmt]").forEach((e) => e.addEventListener("change", () => {
+    for (const it of items) it.name = withExt(it.name);
+    if (cur) $("name").value = cur.name;
+    refreshAll();
+  }));
   for (const id of ["cw", "ch", "gamma", "quality", "pad"]) $(id).addEventListener("input", refreshAll);
   $("gammaReset").addEventListener("click", () => { $("gamma").value = 0; refreshAll(); });
   refreshAll();
@@ -495,7 +518,7 @@
     const files = [...(ev.clipboardData?.files || [])];
     if (files.length) addFiles(files.map((f, i) => f.name && f.name !== "image.png" ? f : new File([f], `貼り付け${items.length + i + 1}.png`, { type: f.type })));
   });
-  window.m5image = { encodeGrayJpeg, items };
+  window.m5image = { encodeGrayJpeg, encodeGrayBmp, items };
 </script>
 </body>
 </html>

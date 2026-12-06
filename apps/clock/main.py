@@ -225,6 +225,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
                     face.set_rotation(f.lay["land"])
                     ui.full_refresh()
                     clean = False
+                    power.log("cleaned")
                 f = face.render(cfg, start, end, image, usb, "quality")
                 known_all = True
             else:
@@ -430,6 +431,7 @@ def pick_background(cfg):
         con.print("")
         con.print("JPEG（ベースライン）・PNG・BMP を /clock に置いてください。")
         con.print("縦の配置なら 540x960、横向きなら 960x540 の大きさにします（左上に合わせて描きます）。")
+        con.print("BMP（8 ビットのグレー）がいちばん速く描けます。Pages の画像の変換ページで作れます。")
         con.print("受け取り箱で送るときは、送り先のフォルダを clock にします。")
         con.print("")
         con.print("触るとメニューに戻ります")
@@ -528,6 +530,8 @@ def settings(cfg):
             status.append(ws)
         if saver:
             status.append("時計セイバーモード中（電源ボタンで時計）")
+        if not C.image_fast(cfg.get("background")):
+            status.append("背景を BMP にすると速く描けます（画像の変換ページ）")
         if broken is not None:
             status.append("配置が壊れています（時計を始めると詳しく出ます）")
         i = ui.menu("時計", status, [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
