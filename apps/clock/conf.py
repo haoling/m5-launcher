@@ -106,15 +106,14 @@ def read_file(path, log=None):
     """ファイルの中身を bytearray で読む。読めなければ OSError。
 
     f.read() は大きさを知らないまま少しずつ読み、そのたびに入れ物を伸ばし直すので、
-    数百 KB の画像だととても遅い（メモリも細切れになる）。大きさを調べて、一度に読む。
+    数百 KB だととても遅い（メモリも細切れになる）。大きさを調べて、一度に読む。
+    （gc.collect() はしない。メモリが多いと 1 回 1 秒ほどかかる。背景画像はここで読まない（main.py））
     log を渡すと、手順ごとにかかった時間を出す。
     """
-    import gc
     import time
 
     t0 = time.ticks_ms()
     size = os.stat(path)[6]
-    gc.collect()  # 前の画像などを手放してから、まとまった大きさを取る
     t1 = time.ticks_ms()
     buf = bytearray(size)
     t2 = time.ticks_ms()
@@ -124,7 +123,7 @@ def read_file(path, log=None):
         buf = buf[:n]
     if log:
         t3 = time.ticks_ms()
-        log("read %s: %d bytes (stat+gc %d ms, alloc %d ms, read %d ms)"
+        log("read %s: %d bytes (stat %d ms, alloc %d ms, read %d ms)"
             % (path, len(buf), time.ticks_diff(t1, t0), time.ticks_diff(t2, t1), time.ticks_diff(t3, t2)))
     return buf
 

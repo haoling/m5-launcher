@@ -1084,8 +1084,8 @@ def _begin(f, mode):
 def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None):
     """start〜end（UTC の秒）の時計を、画面全体に描く。
 
-    image は背景画像の中身（bytes）。microSD は画面と同じ SPI バスにあり、startWrite() 中に
-    読むと止まるので、呼ぶ前に読んでおくこと。overlay は描き終わる前に呼ぶ関数（設定画面の
+    image は背景画像のパス（M5GFX の drawImage がファイルから直接描く。main.load_image）か中身（bytes）。
+    overlay は描き終わる前に呼ぶ関数（設定画面の
     ボタンなど）。描いた Frame を返す。
     """
     f = Frame(cfg, start, end, usb)
