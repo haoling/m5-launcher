@@ -1126,7 +1126,7 @@ def _begin(f, mode):
 def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None):
     """start〜end（UTC の秒）の時計を、画面全体に描く。
 
-    image は背景画像のパス（M5GFX の drawImage がファイルから直接描く。main.load_image）か中身（bytes）。
+    image は背景画像のパス（M5GFX の drawImage がファイルから直接描く。main.load_image）。
     overlay は描き終わる前に呼ぶ関数（設定画面の
     ボタンなど）。描いた Frame を返す。
     """

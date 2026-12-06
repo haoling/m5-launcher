@@ -43,106 +43,33 @@ REFRESH_WAIT_MS = 1800  # 描き換えが終わる前に電源を切ると、画
 # 背景画像は Python で読まず、パスを M5GFX の drawImage に渡してファイルから直接描かせる。
 # 500 KB ほどの画像を Python のメモリに読むと、確保とメモリの片付け（1 回 1 秒ほど）が何度も走り、
 # 読むのにも数秒かかっていた（その後もしばらく何をしても遅くなる）。
-#
-# 時計に使う背景は、本体の内蔵フラッシュに一度だけ写しておき、そこから描く（microSD は画面と
-# 同じ SPI バスなので、描いている最中に読ませるのはできるだけ避ける。アラームで起きたときも
-# microSD に触らずに済む）。印のファイルに元の画像のパス・大きさ・更新時刻と写しのパスを書き、
-# 元の画像が変わっていたら写し直す。drawImage はパスの拡張子で形式を決めるので、写しも同じ拡張子にする。
-CACHE = "/flash/clock_bg"
-CACHE_KEY = "/flash/clock_bg.key"
-CACHE_EXTS = (".bmp", ".jpg", ".png")
-CACHE_SPARE = 256 * 1024  # 写した後も /flash にこれだけは空きを残す
+# M5GFX は microSD を読む間は画面の書き込みを止めるので、画面に描いている最中でも読める
+# （言葉の欄のキャンバスは止めないので、画面の書き込みの前に描く。face.prepare_words）。
+
+# 前の版が内蔵フラッシュに置いていた背景の写し（microSD から直接描いても速さはほぼ同じだったのでやめた）
+OLD_CACHE = ("/flash/clock_bg.key", "/flash/clock_bg.img", "/flash/clock_bg.bmp", "/flash/clock_bg.jpg",
+             "/flash/clock_bg.png")
 
 
-def _image_key(path):
-    st = os.stat(path)
-    return "%s|%d|%d" % (path, st[6], st[8])
-
-
-def _cache_path(path):
-    low = path.lower()
-    for ext in CACHE_EXTS:
-        if low.endswith(ext) or (ext == ".jpg" and low.endswith(".jpeg")):
-            return CACHE + ext
-    return None
-
-
-def _cached(key):
-    """印が key と同じなら写しのパス、違えば None。"""
-    try:
-        with open(CACHE_KEY) as f:
-            k, path = f.read().split("\n")[:2]
-    except (OSError, ValueError):
-        return None
-    return path if k == key else None
-
-
-def _drop_cache():
-    for p in [CACHE_KEY, CACHE + ".img"] + [CACHE + e for e in CACHE_EXTS]:  # .img は前の版の写し
+def drop_old_cache():
+    for p in OLD_CACHE:
         try:
             os.remove(p)
         except OSError:
             pass
 
 
-def store_image(path):
-    """背景画像 path を /flash に写して、写しのパスを返す。写せなければ None。
-
-    microSD を読むので、描き始める前に呼ぶこと。
-    """
-    try:
-        key = _image_key(path)
-    except OSError as e:
-        power.log("image cache: %s %s" % (path, e))
-        return None
-    dst = _cached(key)
-    if dst:
-        return dst
-    dst = _cache_path(path)
-    if dst is None:
-        return None
-    t = time.ticks_ms()
-    _drop_cache()
-    try:
-        size = os.stat(path)[6]
-        st = os.statvfs("/flash")
-        free = st[1] * st[4]  # 断片の大きさ × 使える数
-        if free < size + CACHE_SPARE:
-            power.log("image cache: no room on /flash (%d bytes free)" % free)
-            return None
-        buf = bytearray(32768)  # 小さく分けると /flash に書くのが遅い
-        mv = memoryview(buf)
-        with open(path, "rb") as src, open(dst, "wb") as out:
-            while True:
-                n = src.readinto(buf)
-                if not n:
-                    break
-                out.write(mv[:n])
-                power.feed()
-        with open(CACHE_KEY, "w") as f:
-            f.write(key + "\n" + dst)
-        power.log("image cache: stored %d bytes, %d ms" % (size, time.ticks_diff(time.ticks_ms(), t)))
-        return dst
-    except OSError as e:
-        power.log("image cache: %s" % e)
-        _drop_cache()
-        return None
-
-
-def load_image(cfg, store=True):
-    """描くときに drawImage へ渡す背景画像のパス。無ければ None。
-
-    /flash に写しがあればそのパス。無ければ store なら写して、写せなければ microSD のパス。
-    """
+def load_image(cfg):
+    """描くときに drawImage へ渡す背景画像のパス。無いか見つからなければ None。"""
     path = cfg.get("background")
     if not path:
         return None
     try:
-        key = _image_key(path)
+        os.stat(path)
     except OSError as e:
         print("clock: background:", path, e)
         return None
-    return _cached(key) or (store and store_image(path)) or path
+    return path
 
 
 def window(cfg, usb):
@@ -428,7 +355,7 @@ def pick_layout(cfg):
             show_layout_error(e)  # ファイルごと壊れている
         return
     start, end = window(cfg, False)
-    image = load_image(cfg, False)
+    image = load_image(cfg)
     index = ids.index(cfg["layout"]) if cfg["layout"] in ids else 0
 
     def show(i, overlay):
@@ -481,7 +408,7 @@ def pick_font(cfg):
     cur = cfg.get("words_font") or "builtin"
     index = ids.index(cur) if cur in ids else 0
     start, end = window(cfg, False)
-    image = load_image(cfg, False)
+    image = load_image(cfg)
     on_top = bar_on_top(cfg["layout"])
 
     def show(i, overlay):
@@ -525,7 +452,6 @@ def pick_background(cfg):
         con.print("")
         con.print("JPEG（ベースライン）・PNG・BMP を /clock に置いてください。")
         con.print("縦の配置なら 540x960、横向きなら 960x540 の大きさにします（左上に合わせて描きます）。")
-        con.print("BMP（8 ビットのグレー）がいちばん速く描けます。Pages の画像の変換ページで作れます。")
         con.print("受け取り箱で送るときは、送り先のフォルダを clock にします。")
         con.print("")
         con.print("触るとメニューに戻ります")
@@ -541,7 +467,7 @@ def pick_background(cfg):
     def show(i, overlay):
         c = dict(cfg)
         c["background"] = paths[i]
-        preview(c, start, end, load_image(c, False), overlay)
+        preview(c, start, end, load_image(c), overlay)
 
     on_top = bar_on_top(cfg["layout"])
     i = ui.pick(len(paths), index, show, lambda i: C.image_name(paths[i]), lambda i: on_top,
@@ -550,8 +476,6 @@ def pick_background(cfg):
         cfg["background"] = paths[i]
         C.save(cfg)
         power.log("background saved")
-        if paths[i]:
-            store_image(paths[i])  # 時計を始めるときに待たずに済むよう、ここで写しておく
 
 
 def sync_time():
@@ -630,8 +554,6 @@ def settings(cfg):
             status.append(ws)
         if saver:
             status.append("時計セイバーモード中（電源ボタンで時計）")
-        if not C.image_fast(cfg.get("background")):
-            status.append("背景を BMP にすると速く描けます（画像の変換ページ）")
         if broken is not None:
             status.append("配置が壊れています（時計を始めると詳しく出ます）")
         power.log("menu")
@@ -698,6 +620,7 @@ def main():
         # 無いか空なら、内蔵の配置を書き出す。
         # アラームで起きたときは microSD に触らないよう、ランチャーから起動したときだけ
         C.make_image_dir()
+        drop_old_cache()
         L.ensure(power.log)
     cfg = C.load()
     usb = False
