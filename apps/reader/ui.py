@@ -118,6 +118,17 @@ def page_gfx():
     return _page
 
 
+def release_page():
+    """page_gfx() のキャンバスを手放す（次に page_gfx() を呼ぶと作り直す）。"""
+    global _page
+    if _page is not None and _page is not M5.Lcd:
+        try:
+            _page.delete()
+        except Exception:  # noqa: BLE001
+            pass
+    _page = None
+
+
 def push_page():
     """page_gfx() に描いたページを画面に送る（begin() と end() の間で呼ぶ）。"""
     if _page is not None and _page is not M5.Lcd:
@@ -605,6 +616,9 @@ def power_off():
         except ImportError:
             _shutdown = None
         if _shutdown is not None:
+            # 時計セイバーモードなら、ランチャーは再起動せずにリーダーを抜けて時計を起動する。
+            # ページのキャンバス（1 MB ほど）を手放しておく（モジュールを手放しても残るため）
+            release_page()
             _shutdown()  # 戻ってこない（USB 給電中は眠って、ダイヤルで起きる）
     gfx.epd_mode("fastest")
     draw_power(True)

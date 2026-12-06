@@ -331,8 +331,8 @@ def start_saver(direct=False):
     見つかれば戻らない。
     direct なら再起動せず、アプリ（find_app の dict）を返す。呼んだ側は UI を抜けてから
     launch(app, resume=True) で起動する。再起動（ファームの起動・M5.begin・microSD）を
-    挟まない分だけ速い。ランチャーの画面からだけ使う（アプリの中からはメモリが足りなくなるので、
-    これまでどおり再起動する）。
+    挟まない分だけ速い。アプリの中からは、SaverStart で launch まで抜けてから起動する
+    （launch がアプリの読み込んだモジュールを手放してから起動するので、メモリは足りる）。
     """
     app_id = saver()
     if not app_id:
@@ -352,6 +352,19 @@ def start_saver(direct=False):
     set_resume(app_id)
     grove_flush()
     machine.reset()
+
+
+class SaverStart(BaseException):
+    """アプリの中で時計セイバーモードの電源ボタンが押された（args[0] はセイバーのアプリの dict）。
+
+    再起動せずにアプリを抜けて、launch() が続けてセイバーのアプリを起動する。アプリが
+    except Exception で受けてしまわないよう、SystemExit と同じく BaseException から作る。
+    """
+
+
+def in_app():
+    """アプリを実行している最中なら True（launch の中）。"""
+    return _current_app is not None
 
 
 def take_saver_start():
@@ -545,12 +558,14 @@ def launch(app, resume=False):
 
     d = app["dir"]
     entry = app["entry"]
+    before = set(sys.modules)
     sys.path.insert(0, d)
     os.chdir(d)
     if not resume:
         M5.Lcd.clear()
     gc.collect()
 
+    saver_app = None
     try:
         if entry.endswith(".py") and _exists(entry):
             with open(entry) as f:
@@ -561,6 +576,8 @@ def launch(app, resume=False):
             # .mpy は exec できないので、モジュールとして読み込む。配信元は main.py を main.mpy に
             # コンパイルして配るので（デバッグモードでなければ）、entry が .py でも .mpy を探す
             __import__(entry.rsplit(".", 1)[0])
+    except SaverStart as e:
+        saver_app = e.args[0]
     except KeyboardInterrupt:
         # REPL（mpremote など）から止めたときは、そのまま REPL に落とす
         raise
@@ -568,6 +585,21 @@ def launch(app, resume=False):
         pass
     except Exception as e:  # noqa: BLE001
         _show_error(app, e)
+    if saver_app is not None:
+        # アプリの中で時計セイバーモードの電源ボタンが押された。再起動せずに時計を起動する。
+        # アプリが読み込んだモジュールを手放す（名前もぶつかる。どのアプリも入口は main）
+        for name in list(sys.modules):
+            if name not in before:
+                del sys.modules[name]
+        try:
+            sys.path.remove(d)
+        except ValueError:
+            pass
+        _current_app = None
+        gc.collect()
+        print("launcher: saver from", app["id"], "without reset")
+        launch(saver_app, resume=True)
+        return
     home()
 
 
