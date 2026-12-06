@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grove ログ</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #222; display: flex; flex-direction: column; }
+  header { background: #2d3e50; color: #fff; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; }
+  #state { font-size: 13px; opacity: .9; flex: 1; }
+  #state.err { color: #ffb4b4; opacity: 1; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 16px; background: #e9edf2; font-size: 14px; }
+  .bar label { display: flex; gap: 4px; align-items: center; }
+  .bar .sp { flex: 1; }
+  button, .btn { font: inherit; font-size: 14px; padding: 4px 10px; border: 1px solid #b8c0cc; border-radius: 6px; background: #fff; cursor: pointer; color: #222; text-decoration: none; }
+  button:hover, .btn:hover { background: #eef2f7; }
+  input[type=search] { font: inherit; font-size: 14px; padding: 4px 8px; border: 1px solid #b8c0cc; border-radius: 6px; width: 12em; }
+  #log { flex: 1; overflow: auto; margin: 0; padding: 8px 12px; background: #111; color: #e8e8e8; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.45; }
+  #log div { white-space: pre-wrap; word-break: break-all; }
+  #log.nowrap div { white-space: pre; word-break: normal; }
+  #log .t { color: #7f8c99; }
+  #log.notime .t { display: none; }
+  #log .gap { color: #e0a040; }
+  #log .hit { background: #5a4a00; }
+  #log.filter div:not(.hit) { display: none; }
+  #log.filter .hit { background: none; }
+  #log .empty { color: #888; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Grove ログ</h1>
+  <span id="state">つないでいます…</span>
+</header>
+<div class="bar">
+  <label><input type="checkbox" id="follow" checked> 新しい行を追いかける</label>
+  <label><input type="checkbox" id="wrap" checked> 折り返す</label>
+  <label><input type="checkbox" id="time" checked> 時刻</label>
+  <input type="search" id="find" placeholder="絞り込み">
+  <span class="sp"></span>
+  <button id="clearBtn">表示を消す</button>
+  <button id="saveBtn">表示中を保存</button>
+  <a class="btn" id="logLink" href="/log.txt" target="_blank" hidden>microSD の記録</a>
+</div>
+<div id="log"><div class="empty">まだ何も受けていません</div></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const logEl = $("log");
+const MAX_LINES = 20000; // ブラウザに残す行の数
+let since = 0;
+let runId = null; // 端末で受信アプリを起動するたびに変わる
+let lines = []; // 受けた行（時刻つきの文字列）
+let failed = 0;
+
+function atBottom() {
+  return logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 8;
+}
+
+function lineEl(s, cls) {
+  const d = document.createElement("div");
+  if (cls) d.className = cls;
+  // 端末は "HH:MM:SS 本文" の形で返す
+  const m = /^(\d\d:\d\d:\d\d )(.*)$/s.exec(s);
+  if (m) {
+    const t = document.createElement("span");
+    t.className = "t";
+    t.textContent = m[1];
+    d.append(t, m[2]);
+  } else {
+    d.textContent = s;
+  }
+  markHit(d);
+  return d;
+}
+
+function markHit(d) {
+  const q = $("find").value.toLowerCase();
+  d.classList.toggle("hit", !!q && d.textContent.toLowerCase().includes(q));
+}
+
+function addLines(newLines, gap) {
+  const empty = logEl.querySelector(".empty");
+  if (empty) empty.remove();
+  const stick = $("follow").checked;
+  const frag = document.createDocumentFragment();
+  if (gap) frag.append(lineEl("…（端末が覚えていない間に流れた行があります）", "gap"));
+  for (const s of newLines) frag.append(lineEl(s));
+  logEl.append(frag);
+  lines.push(...newLines);
+  while (logEl.childElementCount > MAX_LINES) logEl.firstElementChild.remove();
+  if (lines.length > MAX_LINES) lines = lines.slice(-MAX_LINES);
+  if (stick) logEl.scrollTop = logEl.scrollHeight;
+}
+
+async function poll() {
+  let more = false;
+  try {
+    const r = await fetch("/api/lines?since=" + since, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    if (runId !== null && j.id !== runId) {
+      // 端末で受信アプリを起動し直した（行の番号が 1 からになる）。最初から取り直す
+      runId = j.id;
+      since = 0;
+      addLines(["==== 端末で受信アプリが起動し直されました ===="], false);
+      more = true;
+    } else {
+      runId = j.id;
+      if (j.lines.length || j.gap) addLines(j.lines, j.gap);
+      since = j.last;
+      more = j.last < j.seq;
+    }
+    failed = 0;
+    const st = $("state");
+    st.className = "";
+    st.textContent = `受けた行 ${j.count} ／ ` + (j.sd ? (j.record ? "microSD に記録中" : "記録なし") : "microSD なし");
+    $("logLink").hidden = !j.sd;
+  } catch (e) {
+    failed++;
+    const st = $("state");
+    st.className = "err";
+    st.textContent = "端末につながりません（受信アプリを終了したか、Wi-Fi が切れました）";
+  }
+  setTimeout(poll, more ? 50 : failed ? 3000 : 1000);
+}
+
+$("follow").onchange = () => { if ($("follow").checked) logEl.scrollTop = logEl.scrollHeight; };
+logEl.addEventListener("scroll", () => { $("follow").checked = atBottom(); });
+$("wrap").onchange = () => logEl.classList.toggle("nowrap", !$("wrap").checked);
+$("time").onchange = () => logEl.classList.toggle("notime", !$("time").checked);
+$("find").oninput = () => {
+  logEl.classList.toggle("filter", !!$("find").value);
+  for (const d of logEl.children) markHit(d);
+  if ($("follow").checked) logEl.scrollTop = logEl.scrollHeight;
+};
+$("clearBtn").onclick = () => {
+  logEl.replaceChildren();
+  lines = [];
+};
+$("saveBtn").onclick = () => {
+  const blob = new Blob([lines.join("\n") + "\n"], { type: "text/plain" });
+  const a = document.createElement("a");
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  a.href = URL.createObjectURL(blob);
+  a.download = `grovelog-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.txt`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+poll();
+</script>
+</body>
+</html>
