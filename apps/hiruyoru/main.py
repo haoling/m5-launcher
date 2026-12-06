@@ -1,7 +1,7 @@
 # ひるよる: 6x6 のマスを 2 種類の駒で埋めるパズル（M5Paper、縦 540x960、タッチで操作）
 #
 #   ┌───────────────────────────┐
-#   │ ステージ 12          [終了] │
+#   │ [終了]  ステージ 12   [⏻] │ ← ⏻: 電源ボタン（時計セイバーモードの間は時計の絵）
 #   ├───────────────────────────┤
 #   │  ┌──┬──┬──┬──┬──┬──┐     │
 #   │  │☀ │  │  =  │🌙│  │     │ ← マスを触ると 空き → A → B → 空き と変わる
@@ -17,6 +17,8 @@
 # 駒の絵は差し替えられる。microSD の /config/hiruyoru_s.jpg・hiruyoru_m.jpg（PNG でもよい）があればそれを、
 # 無ければアプリに入っている piece_a.jpg・piece_b.jpg を使う。大きさは自由（マスに合わせて縮める）。
 # 進み具合は /config/hiruyoru.json に残す。
+# 起動したときは、前回の続き（途中の盤面）があれば遊ぶ画面を、無ければステージ一覧を出す。
+# 遊び方は、ステージ一覧の 1 ページ目の左下（「前へ」の場所）のボタンで出す。
 
 import os
 import struct
@@ -49,7 +51,9 @@ BTN_W = 162
 BTN_X = (BX, (W - BTN_W) // 2, W - BX - BTN_W)
 STATUS_Y = 900
 
-QUIT = (W - 12 - 120, 10, 120, HEADER_H - 23)
+# 上の帯: 左に「終了」、真ん中に題、右に電源ボタン（時計セイバーモードの間は時計の絵）
+QUIT = (12, 10, 110, HEADER_H - 23)
+POWER = (W - 12 - 110, 10, 110, HEADER_H - 23)
 
 USER_DIR = "/sd/config"
 STATE_PATH = "/sd/config/hiruyoru.json"
@@ -293,14 +297,66 @@ def flash(rect, label, arrow=None):
         M5.Lcd.endWrite()  # 途中で例外になっても画面を手放す（エラーを出せるように）
 
 
-def header(text):
+def header(text, left="終了", power=True):
+    """上の帯: 左に left のボタン（QUIT の位置）、真ん中に題、右に電源ボタン（POWER。power が False なら無し）。"""
     lcd = M5.Lcd
     lcd.fillRect(0, 0, W, HEADER_H, WHITE)
     f = gfx.font()
     lcd.setFont(f)
     lcd.setTextColor(BLACK, WHITE)
-    lcd.drawString(text, 20, (HEADER_H - 3 - gfx.font_h(f)) // 2)
+    tw = W - 2 * (POWER[2] + 12 + 8)
+    lcd.drawCenterString(gfx.fit(text, tw), W // 2, (HEADER_H - 3 - gfx.font_h(f)) // 2)
+    if left:
+        button(QUIT, left)
+    if power:
+        gfx.power_button(*POWER)
     lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
+
+
+def power_off(st):
+    """進み具合を残して電源を切る（時計セイバーモードなら時計を起動する）。戻らない。"""
+    save_state(st)
+    launcher.power_off(POWER)
+
+
+RULES = (
+    "6×6 のマスを、2 種類の駒で全部埋めます。",
+    "縦にも横にも、同じ駒を 3 つ以上続けて並べてはいけません。",
+    "どの行・どの列にも、2 種類の駒を 3 つずつ入れます。",
+    "「=」でつながったマスは同じ駒、「×」でつながったマスは反対の駒にします。",
+    "",
+    "マスを触ると 空き → 駒 A → 駒 B → 空き と変わります。灰色のマスは最初から決まっていて変えられません。",
+    "決まりに反しているマスは、太い枠と右上の三角で示します。",
+    "ヒント: 次に決まるマスを、理由と一緒に教えます。",
+    "ダイヤル: 上で前のステージ、下で次のステージ、押し込みで一覧。",
+)
+
+
+def rules():
+    """遊び方を出す。触るかダイヤルを押すと戻る。"""
+    lcd = M5.Lcd
+    gfx.epd_mode("quality")
+    lcd.startWrite()
+    try:
+        lcd.fillScreen(WHITE)
+        header("遊び方", "もどる", False)
+        f = gfx.font()
+        lcd.setFont(f)
+        lcd.setTextColor(BLACK, WHITE)
+        fh = gfx.font_h(f)
+        y = HEADER_H + 24
+        for para in RULES:
+            if not para:
+                y += fh // 2
+                continue
+            for line in gfx.wrap(para, W - 56):
+                lcd.drawString(line, 28, y)
+                y += fh + 8
+        lcd.setTextColor(GRAY, WHITE)
+        lcd.drawCenterString("触ると戻ります", W // 2, H - 60)
+    finally:
+        lcd.endWrite()  # 途中で例外になっても画面を手放す（エラーを出せるように）
+    event()
 
 
 def clean_screen():
@@ -432,9 +488,8 @@ class Game:
     def draw_header(self):
         title = "ステージ %d" % (self.idx + 1)
         if is_cleared(self.st, self.idx):
-            title += "（クリア済み）"
+            title += " ★"
         header(title)
-        button(QUIT, "終了")
 
     def draw_all(self, clean=False):
         lcd = M5.Lcd
@@ -569,6 +624,9 @@ class Game:
                 c = (x - BX) // CELL
                 r = (y - BY) // CELL
                 self.tap_cell(r * logic.N + c)
+            elif hit(x, y, POWER):
+                self._save()
+                power_off(self.st)
             elif hit(x, y, QUIT):
                 flash(QUIT, "終了")
                 self._save()
@@ -604,7 +662,6 @@ L_PREV = (BX, ROW2_Y, BTN_W, BTN_H)
 L_NEXT = (W - BX - BTN_W, ROW2_Y, BTN_W, BTN_H)
 # 「前へ」「次へ」の間に、ページ番号と「画面をきれいにする」ボタン（「次へ」の左隣）を並べる
 L_CLEAN = (L_NEXT[0] - 12 - gfx.CLEAN_W, ROW2_Y, gfx.CLEAN_W, BTN_H)
-BACK = QUIT
 
 
 def _list_tile(st, n, current):
@@ -628,7 +685,7 @@ def _list_tile(st, n, current):
 
 
 def stage_list(st, total, current):
-    """ステージを選ばせる。選んだ番号か、もどるなら None。"""
+    """ステージを選ばせる。選んだ番号か、遊ぶ画面へ戻るなら None（ダイヤルの押し込み）、終了なら "quit"。"""
     pages = (total + L_PER - 1) // L_PER
     page = current // L_PER
     lcd = M5.Lcd
@@ -639,14 +696,16 @@ def stage_list(st, total, current):
         try:
             lcd.fillScreen(WHITE)
             header("ステージを選ぶ")
-            button(BACK, "もどる")
             for n in range(page * L_PER, min(total, (page + 1) * L_PER)):
                 _list_tile(st, n, current)
             f = gfx.font()
             lcd.setFont(f)
             lcd.setTextColor(GRAY, WHITE)
             lcd.drawCenterString("黒: クリア済み　灰: 途中", W // 2, L_Y + L_TILE * L_ROWS + 14)
-            button(L_PREV, "前へ", enabled=page > 0, arrow="l")
+            if page > 0:
+                button(L_PREV, "前へ", arrow="l")
+            else:  # 1 ページ目は「前へ」の代わりに「遊び方」
+                button(L_PREV, "遊び方")
             button(L_NEXT, "次へ", enabled=page < pages - 1, arrow="r")
             lcd.setTextColor(BLACK, WHITE)
             px = (L_PREV[0] + L_PREV[2] + L_CLEAN[0]) // 2
@@ -670,9 +729,14 @@ def stage_list(st, total, current):
                 move = 1
             else:
                 x, y = ev[1], ev[2]
-                if hit(x, y, BACK):
-                    flash(BACK, "もどる")
-                    return None
+                if hit(x, y, QUIT):
+                    flash(QUIT, "終了")
+                    return "quit"
+                if hit(x, y, POWER):
+                    power_off(st)
+                if page == 0 and hit(x, y, L_PREV):
+                    rules()
+                    break  # 描き直す
                 if hit(x, y, L_CLEAN):
                     launcher.clean_screen(draw_list)
                     continue
@@ -709,16 +773,26 @@ def main():
     st = load_state()
     pieces = load_pieces()
     idx = min(st["stage"], total - 1)
+    # 前回の続き（途中の盤面）があれば遊ぶ画面から、無ければステージ一覧から始める
+    screen = "game" if str(idx) in st["boards"] else "list"
     while True:
+        if screen == "list":
+            n = stage_list(st, total, idx)
+            if n == "quit":
+                break
+            if n is not None:
+                idx = n
+            screen = "game"
+            if st["stage"] != idx:
+                st["stage"] = idx
+                save_state(st)
         act = Game(st, idx, total, pieces).run()
         if act[0] == "quit":
             break
         if act[0] == "goto":
             idx = act[1]
         elif act[0] == "list":
-            n = stage_list(st, total, idx)
-            if n is not None:
-                idx = n
+            screen = "list"
         if st["stage"] != idx:
             st["stage"] = idx
             save_state(st)

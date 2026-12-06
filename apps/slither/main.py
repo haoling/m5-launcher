@@ -124,6 +124,11 @@ class App:
         self.store.save()
         raise Quit()
 
+    def power_off(self):
+        """記録を残して電源を切る（時計セイバーモードなら時計を起動する）。戻らない。"""
+        self.store.save()
+        launcher.power_off(draw.POWER)
+
     # ------------------------------------------------------------ ルール
 
     def rules(self):
@@ -183,10 +188,8 @@ class App:
             down = None
             if draw.hit(x, y, 8, 8, 116, draw.HDR - 16):
                 self.leave()
-            if draw.hit(x, y, draw.W - 124, 8, 116, draw.HDR - 16):
-                self.rules()
-                self.draw_list(tab, page)
-                continue
+            if draw.hit(x, y, *draw.POWER):
+                self.power_off()
             if draw.TAB_Y <= y < draw.TAB_Y + draw.TAB_H:
                 t = x * len(lv.groups) // draw.W
                 if t != tab:
@@ -197,8 +200,11 @@ class App:
                 launcher.clean_screen(lambda: self.draw_list(tab, page))
                 continue
             pages = self.pages(tab)
-            if draw.hit(x, y, 16, draw.PAGER_Y, 170, draw.TOOL_H) and page > 0:
-                page -= 1
+            if draw.hit(x, y, 16, draw.PAGER_Y, 170, draw.TOOL_H):
+                if page > 0:
+                    page -= 1
+                else:  # 1 ページ目は「前」の代わりに「遊び方」
+                    self.rules()
                 self.draw_list(tab, page)
                 continue
             if draw.hit(x, y, draw.W - 186, draw.PAGER_Y, 170, draw.TOOL_H) and page < pages - 1:
@@ -243,7 +249,7 @@ class App:
         lcd.startWrite()
         try:
             lcd.fillScreen(draw.BG)
-            draw.header("終了", "スリザーリンク %d/%d" % (done, len(lv)), "遊び方")
+            draw.header("終了", "スリザーリンク %d/%d" % (done, len(lv)))
             # 大きさのタブ
             tw = draw.W // len(lv.groups)
             for t, (n, first, cnt) in enumerate(lv.groups):
@@ -275,6 +281,8 @@ class App:
             pages = self.pages(tab)
             if page > 0:
                 draw.arrow_button(16, draw.PAGER_Y, 170, draw.TOOL_H, True, "前")
+            else:
+                draw.button(16, draw.PAGER_Y, 170, draw.TOOL_H, "遊び方")
             if page < pages - 1:
                 draw.arrow_button(draw.W - 186, draw.PAGER_Y, 170, draw.TOOL_H, False, "次")
             # 「前」「次」の間に、ページ番号と「画面をきれいにする」ボタンを並べる
@@ -349,7 +357,7 @@ class App:
             lcd.startWrite()
             try:
                 lcd.fillScreen(draw.BG)
-                draw.header("一覧", title, "遊び方")
+                draw.header("一覧", title)
                 board.draw_all(looks())
                 draw_status()
                 if i > 0:
@@ -535,13 +543,9 @@ class App:
                     if draw.hit(x, y, 8, 8, 116, draw.HDR - 16):
                         keep()
                         return "list", i
-                    if draw.hit(x, y, draw.W - 124, 8, 116, draw.HDR - 16):
+                    if draw.hit(x, y, *draw.POWER):
                         keep()
-                        ctx["base"] = elapsed()  # 遊び方を読んでいた間は数えない
-                        self.rules()
-                        ctx["start"] = time.ticks_ms()
-                        draw_all()
-                        continue
+                        self.power_off()
                     if draw.hit(x, y, clean_x, draw.NAV_Y, gfx.CLEAN_W, draw.NAV_H):
                         launcher.clean_screen(draw_all)
                         continue

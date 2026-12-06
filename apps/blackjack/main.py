@@ -17,7 +17,7 @@
 # ボタン:
 #   Paper  画面下のボタン（賭ける: 「−」「＋」「配る」、遊ぶ: 「ヒット」「スタンド」「ダブル」「スプリット」）と、
 #          右上の「終了」。ダイヤルの上・下で賭ける額を変え、押し込みで配る。
-#          「終了」の左に「画面をきれいにする」ボタン
+#          「終了」の右に「画面をきれいにする」ボタンと電源ボタン（時計セイバーモードの間は時計の絵）
 #   Core2  賭ける: A −、B 配る、C ＋。遊ぶ: A ヒット、B スタンド、C ダブル。
 #          スプリットと終了は画面のボタンを触る
 #
@@ -420,12 +420,14 @@ class Table:
             self.bet_rect = (24 + sw + 12, y1, sw * 2, bh)
             self.btn_plus = (24 + (sw + 12) * 2 + sw, y1, sw, bh)
             self.btn_deal = (24, y2, T.w - 48, bh)
-            # 「終了」は少し細くして、左隣に「画面をきれいにする」ボタンを置く
-            self.btn_quit = (T.w - 12 - 100, 10, 100, T.hdr - 23)
-            self.btn_clean = (self.btn_quit[0] - 8 - gfx.CLEAN_W, 10, gfx.CLEAN_W, T.hdr - 23)
+            # 右上に「終了」「画面をきれいにする」「電源」（時計セイバーモードの間は時計の絵）を並べる
+            self.btn_power = (T.w - 12 - gfx.CLEAN_W, 10, gfx.CLEAN_W, T.hdr - 23)
+            self.btn_clean = (self.btn_power[0] - 8 - gfx.CLEAN_W, 10, gfx.CLEAN_W, T.hdr - 23)
+            self.btn_quit = (self.btn_clean[0] - 8 - 100, 10, 100, T.hdr - 23)
         else:
             self.btn_quit = (T.w - 44, 1, 42, T.hdr - 2)
             self.btn_clean = None
+            self.btn_power = None
             # スプリットは画面のボタン（メッセージの行の右）
             sw = 76
             self.btn_split = (T.w - sw - 4, self.msg_y, sw, self.msg_h)
@@ -490,10 +492,11 @@ class Table:
         lcd.setTextColor(T.fg, T.bg)
         text = "チップ %d" % self.st["chips"]
         if PAPER:
-            lcd.drawString(gfx.fit(text, self.btn_clean[0] - 8 - 20), 20, (T.hdr - 3 - T.font_h) // 2)
+            lcd.drawString(gfx.fit(text, self.btn_quit[0] - 8 - 20), 20, (T.hdr - 3 - T.font_h) // 2)
             lcd.fillRect(0, T.hdr - 3, T.w, 3, T.fg)
-            gfx.clean_button(*self.btn_clean)
             button(self.btn_quit, "終了")
+            gfx.clean_button(*self.btn_clean)
+            gfx.power_button(*self.btn_power)
         else:
             if self.phase == "bet":
                 text += "　賭け %d" % self.st["bet"]
@@ -818,6 +821,11 @@ class Table:
 
     # ---- 入口
 
+    def power_off(self):
+        """チップを残して電源を切る（時計セイバーモードなら時計を起動する）。戻らない。"""
+        save_state(self.st)
+        launcher.power_off(self.btn_power)
+
     def run(self):
         self.draw_all()
         while True:
@@ -836,6 +844,8 @@ class Table:
                         return
                     if PAPER and hit(x, y, self.btn_clean):
                         launcher.clean_screen(self.draw_all)
+                    elif PAPER and hit(x, y, self.btn_power):
+                        self.power_off()
                     elif PAPER and hit(x, y, self.btn_minus):
                         if self.change_bet(-1):
                             save_state(self.st)
@@ -854,6 +864,8 @@ class Table:
                     return
                 if PAPER and hit(x, y, self.btn_clean):
                     launcher.clean_screen(self.draw_all)
+                elif PAPER and hit(x, y, self.btn_power):
+                    self.power_off()
                 elif PAPER and hit(x, y, self.btn_hit):
                     self.hit_card()
                 elif PAPER and hit(x, y, self.btn_stand):

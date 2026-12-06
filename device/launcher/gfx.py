@@ -179,6 +179,40 @@ def clock_glyph(cx, cy, r, t, fg, bg, lcd=None):
     lcd.fillCircle(cx, cy, t, fg)  # 軸
 
 
+_saver = None  # 時計セイバーモードなら True（電源ボタンを時計の絵にする）。一度だけ NVS を読む
+
+
+def saver_on():
+    """時計セイバーモード（電源ボタンの代わりに時計を起動する）なら True。"""
+    global _saver
+    if _saver is None:
+        from . import core
+
+        _saver = core.saver() is not None
+    return _saver
+
+
+def power_button(x, y, w, h, fg=0x000000, bg=0xFFFFFF):
+    """電源ボタン（枠と電源の絵。フォントに ⏻ が無いので図形で描く）。触ったら launcher.power_off() を呼ぶ。
+
+    時計セイバーモードの間は時計の絵にする（触ると電源を切る代わりに時計を起動する）。
+    """
+    lcd = M5.Lcd
+    lcd.fillRoundRect(x, y, w, h, 12, bg)
+    lcd.drawRoundRect(x, y, w, h, 12, fg)
+    lcd.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 11, fg)
+    cx = x + w // 2
+    cy = y + h // 2 + 2
+    r = min(14, (min(w, h) - 16) // 2)
+    if saver_on():
+        clock_glyph(cx, cy - 2, r + 2, 3, fg, bg)
+        return
+    lcd.fillCircle(cx, cy, r, fg)  # 輪
+    lcd.fillCircle(cx, cy, r - 3, bg)
+    lcd.fillRect(cx - r * 3 // 7, cy - r - 1, r * 6 // 7, r, bg)  # 輪の上を切り欠く
+    lcd.fillRect(cx - 1, cy - r - 4, 3, r + 2, fg)  # 縦棒
+
+
 def sparkle_glyph(cx, cy, r, fg, lcd=None):
     """キラキラの絵（大きい 4 本足の星と、右上に小さい星）。「画面をきれいにする」ボタンに使う。"""
     lcd = lcd or M5.Lcd
