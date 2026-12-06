@@ -219,7 +219,8 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     """時計を描いて電源を切る。USB 給電中なら起きたまま描き直し、触られたら戻る。
 
     wake はアラームで電源が入ったとき True（前回描いた絵が画面に残っている）。
-    clean なら、最初に描く前に画面全体を点滅させて残像を消す（設定画面から戻ったとき）。
+    clean なら、まず前の画面の上にそのまま描いてから、画面全体を点滅させて残像を消し、描き直す
+    （設定画面・時計セイバーモードから始めたとき。時計になったことをすぐ見せるため）。
     配置のファイルが壊れていたら、何も描かずに LayoutError。
     """
     lay = prepare_layout(cfg)
@@ -254,7 +255,10 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
             if not soft or prev is None or f.day != prev.day:
                 # 初めて・設定を変えた後・日付が変わったときは、画面全体をきれいに描く
                 if clean:
-                    face.set_rotation(f.lay["land"])
+                    # まず前の画面（ランチャーなど）の上にそのまま描いて、時計になったことをすぐ見せる。
+                    # そのあと画面全体を点滅させて残像を消し、もう一度きれいに描く
+                    face.render(cfg, start, end, image, usb, "quality")
+                    power.log("drawn (first)")
                     ui.full_refresh()
                     clean = False
                     power.log("cleaned")
