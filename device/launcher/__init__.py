@@ -8,7 +8,7 @@ import M5
 
 from . import core
 from .core import home, device, app_dir, set_resume, resumed, grove_flush, clean_screen, power_off  # noqa: F401  アプリから使う API
-from .core import saver, set_saver, start_saver, take_saver_start  # noqa: F401  時計セイバーモード
+from .core import saver, set_saver, start_saver, take_saver_start, SaverStart  # noqa: F401  時計セイバーモード
 
 
 def _escape_held():

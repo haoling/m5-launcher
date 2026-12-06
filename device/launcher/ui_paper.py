@@ -102,7 +102,8 @@ def _shutdown(direct=False, rect=None):
     省略するとランチャーのヘッダーの電源ボタン。
 
     時計セイバーモードで direct なら、再起動せずにセイバーのアプリ（dict）を返す
-    （ランチャーの run から呼ぶとき。core.start_saver を参照）。そうでなければ戻らない。
+    （ランチャーの run から呼ぶとき。core.start_saver を参照）。アプリの中から呼ばれたら
+    core.SaverStart を投げて launch まで抜ける（再起動しない）。そうでなければ戻らない。
 
     M5.Power.powerOff() は使わない。あれは最後に「起こす手段なし」の
     ディープスリープに入るため、USB 給電中だとリセットボタン以外で
@@ -122,8 +123,12 @@ def _shutdown(direct=False, rect=None):
     # 時計セイバーモードなら、電源を切る代わりに時計を起動する（direct でなければ戻らない）。
     # 時計が見つからなければ、普通に電源を切る
     if _saver_on():
-        app = core.start_saver(direct)
+        # アプリの中からは再起動せず、SaverStart で launch まで抜けて起動する（core.launch）
+        in_app = core.in_app()
+        app = core.start_saver(direct or in_app)
         if app:
+            if in_app and not direct:
+                raise core.SaverStart(app)
             return app
         print("shutdown: saver app not found")
 
