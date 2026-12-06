@@ -100,8 +100,9 @@ def log(msg):
 
     microSD には書かない。microSD は画面と同じ SPI バスなので、画面の書き込み中に書くと固まる。
     UART への print は送りっぱなしで、相手の状態に関係なく止まらない。
+    先頭の [ミリ秒] は起動してからの時間（どこで時間がかかっているかを見るため）。
     """
-    print("clock:", msg)
+    print("clock: [%d] %s" % (time.ticks_ms(), msg))
 
 
 def remember(utc):
