@@ -583,9 +583,10 @@ class Frame:
 class _Look:
     """背景と、白い板・縁取りの有無。"""
 
-    def __init__(self, cfg, image):
+    def __init__(self, cfg, image, quick=False):
         self.lay = layout(cfg.get("layout"))
-        self.image = image or None
+        self.quick = quick  # 時計の部品だけを急いで描く（render の quick）
+        self.image = (None if quick else image) or None
         self.plate = bool(self.image) and cfg.get("plate", True)
         self.halo = True if (self.image and not self.plate) else None
         self.words_font = cfg.get("words_font") or "builtin"
@@ -682,7 +683,7 @@ def _draw_dial(f, look):
     _numerals(cx, cy, r, d["numerals"], look.halo, ink)
     _hour_hand(cx, cy, r, f.hour_deg, look.halo, ink)
     _cap(cx, cy, r, ink)
-    if lay["date"]["style"] == "window":
+    if lay["date"]["style"] == "window" and not look.quick:
         _date_window(cx, cy, r, f.tm, look.halo, lay["date"]["color"])
 
 
@@ -1123,15 +1124,21 @@ def _begin(f, mode):
     M5.Lcd.startWrite()
 
 
-def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None):
+def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None, quick=False):
     """start〜end（UTC の秒）の時計を、画面全体に描く。
 
     image は背景画像のパス（M5GFX の drawImage がファイルから直接描く。main.load_image）。
     overlay は描き終わる前に呼ぶ関数（設定画面の
     ボタンなど）。描いた Frame を返す。
+
+    quick なら、時計の部品（文字盤・数字・言葉）だけを白い背景に描く。背景画像・日付・天気・
+    電池などの行は描かない（すぐ描き直す前提の、時計になったことを急いで見せるための絵）。
+    背景画像を間引いて読む（M5GFX の JPEG の 1/2・1/4・1/8 の展開）こともできるが、縮めて
+    描くことしかできず、画面いっぱいに引き伸ばす手段（キャンバスの拡大転送）がこのファームの
+    MicroPython からは使えないので、背景ごと省く。
     """
     f = Frame(cfg, start, end, usb)
-    look = _Look(cfg, image)
+    look = _Look(cfg, image, quick)
     prepare_words(f, look)  # microSD を読むことがあるので、画面の書き込みを始める前に
     _begin(f, mode)
     lcd = M5.Lcd
@@ -1141,9 +1148,10 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None)
         _background(f.lay, look, 0, 0, W, H)
         for name, box in parts(f.lay):
             _draw_part(name, f, look)
-        _draw_date(f, look)
-        _draw_weather(f, look)
-        _draw_notes(f, look)
+        if not quick:
+            _draw_date(f, look)
+            _draw_weather(f, look)
+            _draw_notes(f, look)
         if overlay is not None:
             overlay(W, H)
     finally:

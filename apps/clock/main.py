@@ -256,10 +256,13 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
                 # 初めて・設定を変えた後・日付が変わったときは、画面全体をきれいに描く
                 if clean:
                     # まず前の画面（ランチャーなど）の上にそのまま描いて、時計になったことをすぐ見せる。
-                    # そのあともう一度同じ絵を quality（GC16）で描き直して、前の画面の残像を消す。
+                    # この 1 回目は急ぐので、背景画像・日付・天気・電池などの行は描かず（quick）、
+                    # 電子ペーパーも速いモード（fast）で書き換える。灰色は網点になり、前の画面の
+                    # 残像も残るが、すぐ下で描き直す。
+                    # そのあと全部入りの絵を quality（GC16）で描き直して、網点と前の画面の残像を消す。
                     # 黒→白に塗ってから描き直すと、描いている 3 秒ほどの間、画面が白いままになる。
-                    # 同じ絵を描き直すなら、描いている間は今の絵が見えたままで、最後に一度ちらつくだけ
-                    face.render(cfg, start, end, image, usb, "quality")
+                    # 描き直すなら、描いている間は 1 回目の絵が見えたままで、最後に一度ちらつくだけ
+                    face.render(cfg, start, end, image, usb, "fast", quick=True)
                     power.log("drawn (first)")
                     clean = False
                 f = face.render(cfg, start, end, image, usb, "quality")
