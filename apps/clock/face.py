@@ -586,7 +586,7 @@ class _Look:
     def __init__(self, cfg, image, quick=False):
         self.lay = layout(cfg.get("layout"))
         self.quick = quick  # 時計の部品だけを急いで描く（render の quick）
-        self.image = (None if quick else image) or None
+        self.image = image or None
         self.plate = bool(self.image) and cfg.get("plate", True)
         self.halo = True if (self.image and not self.plate) else None
         self.words_font = cfg.get("words_font") or "builtin"
@@ -1131,11 +1131,8 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None,
     overlay は描き終わる前に呼ぶ関数（設定画面の
     ボタンなど）。描いた Frame を返す。
 
-    quick なら、時計の部品（文字盤・数字・言葉）だけを白い背景に描く。背景画像・日付・天気・
-    電池などの行は描かない（すぐ描き直す前提の、時計になったことを急いで見せるための絵）。
-    背景画像を間引いて読む（M5GFX の JPEG の 1/2・1/4・1/8 の展開）こともできるが、縮めて
-    描くことしかできず、画面いっぱいに引き伸ばす手段（キャンバスの拡大転送）がこのファームの
-    MicroPython からは使えないので、背景ごと省く。
+    quick なら、背景と時計の部品（文字盤・数字・言葉）だけを描き、日付・天気・電池などの行は
+    描かない（すぐ描き直す前提の、時計になったことを急いで見せるための絵）。
     """
     f = Frame(cfg, start, end, usb)
     look = _Look(cfg, image, quick)
