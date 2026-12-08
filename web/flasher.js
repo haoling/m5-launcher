@@ -23,7 +23,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function flashFirmware(port, { url, chip, baudrate, erase, log, progress }) {
   log("ファームを読み込んでいます…");
   const resp = await fetch(url, { cache: "no-store" });
-  if (!resp.ok) throw new Error(`ファームを読み込めませんでした（${resp.status}）`);
+  if (!resp.ok) {
+    // 受け取り箱の Worker（run から取るとき）は、わけを {"error": …} で返す
+    const why = await resp.json().then((d) => d.error).catch(() => null);
+    throw new Error(`ファームを読み込めませんでした（${resp.status}${why ? "。" + why : ""}）`);
+  }
   const data = new Uint8Array(await resp.arrayBuffer());
   log(`ファーム: ${(data.length / 1024 / 1024).toFixed(2)} MB`);
 

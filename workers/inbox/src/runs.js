@@ -9,6 +9,10 @@
 //   GET /api/runs                    {"runs": [{run, artifact, branch, sha, created, expires, size}]} 新しい順
 //   GET /api/runs/<run ID>/<パス>    artifact の中のファイル（apps/index.json・device/files.json など）
 //                                    → ブラウザは https://…/api/runs/<run ID>/ を Pages の代わりの配信元として読む
+//   GET /api/runs/<run ID>/firmware/<core2|paper>.bin
+//                                    その run のファーム（artifact「firmware-<機種>」の中の <機種>.bin）。
+//                                    書き込みページ（flash.html）が、マージ前のファームを書き込むのに使う。
+//                                    CI は zip を圧縮せずに上げる（compression-level: 0）ので、ここで展開はしない
 //
 // トークンは Fine-grained token（このリポジトリだけ・Actions: Read-only）で足りる:
 //   npx wrangler secret put GITHUB_TOKEN
@@ -21,6 +25,7 @@
 const ARTIFACT = "site-sync";
 const RUN_RE = /^\d{1,20}$/;
 const PATH_RE = /^(apps|device)\/[A-Za-z0-9._\-/]+$/;
+const FIRMWARE_RE = /^firmware\/(core2|paper)\.bin$/;
 const CACHE_ORIGIN = "https://m5-inbox.cache/";
 
 const TYPES = {
@@ -90,14 +95,15 @@ async function listRuns(env, ctx, limited) {
   return res.json();
 }
 
-async function artifactOf(env, ctx, limited, run) {
-  const res = await cached(`run/${run}`, 3600, ctx, async () => {
+async function artifactOf(env, ctx, limited, run, name = ARTIFACT) {
+  const key = name === ARTIFACT ? `run/${run}` : `run/${run}/${name}`;
+  const res = await cached(key, 3600, ctx, async () => {
     if (await limited()) throw new HttpError(429, "回数が多すぎます。少し待ってください");
-    const r = await gh(env, `actions/runs/${run}/artifacts?name=${ARTIFACT}`);
+    const r = await gh(env, `actions/runs/${run}/artifacts?name=${name}`);
     if (r.status === 404) throw new HttpError(404, `run ${run} が見つかりません`);
     if (!r.ok) throw new HttpError(502, `GitHub が ${r.status} を返しました`);
-    const a = (await r.json()).artifacts.find((x) => x.name === ARTIFACT && !x.expired);
-    if (!a) throw new HttpError(404, `run ${run} には ${ARTIFACT} がありません（ビルド中・失敗・期限切れ・古い run かもしれません）`);
+    const a = (await r.json()).artifacts.find((x) => x.name === name && !x.expired);
+    if (!a) throw new HttpError(404, `run ${run} には ${name} がありません（ビルド中・失敗・期限切れ・古い run かもしれません）`);
     return new Response(JSON.stringify(summarize(a)), { headers: { "Content-Type": "application/json" } });
   });
   return res.json();
@@ -179,6 +185,26 @@ async function openZip(env, ctx, limited, artifact) {
   return promise;
 }
 
+// ---------------------------------------------------------------- ファーム
+
+async function firmware(env, ctx, limited, run, dev, CORS) {
+  const a = await artifactOf(env, ctx, limited, run, "firmware-" + dev);
+  const zip = await openZip(env, ctx, limited, a.artifact);
+  const e = zip.index.get(dev + ".bin");
+  if (!e) throw new HttpError(404, `firmware-${dev} に ${dev}.bin がありません`);
+  // 数 MB を展開すると Worker の CPU 時間が足りないことがあるので、圧縮していない zip だけを扱う
+  if (e.method !== 0) throw new HttpError(502, `この run の firmware-${dev} は圧縮されています（古い run です。新しい run を使ってください）`);
+  const body = await zipEntry(zip.buf, e);
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(body.length),
+      "Cache-Control": "public, max-age=86400, immutable",
+      ...CORS,
+    },
+  });
+}
+
 // ---------------------------------------------------------------- 入り口
 
 // parts: ["api", "runs", <run>, ...パス]。ほかの /api/… と同じ json・error・CORS を使う
@@ -192,6 +218,8 @@ export async function handleRuns(request, env, ctx, parts, { json, error, CORS, 
     if (!RUN_RE.test(run)) return error(400, "run ID が違います（数字だけです）");
     const path = parts.slice(3).join("/");
     if (!path) return json(await artifactOf(env, ctx, tooMany, run));
+    const fw = path.match(FIRMWARE_RE);
+    if (fw) return await firmware(env, ctx, tooMany, run, fw[1], CORS);
     if (!PATH_RE.test(path) || path.split("/").includes("..")) return error(404, "ありません");
     const a = await artifactOf(env, ctx, tooMany, run);
     const zip = await openZip(env, ctx, tooMany, a.artifact);
