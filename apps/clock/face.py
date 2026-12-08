@@ -207,12 +207,12 @@ def _icon_size(tok, scale):
 
 
 # 文字の中の印。日本語フォントに無いので図形で描く
-_MARKS = {"°": "DEG", "☂": "UMB"}  # 「°C」（小さな丸と C）・傘（降水確率）
+_MARKS = {"°": "DEG", "☂": "UMB", "💧": "DROP"}  # 「°C」（小さな丸と C）・傘（降水確率）・しずく（湿度）
 
 
 def _line_runs(text, scale=1):
     """行の文字を runs にする。頭の天気の印（"{晴>曇}"）は記号の run に、文字の中の
-    「°」「☂」はそれぞれ「°C」と傘の run にする。"""
+    「°」「☂」「💧」はそれぞれ「°C」と傘としずくの run にする。"""
     runs = []
     if text.startswith("{") and "}" in text:
         k = text.index("}") + 1
@@ -258,6 +258,22 @@ def _umbrella_at(x, y, s, color):
     lw = max(2, s // 12)
     _line((cx, cy), (cx, y + s - s // 6), lw, color)
     _line((cx, y + s - s // 6), (cx - s // 6, y + s - s // 6), lw, color)
+
+
+def _drop_at(x, y, s, color):
+    """しずく（湿度）。(x, y) を左上とする一辺 s の四角に、下が丸く上がとがった形を描く。"""
+    lcd = M5.Lcd
+    cx = x + s // 2
+    r = s * 5 // 16
+    cy = y + s - s // 8 - r  # 丸の中心
+    top = y + s // 8
+    lcd.fillCircle(cx, cy, r, color)
+    # てっぺんから丸に引いた 2 本の接線までを三角形で埋めて、とがらせる
+    d = cy - top
+    ty = cy - r * r // d
+    tx = int(r * math.sqrt(1 - (r / d) ** 2))
+    lcd.fillTriangle(cx - tx, ty, cx + tx, ty, cx, top, color)
+    lcd.fillRect(cx - tx, ty, tx * 2 + 1, cy - ty + 1, color)
 
 
 def _wx_cloud(cx, cy, s, ink=BLACK):
@@ -314,7 +330,7 @@ def _run_size(text, fname, scale):
         return _icon_size(text, scale)
     if fname == "DEG":
         return _deg_r(scale) * 2 + 3 + 12 * scale, 24 * scale
-    if fname == "UMB":
+    if fname in ("UMB", "DROP"):
         return 24 * scale, 24 * scale
     lcd = M5.Lcd
     lcd.setFont(_font(fname))
@@ -356,15 +372,17 @@ def _runs_at(runs, sizes, left, y, h, color, spread):
     for dx, dy in offsets:
         cx = left
         for (text, fname, scale), (tw, th) in zip(runs, sizes):
-            if fname in ("ICON", "UMB"):
+            if fname in ("ICON", "UMB", "DROP"):
                 ty = y + (h - th) // 2
                 if spread:
                     if (dx, dy) == offsets[0]:  # 縁取り: 記号の下に板を 1 回だけ
                         lcd.fillRoundRect(cx - 3, ty - 3, tw + 6, th + 6, 6, color)
                 elif fname == "ICON":
                     _icon_at(text, cx, ty, scale, color)
-                else:
+                elif fname == "UMB":
                     _umbrella_at(cx, ty, th, color)
+                else:
+                    _drop_at(cx, ty, th, color)
                 cx += tw
                 continue
             if fname == "DEG":

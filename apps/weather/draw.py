@@ -1,9 +1,9 @@
 # 天気: 画面（Paper は縦 540x960 の白黒、Core2 は 320x240 のカラー）
 #
 # 画面は 2 種類:
-#   日ごと: 今日・明日・明後日の天気の文・最高／最低気温・風・6 時間ごとの降水確率
+#   日ごと: 今日・明日・明後日の天気の文・最高／最低気温・湿度・風・6 時間ごとの降水確率
 #           （Paper は 3 日を縦に並べ、Core2 は 1 日ずつ）
-#   週間:   7 日分の天気・最高／最低気温（と幅）・降水確率・信頼度、平年の気温
+#   週間:   7 日分の天気・最高／最低気温（と幅）・降水確率・湿度（Paper だけ）・信頼度、平年の気温
 
 import math
 
@@ -312,8 +312,10 @@ def day_card(day, today, x, y, w, h, show_head=True):
                 nx = _text(label, nx, ty + 40 - T.txt_h, color=T.sub) + 6
                 nx = _text(v, nx, ty, T.num) + 4
                 nx = _degc(nx, ty + 40 - T.txt_h) + 24
-        if wind:
-            _text(_fit("風 " + wind, cw), cx, top + 106, color=T.sub)
+        # 湿度の幅は、風が無くて場所が空いているときだけ
+        extra = "  ".join(v for v in (wx.humidity(day, wide=not wind), ("風 " + wind) if wind else "") if v)
+        if extra:
+            _text(_fit(extra, cw), cx, top + 106, color=T.sub)
         _pops(day, x + 12, y + h - 80, w - 24, 72)
         lcd.fillRect(x, y + h - 2, w, 2, T.grid)
         return
@@ -333,8 +335,9 @@ def day_card(day, today, x, y, w, h, show_head=True):
         if v != "-":
             nx = _text(v, nx, ty, T.num, color) + 2
             nx = _degc(nx, ty + T.num_h - T.txt_h, color) + 12
-    if wind:
-        _text(_fit("風 " + wind, w - 16), x + 8, y + 92, color=T.sub)
+    extra = "  ".join(v for v in (wx.humidity(day, wide=False), ("風 " + wind) if wind else "") if v)
+    if extra:
+        _text(_fit(extra, w - 16), x + 8, y + 92, color=T.sub)
     _pops(day, x + 4, y + 112, w - 8, 72)
 
 
@@ -373,8 +376,13 @@ def week(days, today, normal, x, y, w, h):
                 _text(rng, tx, ny + 44, color=T.sub)  # 最高と最低の幅
             if pop is not None:
                 _text("%d%%" % pop, x + w - 16, ry + 14, T.num, align="r")
+            ry2 = ry + 62
+            hum = wx.num(day.get("hum"))
+            if hum is not None:
+                _text("湿度 %d%%" % hum, x + w - 16, ry2, color=T.sub, align="r")
+                ry2 += T.txt_h + 4
             if day.get("rel"):
-                _text("信頼度 " + day["rel"], x + w - 16, ry + 62, color=T.sub, align="r")
+                _text("信頼度 " + day["rel"], x + w - 16, ry2, color=T.sub, align="r")
             lcd.fillRect(x + 8, ry + rh - 1, w - 16, 1, T.grid)
         else:
             cy = ry + (rh - T.txt_h) // 2

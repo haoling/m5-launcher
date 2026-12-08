@@ -8,6 +8,9 @@
 #   days[].rel   週間予報の信頼度（A・B・C）
 #   days[].loR / hiR  最低・最高気温の幅 [下, 上]
 #   normal       平年の最低・最高気温 {"lo": 5.5, "hi": 13.4}
+# 湿度（Open-Meteo の予報など）は、あれば出す:
+#   days[].hum   その日の平均の湿度（%。時計と同じ）
+#   days[].humR  その日の湿度の幅 [最小, 最大]（%）
 #
 # 取ってきたものは /sd/config/weather.json に残し、次に開いたときはまずそれを出す。
 
@@ -221,6 +224,22 @@ def temps(day):
     """(最高, 最低) の文字。無ければ "-"。"""
     hi, lo = num(day.get("hi")), num(day.get("lo"))
     return ("%d" % hi if hi is not None else "-"), ("%d" % lo if lo is not None else "-")
+
+
+def humidity(day, wide=True):
+    """湿度の文字（"湿度 60%" や、wide なら "湿度 60% (45~80)"）。無ければ ""。"""
+    h = num(day.get("hum"))
+    r = day.get("humR")
+    if not (isinstance(r, (list, tuple)) and len(r) == 2 and num(r[0]) is not None and num(r[1]) is not None):
+        r = None
+    if h is None and r is None:
+        return ""
+    # 「〜」は日本語フォントに無いので ASCII の「~」
+    if h is None:
+        return "湿度 %d~%d%%" % (r[0], r[1])
+    if r and wide:
+        return "湿度 %d%% (%d~%d)" % (h, r[0], r[1])
+    return "湿度 %d%%" % h
 
 
 def pop_slots(day):
