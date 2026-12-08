@@ -67,6 +67,16 @@
       </label>
       <span id="fwinfo"></span>
     </div>
+    <details class="plain" id="fw-run-box">
+      <summary>ファームの配信元（ふだんは使いません）</summary>
+      <div class="body">
+        <div class="row">
+          <input type="text" id="fw-run" list="fw-runs" placeholder="空ならこのページのファーム。run ID か run の URL" autocomplete="off" spellcheck="false" aria-label="ファームの配信元" style="flex: 1; min-width: 16em">
+          <datalist id="fw-runs"></datalist>
+        </div>
+        <p class="muted" id="fw-run-note">GitHub Actions の run ID を入れると、このページのファームの代わりに、その run がビルドしたファーム（PR のものも）を書き込みます。受け取り箱が中継します。ここを閉じていると、入れた run ID は使いません。ランチャーとアプリも同じ run の版にするときは、書き込んだ後に「ファイル（USB）」ページのアプリ同期で、同じ run ID を「アプリ同期の配信元」に入れてください。</p>
+      </div>
+    </details>
     <pre class="log" id="flash-log" hidden></pre>
     <details class="plain">
       <summary>うまくいかないとき</summary>
@@ -145,6 +155,8 @@
 <script type="module">
   import { RawRepl, updateLauncher, rebootDevice, writeSdFile, readSdFile } from "./flash-update.js";
   import { flashFirmware } from "./flasher.js";
+  import { parseRun, listRuns } from "./pcsync.js";
+  import { DEFAULT_SERVER } from "./inbox.js";
   import { SerialTerminal } from "./terminal.js";
 
   const hasSerial = "serial" in navigator;
@@ -180,6 +192,32 @@
   const flashLogLine = makeLogger(flashLog);
   const baudSel = document.getElementById("baud");
 
+  // ファームの配信元（Actions の run）。欄を開いていて、run ID が入っていれば、受け取り箱の Worker から取る
+  const fwRunBox = document.getElementById("fw-run-box");
+  const fwRun = document.getElementById("fw-run");
+  function firmwareUrl(dev) {
+    const run = fwRunBox.open ? parseRun(fwRun.value) : null;
+    return run ? { url: `${DEFAULT_SERVER}api/runs/${run}/firmware/${dev}.bin`, run } : { url: `firmware/${dev}/firmware.bin`, run: null };
+  }
+  // run ID の候補（artifact が残っている run）。欄を初めて触ったときに一度だけ取ってくる
+  let fwRunsLoaded = false;
+  fwRun.addEventListener("focus", async () => {
+    if (fwRunsLoaded) return;
+    fwRunsLoaded = true;
+    try {
+      const list = document.getElementById("fw-runs");
+      for (const r of await listRuns()) {
+        const o = document.createElement("option");
+        o.value = String(r.run);
+        o.label = `${r.branch || "?"} @ ${(r.sha || "").slice(0, 7)}（${new Date(r.created).toLocaleString()}）`;
+        list.append(o);
+      }
+    } catch (e) {
+      fwRunsLoaded = false;
+      document.getElementById("fw-run-note").textContent = "run の一覧を取ってこられませんでした（run ID は手で入れられます）: " + e.message;
+    }
+  });
+
   fetch("firmware/info.json")
     .then((r) => (r.ok ? r.json() : { devices: {} }))
     .catch(() => ({ devices: {} }))
@@ -210,16 +248,24 @@
         btn.disabled = !hasSerial || busy;
 
         btn.addEventListener("click", async () => {
+          let src;
+          try {
+            src = firmwareUrl(dev);
+          } catch (e) {
+            flashLog.textContent = "";
+            flashLogLine(e.message);
+            return;
+          }
           const port = await pickPort();
           if (!port) return;
           setBusy(true);
           flashLog.textContent = "";
           bar.hidden = false;
           bar.value = 0;
-          flashLogLine(`${fw.label || LABELS[dev]} に書き込みます`);
+          flashLogLine(`${fw.label || LABELS[dev]} に書き込みます${src.run ? `（run ${src.run} のファーム）` : ""}`);
           try {
             await flashFirmware(port, {
-              url: `firmware/${dev}/firmware.bin`,
+              url: src.url,
               chip: fw.chip || "ESP32",
               baudrate: Number(baudSel.value),
               erase: erase.querySelector("input").checked,
