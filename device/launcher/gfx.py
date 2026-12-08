@@ -49,9 +49,9 @@ def epd_mode(name):
     M5.Lcd.setEpdMode(value if value is not None else _EPD_MODES[name])
 
 
-def fit(text, width):
-    """幅に収まらなければ末尾を「…」にして切り詰める。"""
-    lcd = M5.Lcd
+def fit(text, width, lcd=None):
+    """幅に収まらなければ末尾を「…」にして切り詰める。lcd を渡すと、そのキャンバスのフォントで測る。"""
+    lcd = lcd or M5.Lcd
     if lcd.textWidth(text) <= width:
         return text
     while text and lcd.textWidth(text + "…") > width:
@@ -59,9 +59,9 @@ def fit(text, width):
     return text + "…"
 
 
-def wrap(text, width):
-    """幅に合わせて折り返した行のリストを返す（改行も尊重する）。"""
-    lcd = M5.Lcd
+def wrap(text, width, lcd=None):
+    """幅に合わせて折り返した行のリストを返す（改行も尊重する）。lcd を渡すと、そのキャンバスのフォントで測る。"""
+    lcd = lcd or M5.Lcd
     lines = []
     for para in text.split("\n"):
         cur = ""
@@ -134,12 +134,12 @@ def load_icon(app):
         return None
 
 
-def draw_icon(app, x, y, size, fg, bg, data=False):
+def draw_icon(app, x, y, size, fg, bg, data=False, lcd=None):
     """アプリのアイコンを描く。読めなければ頭文字の四角で代わりにする。
 
-    data に load_icon() の結果を渡すと、ここではファイルを読まない。
+    data に load_icon() の結果を渡すと、ここではファイルを読まない。lcd を渡すと、そのキャンバスに描く。
     """
-    lcd = M5.Lcd
+    lcd = lcd or M5.Lcd
     if data is False:
         data = load_icon(app)
     if data:
