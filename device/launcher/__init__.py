@@ -22,6 +22,7 @@ def _escape_held():
 
 
 def main():
+    core.mark("launcher imported")
     # 続きから起動するアプリ（時計など）があれば、画面を消さずにそのまま起動する。
     # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する。
     # RTC の割り込みの「鳴った」印も消さない（時計がアラームで起きたかを見分けるのに使う）
@@ -48,6 +49,7 @@ def main():
         M5.begin(cfg)
     else:
         M5.begin()
+    core.mark("M5.begin done")
     dev = core.device()
     if resume and dev == "paper" and resume == core.saver() and core.saver_power_on():
         # 時計セイバーモードで時計を出しているときに電源を入れた。時計を起動せず（再起動を
@@ -56,6 +58,7 @@ def main():
         resume = None
         M5.Lcd.clear()
     sd_ok = core.mount_sd(dev)
+    core.mark("microSD mounted" if sd_ok else "microSD not mounted")
     # 本体の設定（本体情報アプリで切り替える）がオンなら、print とエラーを Grove（Port A）へも
     # 流す。アプリへ移っても続く（アプリは同じ実行の中で動くため）
     if grovelog.start():
@@ -75,6 +78,7 @@ def main():
             return
 
     apps = core.list_apps(dev)
+    core.mark("apps listed")
     print("launcher:", dev, "sd" if sd_ok else "no sd", [a["id"] for a in apps])
 
     if dev == "paper":

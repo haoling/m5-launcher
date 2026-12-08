@@ -329,6 +329,7 @@ def run(apps, dev, sd_ok):
             page = i // PER_PAGE
             break
     _page(apps, page, pages)
+    core.mark("page sent")
     print("launcher: page", page + 1, "shown, waiting for touch")
 
     while True:

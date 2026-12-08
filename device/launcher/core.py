@@ -60,6 +60,13 @@ def _is_dir(path):
         return False
 
 
+def mark(what):
+    """起動の節目の時刻を出す（ミリ秒はファームが動き始めてから。tools/boottime.py で見る）。"""
+    import time
+
+    print("boot: [%d] %s" % (time.ticks_ms(), what))
+
+
 def mount_sd(dev=None):
     if _is_dir(SD_APPS) or "sd" in os.listdir("/"):
         print("sd: already mounted")
@@ -351,6 +358,7 @@ def start_saver(direct=False):
         return app
     set_resume(app_id)
     grove_flush()
+    mark("reset")
     machine.reset()
 
 
@@ -453,6 +461,7 @@ def home(msg=_AUTO):
         except Exception as e:  # noqa: BLE001  表示に失敗しても再起動はする
             print("launcher: home modal", e)
     grove_flush()
+    mark("reset")
     machine.reset()
 
 
@@ -476,6 +485,7 @@ def clean_screen(redraw=None):
     if _current_app:
         _set_nvs("relaunch", _current_app["id"])
     grove_flush()
+    mark("reset")
     machine.reset()
 
 
@@ -566,6 +576,7 @@ def launch(app, resume=False):
     gc.collect()
 
     saver_app = None
+    mark("launch " + app["id"])
     try:
         if entry.endswith(".py") and _exists(entry):
             with open(entry) as f:
