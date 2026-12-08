@@ -14,6 +14,9 @@ device/main.py・device/launcher（Python 側）が出す。ミリ秒はファ�
 パソコン側の時刻と比べると、ファームが動き始めるまで（ブートローダー・イメージの検証・
 PSRAM のメモリテスト）にかかった時間も分かる。
 
+M5Paper は ROM の起動メッセージ（rst:...）を出さないので、ファームが出す boot: [..] start の行で
+起動の始まりを知る。--reset なら、RTS を戻した時刻を 0 ms にする（ファームが動き始めるまでも測れる）。
+
 --reset は USB シリアルの RTS で ESP32 の EN を引いてリセットする（esptool と同じ配線の前提。
 M5Paper・M5Core2 はそうなっている）。この経路は電源 ON のリセット（rst:0x1）として扱われる。
 Ctrl-C で終わる。
@@ -31,6 +34,10 @@ except ImportError:
 
 RST = re.compile(r"rst:0x([0-9a-f]+)\s*\(([A-Z0-9_]+)\)")
 MARK = re.compile(r"boot: \[(\d+)\] (.*)")
+START = re.compile(r"boot: \[(\d+)\] start \(reset (\d+)\)")
+# esp_reset_reason() の値
+REASONS = {1: "電源 ON", 3: "machine.reset()", 4: "例外", 5: "割り込みのウォッチドッグ", 6: "タスクのウォッチドッグ",
+           7: "ウォッチドッグ", 8: "ディープスリープから", 9: "電圧低下"}
 
 
 class Boot:
@@ -41,6 +48,7 @@ class Boot:
         self.reason = reason
         self.entry = None  # ROM が 2 段目のブートローダーへ移るときの行（entry 0x...）
         self.marks = []  # (パソコン側のミリ秒, 端末のミリ秒, 何)
+        self.started = False  # ファームの start の行を見た
 
     def ms(self, t):
         return int((t - self.t0) * 1000)
@@ -52,7 +60,7 @@ class Boot:
         if self.marks:
             host, dev, what = self.marks[0]
             zero = host - dev  # ファームの時計が 0 だったときの、パソコン側の時刻（推定）
-            out.append("%6d ms  ファームの時計が動き始めた（推定。entry からここまでが、ブートローダーでの"
+            out.append("%6d ms  ファームの時計が動き始めた（推定。ここまでが、ブートローダーでの"
                        "イメージの検証・読み込みと、PSRAM のメモリテストなど）" % zero)
             prev = None
             for host, dev, what in self.marks:
@@ -110,6 +118,19 @@ def main():
                     # --reset のときは、RTS を戻した時刻から数える（ROM の行が出るまでも含める）
                     t0 = t_reset if (t_reset is not None and boot is None) else now
                     boot = Boot(t0, "rst:0x%s %s" % (m.group(1), m.group(2)))
+                st = START.search(line)
+                if st and (boot is None or boot.started):
+                    # ROM の rst: の行が出ない端末（M5Paper など）。ファームの start の行で起動の始まりを知る
+                    if boot is not None and boot.marks:
+                        print(boot.summary())
+                    reason = REASONS.get(int(st.group(2)), "reset %s" % st.group(2))
+                    if t_reset is not None and boot is None:
+                        boot = Boot(t_reset, reason + "。0 ms はリセットした時刻")
+                    else:
+                        # リセットした時刻が分からないので、ファームの時計の 0 を 0 ms にする
+                        boot = Boot(now - int(st.group(1)) / 1000, reason + "。0 ms はファームの時計の 0（それより前は測れない）")
+                if st and boot is not None:
+                    boot.started = True
                 if boot is None:
                     if not args.quiet:
                         print("       %s" % line)
