@@ -43,6 +43,7 @@ make -C m5stack submodules
 make -C m5stack patch
 "$ROOT/firmware/fonts.sh" "$WORK" "$BOARD"
 "$ROOT/firmware/paper-boot.sh" "$WORK"
+"$ROOT/firmware/canvas-zoom.sh" "$WORK"
 make -C m5stack littlefs
 make -C m5stack BOARD="$BOARD" pack_all
 

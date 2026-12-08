@@ -33,6 +33,12 @@ SUB = 0x555555
 WEATHER_GAP = 20  # 日付との間（WEATHER_PAD より広くして、塗り直す四角が日付にかからないように）
 WEATHER_PAD = 16  # 白い板（14）と縁取り（2）の分
 
+# 急いで描くとき（render の quick）は、背景の JPEG を縦横 1/QUICK_BG_DIV でキャンバスに読み
+# （M5GFX の JPEG のデコーダが間引いて展開する。2・4・8 のどれか）、QUICK_BG_DIV 倍に拡大して画面に送る。
+# 拡大して送る canvas.pushRotateZoom は、このリポジトリでビルドしたファーム（firmware/canvas-zoom.sh）
+# にしか無い。無いファームや JPEG でない背景では、今までどおり元の大きさで描く
+QUICK_BG_DIV = 2
+
 # 今の天気（weather.load() の結果）。main.py が描く前に入れる。None なら天気は出さない
 weather_cache = None
 
@@ -591,6 +597,7 @@ class _Look:
         self.halo = True if (self.image and not self.plate) else None
         self.words_font = cfg.get("words_font") or "builtin"
         self.words_white = cfg.get("words_color") == "white"  # 言葉を白抜きにする
+        self.bg_canvas = None  # 間引いて読んだ背景（prepare_quick_bg）
 
 
 def _background(lay, look, x, y, w, h, g=None):
@@ -603,7 +610,12 @@ def _background(lay, look, x, y, w, h, g=None):
     g = g or M5.Lcd
     crumb("bg: fill %s" % ("canvas" if canvas else "lcd"))
     g.fillRect(x - ox, y - oy, w, h, WHITE)
-    if look.image:
+    if look.bg_canvas is not None and not canvas and (x, y, w, h) == (0, 0, M5.Lcd.width(), M5.Lcd.height()):
+        # 間引いて読んだ背景を、画面いっぱいに拡大して送る（キャンバスの真ん中を画面の真ん中に）
+        t = time.ticks_ms()
+        look.bg_canvas.pushRotateZoom(w // 2, h // 2, 0, QUICK_BG_DIV, QUICK_BG_DIV)
+        crumb("bg: zoom push %d ms" % time.ticks_diff(time.ticks_ms(), t))
+    elif look.image:
         crumb("bg: image %s" % ("canvas" if canvas else "lcd"))
         try:
             # 画像の (x, y) から w x h だけを、(x, y) に描く
@@ -1124,6 +1136,42 @@ def _begin(f, mode):
     M5.Lcd.startWrite()
 
 
+def prepare_quick_bg(f, look):
+    """背景の JPEG を縦横 1/QUICK_BG_DIV でキャンバスに読んでおく（画面の書き込みを始める前に呼ぶ）。
+
+    読めたら look.bg_canvas に入れ、_background は拡大して送るだけにする。使えなければ None のまま
+    （今までどおり元の大きさで描く）。キャンバスは描き終わったら release_quick_bg で手放す。
+    """
+    path = look.image
+    if not path or not path.lower().endswith((".jpg", ".jpeg")):
+        return
+    w, h = (960, 540) if f.lay["land"] else (540, 960)
+    w //= QUICK_BG_DIV
+    h //= QUICK_BG_DIV
+    g = None
+    try:
+        t = time.ticks_ms()
+        g = M5.Lcd.newCanvas(w, h, 16, True)
+        if g.width() != w or g.height() != h or not hasattr(g, "pushRotateZoom"):
+            note("quick bg: no canvas or zoom")
+            g.delete()
+            return
+        g.fillRect(0, 0, w, h, WHITE)
+        g.drawImage(path, 0, 0, w, h, 0, 0, 1 / QUICK_BG_DIV, 1 / QUICK_BG_DIV)
+        crumb("bg: quick 1/%d %d ms" % (QUICK_BG_DIV, time.ticks_diff(time.ticks_ms(), t)))
+        look.bg_canvas = g
+    except Exception as e:  # noqa: BLE001  読めなければ元の大きさで描く
+        note("quick bg: %r" % e)
+        if g is not None:
+            g.delete()
+
+
+def release_quick_bg(look):
+    if look.bg_canvas is not None:
+        look.bg_canvas.delete()
+        look.bg_canvas = None
+
+
 def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None, quick=False):
     """start〜end（UTC の秒）の時計を、画面全体に描く。
 
@@ -1132,11 +1180,14 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None,
     ボタンなど）。描いた Frame を返す。
 
     quick なら、背景と時計の部品（文字盤・数字・言葉）だけを描き、日付・天気・電池などの行は
-    描かない（すぐ描き直す前提の、時計になったことを急いで見せるための絵）。
+    描かない（すぐ描き直す前提の、時計になったことを急いで見せるための絵）。背景の JPEG は、
+    使えるファームなら間引いて読んで拡大する（QUICK_BG_DIV）。
     """
     f = Frame(cfg, start, end, usb)
     look = _Look(cfg, image, quick)
     prepare_words(f, look)  # microSD を読むことがあるので、画面の書き込みを始める前に
+    if quick:
+        prepare_quick_bg(f, look)  # 同じく、画面の書き込みを始める前に
     _begin(f, mode)
     lcd = M5.Lcd
     try:
@@ -1155,6 +1206,7 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None,
         # 途中で例外になっても、必ず画面の書き込みを終える。終えないまま戻ると、例外を microSD に
         # 書いたところで（画面と同じ SPI バスなので）固まる
         lcd.endWrite()
+        release_quick_bg(look)
     return f
 
 
