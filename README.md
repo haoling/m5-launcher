@@ -824,6 +824,8 @@ tools/push.sh run hello
 
 `main` に push すると、GitHub Actions がファームのビルドと Pages の更新を行います。ファームは `device/boot.py`・`device/main.py`・`device/installer.py`・`firmware/` が変わったときだけ作り直します。ランチャー本体（`device/launcher/`）や内蔵アプリを変えてもファームは作り直さず、端末にはアプリ同期で届きます。
 
+PR のファームも、マージ前にブラウザで書き込めます。Pages の書き込みページ（`flash.html`）の「ファームの配信元」を開いて GitHub Actions の run ID（または run の URL）を入れると、そのページのファームの代わりに、その run がビルドしたファーム（artifact `firmware-<機種>`）を書き込みます。artifact はトークンが無いと取り出せないので、アプリ同期の run と同じく受け取り箱の Worker が中継します（`/api/runs/<run ID>/firmware/<機種>.bin`）。Worker が展開しなくて済むよう、CI はファームの artifact を圧縮せずに上げます（この仕組みより前の run のファームは取れません）。ランチャーとアプリも同じ run の版にするときは、書き込んだ後に「ファイル（USB）」ページのアプリ同期で、同じ run ID を「アプリ同期の配信元」に入れます。
+
 ### .mpy とデバッグモード
 
 Pages で配るときは、`.py` を全部 `mpy-cross` で `.mpy`（コンパイル済みのバイトコード）にして、端末にはふだん `.mpy` を入れます。端末で import するときのコンパイルが無くなるので、起動もアプリも速くなり、メモリも節約できます。例外は `/flash` 直下の `boot.py`・`main.py`・`installer.py` で、これらは `.py` のままです（MicroPython が `.py` でしか起動しないのと、ファームにも入っているため）。アプリの `main.py` も `main.mpy` になり、ランチャーは `main.py` が無ければ `main.mpy` を起動します。

@@ -87,11 +87,14 @@ jobs:
           firmware/build.sh ${{ matrix.board }} build/firmware/${{ matrix.device }}.bin
           ccache -s
 
+      # 書き込みページで run ID を指定すると、マージ前のファームも書き込める（受け取り箱の Worker が中継する）。
+      # Worker が展開しなくて済むよう、圧縮しない
       - uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.device }}
           path: build/firmware/${{ matrix.device }}.bin
           if-no-files-found: error
+          compression-level: 0
 
   site:
     needs: firmware
