@@ -189,21 +189,108 @@ def _tile_rect(slot):
     return col * TILE_W, GRID_Y + row * TILE_H, TILE_W, TILE_H
 
 
+# タイルの中身（アイコンと名前）。タイルの左上から (BODY_X, BODY_Y) の位置に、BODY_W 幅で描く
+BODY_X = 14
+BODY_Y = 28
+BODY_W = TILE_W - 28  # 152
+
+# 描いたタイルの中身を、アプリごとにキャンバス（PSRAM）に取っておく（_body_canvas）。
+# 1 ページを描くのに約 0.8 秒かかり、その大半がアイコン（PNG）の展開と名前の文字だったため、
+# 一度描いたものは送るだけにする。ページを見ている間に、ほかのページの分も作っておく（_prefetch）。
+# アプリを起動するときに捨てる（_drop_cache）。
+_cache = {}
+CACHE_KEEP = 512 * 1024  # PSRAM の空きがこれより少なくなるなら、取っておかない
+
+
+def _body_h():
+    return ICON + 14 + 2 * (gfx.font_h(gfx.font(gfx.LARGE)) + 4)
+
+
+def _draw_body(g, app, x0, y0, icon):
+    """タイルの中身を g（画面かキャンバス）の (x0, y0) から描く。"""
+    gfx.draw_icon(app, x0 + (BODY_W - ICON) // 2, y0, ICON, BLACK, WHITE, icon, lcd=g)
+    f = gfx.font(gfx.LARGE)
+    g.setFont(f)
+    g.setTextColor(BLACK, WHITE)
+    lines = gfx.wrap(app["name"], BODY_W, lcd=g)
+    if len(lines) > 2:
+        lines = [lines[0], gfx.fit("".join(lines[1:]), BODY_W, lcd=g)]
+    ty = y0 + ICON + 14
+    for line in lines:
+        g.drawCenterString(line, x0 + BODY_W // 2, ty)
+        ty += gfx.font_h(f) + 4
+
+
+def _psram_free(size):
+    """size バイトのキャンバスを作っても、PSRAM に CACHE_KEEP 以上残るなら True。"""
+    try:
+        import esp32
+
+        largest = max(h[2] for h in esp32.idf_heap_info(esp32.HEAP_DATA))
+    except Exception:  # noqa: BLE001  調べられなければ取っておかない
+        return False
+    return largest >= size + CACHE_KEEP
+
+
+def _body_canvas(app, icon=False):
+    """app のタイルの中身を描いたキャンバスを返す。作れなければ None（画面に直接描く）。
+
+    microSD は画面と同じ SPI バスにあるので、画面の startWrite() の外で呼ぶこと。
+    """
+    c = _cache.get(app["id"])
+    if c is not None:
+        return c or None
+    h = _body_h()
+    if not _psram_free(BODY_W * h * 2):
+        print("launcher: tile cache full at", len(_cache))
+        _cache[app["id"]] = False  # 何度も試さない
+        return None
+    try:
+        c = M5.Lcd.newCanvas(BODY_W, h, 16, True)
+        if not c or c.width() != BODY_W:
+            raise MemoryError
+    except Exception as e:  # noqa: BLE001
+        print("launcher: tile cache off:", e)
+        _cache[app["id"]] = False  # 何度も試さない
+        return None
+    if icon is False:
+        icon = gfx.load_icon(app)
+    c.fillScreen(WHITE)
+    _draw_body(c, app, 0, 0, icon)
+    _cache[app["id"]] = c
+    return c
+
+
+def _drop_cache():
+    for c in _cache.values():
+        if c:
+            try:
+                c.delete()
+            except Exception:  # noqa: BLE001
+                pass
+    _cache.clear()
+
+
+def _prefetch(apps, page):
+    """まだ取っておいていないタイルを 1 つ作る。作るものが無ければ False。今のページに近い順。"""
+    # 隣のページから。今のページ（もう画面に出ている）は最後
+    order = sorted(range(len(apps)), key=lambda i: abs(i // PER_PAGE - page) or 99)
+    for i in order:
+        if apps[i]["id"] not in _cache:
+            _body_canvas(apps[i])
+            return True
+    return False
+
+
 def _tile(app, slot, icon):
     lcd = M5.Lcd
     x, y, w, h = _tile_rect(slot)
     lcd.drawRoundRect(x + 8, y + 8, w - 16, h - 16, 16, GRAY)
-    gfx.draw_icon(app, x + (w - ICON) // 2, y + 28, ICON, BLACK, WHITE, icon)
-    f = gfx.font(gfx.LARGE)
-    lcd.setFont(f)
-    lcd.setTextColor(BLACK, WHITE)
-    lines = gfx.wrap(app["name"], w - 28)
-    if len(lines) > 2:
-        lines = [lines[0], gfx.fit("".join(lines[1:]), w - 28)]
-    ty = y + 28 + ICON + 14
-    for line in lines:
-        lcd.drawCenterString(line, x + w // 2, ty)
-        ty += gfx.font_h(f) + 4
+    c = _cache.get(app["id"])
+    if c:
+        c.push(x + BODY_X, y + BODY_Y)
+    else:
+        _draw_body(lcd, app, x + BODY_X, y + BODY_Y, icon)
 
 
 def _button(x, label, left, enabled):
@@ -234,8 +321,8 @@ def _page(apps, page, pages):
     lcd = M5.Lcd
     shown = apps[page * PER_PAGE : (page + 1) * PER_PAGE]
     # microSD は画面と同じ SPI バスにあり、startWrite() 中に読むと止まる。
-    # アイコンは描き始める前にまとめて読んでおく。
-    icons = [gfx.load_icon(app) for app in shown]
+    # アイコンは描き始める前にまとめて読んでおく（キャンバスに取ってあるものは読まない）。
+    icons = [None if _cache.get(app["id"]) else gfx.load_icon(app) for app in shown]
     gfx.epd_mode("quality")
     lcd.startWrite()
     lcd.fillScreen(WHITE)
@@ -276,8 +363,11 @@ def _hit(x, y, rx, ry, rw, rh):
     return rx <= x < rx + rw and ry <= y < ry + rh
 
 
-def _wait_touch():
-    """触って離されたら、触り始めた位置 (x, y) を返す。ダイヤルなら ("btn", n)。"""
+def _wait_touch(idle=None):
+    """触って離されたら、触り始めた位置 (x, y) を返す。ダイヤルなら ("btn", n)。
+
+    idle を渡すと、触られていない間に少しずつ呼ぶ（False を返したら、もう呼ばない）。
+    """
     while True:
         M5.update()
         if M5.BtnA.wasPressed():
@@ -291,6 +381,10 @@ def _wait_touch():
                 M5.update()
                 time.sleep_ms(10)
             return x, y
+        if idle is not None:
+            if not idle():
+                idle = None
+            continue
         time.sleep_ms(20)
 
 
@@ -329,10 +423,17 @@ def run(apps, dev, sd_ok):
             page = i // PER_PAGE
             break
     _page(apps, page, pages)
+    core.mark("page sent")
     print("launcher: page", page + 1, "shown, waiting for touch")
+    try:
+        return _loop(apps, page, pages)
+    finally:
+        _drop_cache()  # アプリに PSRAM を返す
 
+
+def _loop(apps, page, pages):
     while True:
-        x, y = _wait_touch()
+        x, y = _wait_touch(lambda: _prefetch(apps, page))
         print("launcher: touch", x, y)
         if x == "btn":
             move = y

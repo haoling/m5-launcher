@@ -22,6 +22,7 @@ def _escape_held():
 
 
 def main():
+    core.mark("launcher imported")
     # 続きから起動するアプリ（時計など）があれば、画面を消さずにそのまま起動する。
     # 電子ペーパーは電源を切っても前の画面が残っているので、消すと余計に点滅する。
     # RTC の割り込みの「鳴った」印も消さない（時計がアラームで起きたかを見分けるのに使う）
@@ -38,8 +39,14 @@ def main():
     from . import grovelog
 
     cfg = {}
-    if resume:
+    # 端末の種類は、ファームの C 側の初期化（board_init）で分かっている
+    dev = core.device()
+    if resume or (dev == "paper" and not (relaunch and not escape)):
+        # M5Paper は、ふつうに起動するときも M5.begin では画面を消さない。全面の書き換えを待つので
+        # 0.5〜1 秒かかるうえ、ランチャーの 1 ページ目は quality（全面の書き換え）で描くので二度手間。
+        # 消すのは「画面をきれいにする」で起動し直すアプリのときだけ
         cfg["clear_display"] = False
+    if resume:
         cfg["disable_rtc_irq"] = False
     if grovelog.enabled():
         # Grove ログの送信がオンなら、Grove の 5V を出さない（M5.begin は既定で出すため）
@@ -48,14 +55,24 @@ def main():
         M5.begin(cfg)
     else:
         M5.begin()
-    dev = core.device()
+    core.mark("M5.begin done")
     if resume and dev == "paper" and resume == core.saver() and core.saver_power_on():
         # 時計セイバーモードで時計を出しているときに電源を入れた。時計を起動せず（再起動を
-        # 挟まず）にランチャーを出す。M5.begin で消さなかった画面はここで消す
+        # 挟まず）にランチャーを出す（画面はすぐ下で白くする）
         print("launcher: power on in saver mode, skip", resume)
         resume = None
-        M5.Lcd.clear()
+    if dev == "paper" and "clear_display" in cfg and not resume:
+        # M5.begin で消す（quality の全面の書き換えを待つ。約 0.8 秒）代わりに、fast で白くしておく。
+        # 何もしないと、前の画面の上に 1 ページ目を描くことになり、ざらついて見える。
+        # fastest（IT8951 の DU4）はコントラストを落とした書き換えなので白が揃いきらず、黒→白にしても
+        # 変わらなかった。fast（DU）は白黒を最後まで駆動する
+        from .gfx import epd_mode
+
+        epd_mode("fast")
+        M5.Lcd.fillScreen(0xFFFFFF)
+        core.mark("screen wiped")
     sd_ok = core.mount_sd(dev)
+    core.mark("microSD mounted" if sd_ok else "microSD not mounted")
     # 本体の設定（本体情報アプリで切り替える）がオンなら、print とエラーを Grove（Port A）へも
     # 流す。アプリへ移っても続く（アプリは同じ実行の中で動くため）
     if grovelog.start():
@@ -75,6 +92,7 @@ def main():
             return
 
     apps = core.list_apps(dev)
+    core.mark("apps listed")
     print("launcher:", dev, "sd" if sd_ok else "no sd", [a["id"] for a in apps])
 
     if dev == "paper":

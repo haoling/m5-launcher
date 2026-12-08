@@ -8,6 +8,10 @@
 # 読み込めないほど壊れているときは、installer.py が Wi-Fi で配信元から取ってくる。
 
 import sys
+import time
+
+# 起動の時刻（ミリ秒はファームが動き始めてから。firmware/boot-trace.sh・tools/boottime.py を参照）
+print("boot: [%d] main.py" % time.ticks_ms())
 
 # UIFlow2 の sys.path の先頭は ''（カレントディレクトリ）。このままだと
 # launcher パッケージの __path__ が相対パス "launcher" になり、アプリ起動時に
