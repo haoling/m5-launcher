@@ -62,14 +62,13 @@ def main():
         print("launcher: power on in saver mode, skip", resume)
         resume = None
     if dev == "paper" and "clear_display" in cfg and not resume:
-        # M5.begin で消す（quality の全面の書き換えを待つ。約 0.8 秒）代わりに、速いモードで黒→白にしておく。
-        # 何もしないと、前の画面の上に 1 ページ目を描くことになり、ざらついて見える。白だけでは
-        # 少し残る（リセットした画面のコントローラーは、前に何が出ていたかを知らないため）ので、
-        # 一度黒にして、どの点も同じところから白へ動かす
+        # M5.begin で消す（quality の全面の書き換えを待つ。約 0.8 秒）代わりに、fast で白くしておく。
+        # 何もしないと、前の画面の上に 1 ページ目を描くことになり、ざらついて見える。
+        # fastest（IT8951 の DU4）はコントラストを落とした書き換えなので白が揃いきらず、黒→白にしても
+        # 変わらなかった。fast（DU）は白黒を最後まで駆動する
         from .gfx import epd_mode
 
-        epd_mode("fastest")
-        M5.Lcd.fillScreen(0x000000)
+        epd_mode("fast")
         M5.Lcd.fillScreen(0xFFFFFF)
         core.mark("screen wiped")
     sd_ok = core.mount_sd(dev)
