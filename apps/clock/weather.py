@@ -3,9 +3,10 @@
 # launcher/phone.py で Gadgetbridge とつながり、/sd/config/phone.json の url を取ってきて
 # もらう。url は次の形の JSON を返すこと（README の「スマホとつながる」を参照）:
 #   {"weather": {"days": [{"d": "2026-12-02", "c": "111", "w": "晴れ 昼前 から くもり",
-#                          "pop": 20, "lo": 8, "hi": 17}, ...]}}
+#                          "pop": 20, "lo": 8, "hi": 17, "hum": 60}, ...]}}
 #   d は日付（その土地の）、c は気象庁の天気コード、w は天気の文（無くてもよい）、
-#   pop は降水確率（%）、lo / hi は最低・最高気温。どれも無くてもよい。
+#   pop は降水確率（%）、lo / hi は最低・最高気温、hum はその日の平均の湿度（%。Open-Meteo の
+#   予報など）。どれも無くてもよい。
 #
 # 取ってきたものは /sd/config/clock_weather.json に残し、1 時間たつまでは取りに行かない。
 # つながらなかったり取れなかったりしたら、次に起きたときにまた試す。
@@ -203,7 +204,7 @@ def lines(cache, today, two_lines=False):
     nums = []
     hi, lo = d.get("hi"), d.get("lo")
     if isinstance(hi, (int, float)) and isinstance(lo, (int, float)):
-        # 「°」は「°C」の印、「☂」は降水確率の傘の印。どちらも日本語フォント（EFont）に無いので、
+        # 「°」は「°C」の印、「☂」は降水確率の傘の印。どれも日本語フォント（EFont）に無いので、
         # face.py が図形で描く
         nums.append("%d/%d°" % (hi, lo))
     elif isinstance(hi, (int, float)):
@@ -212,6 +213,8 @@ def lines(cache, today, two_lines=False):
         nums.append("最低%d°" % lo)
     if isinstance(d.get("pop"), (int, float)):
         nums.append("☂%d%%" % d["pop"])
+    if isinstance(d.get("hum"), (int, float)):
+        nums.append("💧%d%%" % d["hum"])  # 「💧」は湿度のしずくの印（face.py が図形で描く）
     tail = " ".join(nums)
     if not head and not tail:
         return None
