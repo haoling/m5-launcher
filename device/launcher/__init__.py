@@ -39,8 +39,14 @@ def main():
     from . import grovelog
 
     cfg = {}
-    if resume:
+    # 端末の種類は、ファームの C 側の初期化（board_init）で分かっている
+    dev = core.device()
+    if resume or (dev == "paper" and not (relaunch and not escape)):
+        # M5Paper は、ふつうに起動するときも M5.begin では画面を消さない。全面の書き換えを待つので
+        # 0.5〜1 秒かかるうえ、ランチャーの 1 ページ目は quality（全面の書き換え）で描くので二度手間。
+        # 消すのは「画面をきれいにする」で起動し直すアプリのときだけ
         cfg["clear_display"] = False
+    if resume:
         cfg["disable_rtc_irq"] = False
     if grovelog.enabled():
         # Grove ログの送信がオンなら、Grove の 5V を出さない（M5.begin は既定で出すため）
@@ -50,13 +56,11 @@ def main():
     else:
         M5.begin()
     core.mark("M5.begin done")
-    dev = core.device()
     if resume and dev == "paper" and resume == core.saver() and core.saver_power_on():
         # 時計セイバーモードで時計を出しているときに電源を入れた。時計を起動せず（再起動を
-        # 挟まず）にランチャーを出す。M5.begin で消さなかった画面はここで消す
+        # 挟まず）にランチャーを出す（画面はランチャーの 1 ページ目が全面を書き換える）
         print("launcher: power on in saver mode, skip", resume)
         resume = None
-        M5.Lcd.clear()
     sd_ok = core.mount_sd(dev)
     core.mark("microSD mounted" if sd_ok else "microSD not mounted")
     # 本体の設定（本体情報アプリで切り替える）がオンなら、print とエラーを Grove（Port A）へも
