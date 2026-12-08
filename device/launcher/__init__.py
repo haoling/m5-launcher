@@ -58,9 +58,17 @@ def main():
     core.mark("M5.begin done")
     if resume and dev == "paper" and resume == core.saver() and core.saver_power_on():
         # 時計セイバーモードで時計を出しているときに電源を入れた。時計を起動せず（再起動を
-        # 挟まず）にランチャーを出す（画面はランチャーの 1 ページ目が全面を書き換える）
+        # 挟まず）にランチャーを出す（画面はすぐ下で白くする）
         print("launcher: power on in saver mode, skip", resume)
         resume = None
+    if dev == "paper" and "clear_display" in cfg and not resume:
+        # M5.begin で消す（quality の全面の書き換えを待つ。約 0.8 秒）代わりに、速いモードで白くしておく。
+        # 何もしないと、前の画面の上に 1 ページ目を描くことになり、ざらついて見える
+        from .gfx import epd_mode
+
+        epd_mode("fastest")
+        M5.Lcd.fillScreen(0xFFFFFF)
+        core.mark("screen wiped")
     sd_ok = core.mount_sd(dev)
     core.mark("microSD mounted" if sd_ok else "microSD not mounted")
     # 本体の設定（本体情報アプリで切り替える）がオンなら、print とエラーを Grove（Port A）へも
