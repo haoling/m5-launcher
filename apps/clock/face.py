@@ -105,7 +105,7 @@ def crumb(step):
 
     画面の書き込み中に呼ぶので、import と microSD はしない。print は UART なので構わない。
     """
-    print("clock: @", step)
+    print("clock: @ [%d] %s" % (time.ticks_ms(), step))
     if _rtc is not None:
         try:
             _rtc.memory(step.encode())

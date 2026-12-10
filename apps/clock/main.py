@@ -26,37 +26,6 @@ import time
 print("clock: [%d] main" % time.ticks_ms())
 
 
-def _probe():
-    """（調べ物用・後で消す）メモリの片付けと microSD の stat にかかる時間を出す。"""
-    import gc
-    import os
-
-    print("clock: probe mem free %d alloc %d" % (gc.mem_free(), gc.mem_alloc()))
-    t = time.ticks_ms()
-    gc.collect()
-    print("clock: probe gc.collect %d ms, free %d" % (time.ticks_diff(time.ticks_ms(), t), gc.mem_free()))
-    t = time.ticks_ms()
-    for i in range(10):
-        try:
-            os.stat("probe%d.py" % i)  # 無いファイル（import が探すのと同じ）
-        except OSError:
-            pass
-    print("clock: probe stat x10 %d ms" % time.ticks_diff(time.ticks_ms(), t))
-    t = time.ticks_ms()
-    for i in range(10):
-        os.stat("power.mpy")
-    print("clock: probe stat(found) x10 %d ms" % time.ticks_diff(time.ticks_ms(), t))
-    t = time.ticks_ms()
-    with open("power.mpy", "rb") as f:
-        n = len(f.read())
-    print("clock: probe read %d B %d ms" % (n, time.ticks_diff(time.ticks_ms(), t)))
-
-
-try:
-    _probe()
-except Exception as e:  # noqa: BLE001
-    print("clock: probe", e)
-
 import os  # noqa: E402
 
 import M5  # noqa: E402
