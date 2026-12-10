@@ -616,6 +616,7 @@ class _Look:
         self.words_font = cfg.get("words_font") or "builtin"
         self.words_white = cfg.get("words_color") == "white"  # 言葉を白抜きにする
         self.bg_canvas = None  # 間引いて読んだ背景（prepare_quick_bg）
+        self.screen = None  # 背景と言葉の欄を描き上げた画面全体のキャンバス（prepare_quick_screen）
 
 
 def _background(lay, look, x, y, w, h, g=None):
@@ -645,6 +646,11 @@ def _background(lay, look, x, y, w, h, g=None):
             look.image = None
             look.plate = False
             look.halo = None
+    _band(lay, look, x, y, w, h, ox, oy, g)
+
+
+def _band(lay, look, x, y, w, h, ox=0, oy=0, g=None):
+    """配置の帯（band）を、(x, y, w, h) の中だけ描く。g にキャンバスを渡すと、その (0, 0) を画面の (ox, oy) として描く。"""
     band = lay["band"]
     if look.plate and band:
         bx, by, bw, bh = band["x"], band["y"], band["w"], band["h"]
@@ -1184,13 +1190,66 @@ def prepare_quick_bg(f, look):
             g.delete()
 
 
+def prepare_quick_screen(f, look):
+    """言葉の表示の quick で、背景と言葉の欄を画面全体のキャンバスに描き上げておく（画面の書き込みを
+    始める前に呼ぶ）。描けたら True で、look.screen に入れる（render は送るだけ）。
+
+    今までは、言葉の欄のキャンバスに背景を元の大きさで読み（520x520 で 0.6 秒）、それとは別に画面全体の
+    背景を間引いて読んでいた（0.6 秒）。ここでは間引いて読んだ背景（1/QUICK_BG_DIV）を画面全体の
+    キャンバスに拡大して写し、その上に言葉を描くので、JPEG を読むのは 1 回で済む。
+    使えなければ False（今までどおり prepare_words と prepare_quick_bg で描く）。
+    キャンバスは描き終わったら release_quick_bg で手放す。
+    """
+    path = look.image
+    if kind(f.lay) != "words" or not path or not path.lower().endswith((".jpg", ".jpeg")):
+        return False
+    W, H = (960, 540) if f.lay["land"] else (540, 960)
+    w, h = W // QUICK_BG_DIV, H // QUICK_BG_DIV
+    g = b = None
+    try:
+        t = time.ticks_ms()
+        g = M5.Lcd.newCanvas(W, H, 16, True)
+        if g.width() != W or g.height() != H:
+            note("quick screen: no canvas")
+            return False
+        # 間引いた背景のキャンバスは画面全体のキャンバスの子にする（pushRotateZoom は親に描く）
+        b = g.newCanvas(w, h, 16, True)
+        if b.width() != w or b.height() != h or not hasattr(b, "pushRotateZoom"):
+            note("quick screen: no canvas or zoom")
+            return False
+        b.fillRect(0, 0, w, h, WHITE)
+        b.drawImage(path, 0, 0, w, h, 0, 0, 1 / QUICK_BG_DIV, 1 / QUICK_BG_DIV)
+        crumb("bg: quick 1/%d %d ms" % (QUICK_BG_DIV, time.ticks_diff(time.ticks_ms(), t)))
+        t = time.ticks_ms()
+        b.pushRotateZoom(W // 2, H // 2, 0, QUICK_BG_DIV, QUICK_BG_DIV)
+        b.delete()
+        b = None
+        crumb("bg: zoom canvas %d ms" % time.ticks_diff(time.ticks_ms(), t))
+        _band(f.lay, look, 0, 0, W, H, 0, 0, g)
+        _words_text(f, look, g, look.words_font, 0, 0)
+        look.screen = g
+        g = None
+        return True
+    except Exception as e:  # noqa: BLE001  描けなければ今までどおり
+        note("quick screen: %r" % e)
+        return False
+    finally:
+        if b is not None:
+            b.delete()
+        if g is not None:
+            g.delete()
+
+
 def release_quick_bg(look):
     if look.bg_canvas is not None:
         look.bg_canvas.delete()
         look.bg_canvas = None
+    if look.screen is not None:
+        look.screen.delete()
+        look.screen = None
 
 
-def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None, quick=False):
+def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None, quick=False, frame=None):
     """start〜end（UTC の秒）の時計を、画面全体に描く。
 
     image は背景画像のパス（M5GFX の drawImage がファイルから直接描く。main.load_image）。
@@ -1200,20 +1259,31 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None,
     quick なら、背景と時計の部品（文字盤・数字・言葉）だけを描き、日付・天気・電池などの行は
     描かない（すぐ描き直す前提の、時計になったことを急いで見せるための絵）。背景の JPEG は、
     使えるファームなら間引いて読んで拡大する（QUICK_BG_DIV）。
+
+    frame に同じ start〜end の Frame を渡すと、作り直さずにそれを描く。
     """
-    f = Frame(cfg, start, end, usb)
+    f = frame or Frame(cfg, start, end, usb)
     look = _Look(cfg, image, quick)
-    prepare_words(f, look)  # microSD を読むことがあるので、画面の書き込みを始める前に
-    if quick:
-        prepare_quick_bg(f, look)  # 同じく、画面の書き込みを始める前に
+    # どれも microSD を読むことがあるので、画面の書き込みを始める前に
+    if not (quick and prepare_quick_screen(f, look)):
+        prepare_words(f, look)
+        if quick:
+            prepare_quick_bg(f, look)
     _begin(f, mode)
     lcd = M5.Lcd
     try:
         W = lcd.width()
         H = lcd.height()
-        _background(f.lay, look, 0, 0, W, H)
+        if look.screen is not None:
+            # 背景と言葉の欄は描き上げてあるので、送るだけ
+            t = time.ticks_ms()
+            look.screen.push(0, 0)
+            crumb("bg: screen push %d ms" % time.ticks_diff(time.ticks_ms(), t))
+        else:
+            _background(f.lay, look, 0, 0, W, H)
         for name, box in parts(f.lay):
-            _draw_part(name, f, look)
+            if look.screen is None or name != "words":
+                _draw_part(name, f, look)
         if not quick:
             _draw_date(f, look)
             _draw_weather(f, look)

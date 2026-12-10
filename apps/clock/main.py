@@ -32,8 +32,11 @@ import conf as C
 import face
 import layouts as L
 import power
-import ui
 import weather
+
+# ui（設定画面の部品）は設定画面を出すときだけ読む。時計セイバーモードやアラームで起きたときは
+# 使わないので、起動を速くするため（.py のときはコンパイルもかかる）
+power.log("imported")
 
 APP_ID = (launcher.app_dir() or "/clock").rsplit("/", 1)[-1]
 MENU_TIMEOUT_MS = 90000
@@ -193,6 +196,8 @@ def layout_ok(cfg):
 
 def show_layout_error(e):
     """配置が壊れていると知らせる。触るか時間切れで戻る（そのあと設定画面）。"""
+    import ui
+
     power.log("layout error: %s" % e)
     face.set_rotation(False)
     con = Console(title="配置のエラー")
@@ -262,10 +267,10 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
                     # そのあと全部入りの絵を quality（GC16）で描き直して、網点と前の画面の残像を消す。
                     # 黒→白に塗ってから描き直すと、描いている 3 秒ほどの間、画面が白いままになる。
                     # 描き直すなら、描いている間は 1 回目の絵が見えたままで、最後に一度ちらつくだけ
-                    face.render(cfg, start, end, image, usb, "fast", quick=True)
+                    face.render(cfg, start, end, image, usb, "fast", quick=True, frame=f)
                     power.log("drawn (first)")
                     clean = False
-                f = face.render(cfg, start, end, image, usb, "quality")
+                f = face.render(cfg, start, end, image, usb, "quality", frame=f)
                 known_all = True
             else:
                 # 毎時 0 分は、文字盤のまわりだけ点滅させて残像を消す
@@ -355,6 +360,8 @@ def bar_on_top(layout_id):
 
 def preview(c, start, end, image, overlay):
     """設定 c の時計を描いて見せる。配置が壊れていれば、その知らせを描く。"""
+    import ui
+
     try:
         face.layout(c["layout"])
     except L.LayoutError as e:
@@ -366,6 +373,8 @@ def preview(c, start, end, image, overlay):
 
 def pick_layout(cfg):
     """今の表示（アナログ・デジタル・言葉）の配置から選ぶ。"""
+    import ui
+
     face.forget_layouts()  # ファイルを書き直したかもしれないので読み直す
     ids = L.ids(L.kind_of(cfg["layout"]) or "analog")
     if not ids:
@@ -423,6 +432,8 @@ def next_style(cfg):
 
 def pick_font(cfg):
     """言葉の字体を、時計を描いて見せながら選ぶ。"""
+    import ui
+
     fonts = face.font_list()
     ids = [fid for fid, name, sizes in fonts]
     cur = cfg.get("words_font") or "builtin"
@@ -464,6 +475,8 @@ def next_battery(cfg):
 
 
 def pick_background(cfg):
+    import ui
+
     paths = [""] + C.images()
     if len(paths) == 1:
         face.set_rotation(False)
@@ -529,6 +542,8 @@ def can_saver():
 
 def settings(cfg):
     """設定画面。"start"・"home"・"timeout"（何もしないまま時間切れ）を返す。"""
+    import ui
+
     clean = True  # 時計から開いたときは、画面全体を点滅させて残像を消してからメニューを描く
     while True:
         # 配置などを選ぶときに描いて見せる時計にも、残してある天気を出す
