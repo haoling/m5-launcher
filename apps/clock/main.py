@@ -25,7 +25,6 @@ import time
 # 起動にかかる時間の内訳を見るため、import の区切りごとに時刻を出す（power.log と同じ形）
 print("clock: [%d] main" % time.ticks_ms())
 
-
 import os  # noqa: E402
 
 import M5  # noqa: E402
