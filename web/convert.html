@@ -135,7 +135,7 @@ python3 m5book-convert.py --vertical --sizes 20,24 novel.txt
 python3 m5book-convert.py --family mincho book.epub    # 明朝だけ入れる
 python3 m5book-convert.py --no-shared book.txt         # 共通フォントを使わない
 python3 m5book-convert.py --split novel.epub           # 250 KB ほどずつに分ける（連載中の小説向け）</pre>
-        <p class="muted">フォントは、このページと同じ Noto の明朝・ゴシックを、このサイトから取ってきて使います（<code>~/.cache/m5book-convert/</code> に置いておきます）。どちらかだけなら <code>--family mincho</code>（明朝）か <code>--family gothic</code>（ゴシック）。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。共通フォントを使わないなら <code>--no-shared</code>。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
+        <p class="muted">フォントは、このページと同じ Noto の明朝・ゴシックを、このサイトから取ってきて使います（<code>~/.cache/m5book-convert/</code> に置いておきます）。どちらかだけなら <code>--family mincho</code>（明朝）か <code>--family gothic</code>（ゴシック）。ほかのフォントは <code>--font 名前=ファイル</code>（何度でも）で、内蔵フォントだけなら <code>--no-fonts</code>。共通フォントを使わないなら <code>--no-shared</code>。前に作ったファイルを上書き・削除するときは確かめます（聞かずに進めるなら <code>-y</code>）。できた <code>.m5b</code> は、<a href="send.html">送信ページ</a>のコマンド（<code>m5-inbox-send.py send book.m5b</code>）で端末へ送れます。くわしくは <code>python3 m5book-convert.py -h</code> で。</p>
       </div>
     </details>
   </section>
