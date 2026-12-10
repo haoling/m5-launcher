@@ -30,6 +30,13 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。変換ペー�
   python3 m5book-convert.py --ruby off book.txt           # ふりがなを出さない
   python3 m5book-convert.py --no-shared book.txt          # 共通フォントを使わず、本で使う字を全部入れる
   python3 m5book-convert.py --split novel.epub            # 連載中の小説: 250 KB ほどずつのファイルに分ける
+  python3 m5book-convert.py -y --split novel.epub         # 前に作ったファイルを確かめずに上書き・削除する
+
+上書き:
+  前に作った .m5b・.m5b1, … ・.m5bf があって中身が変わるとき（と、もう要らなくなったファイルを消すとき）は、
+  ファイルの一覧を出して、上書き・削除してよいか聞く。y 以外ならその本は書かない。-y を付けると聞かない。
+  入力が端末でない（パイプ・cron など）ときは聞けないので、-y が無ければその本は書かない。
+  中身が同じファイルは書き込まない（日付も変わらない）。
 
 分ける（--split）:
   章を頭から順に詰めていき、目安の大きさ（既定 250 KB）を超えたら次のファイルにする（章の途中では切らない）。
@@ -979,6 +986,47 @@ def parse_family(arg):
     return names
 
 
+def plan_output(dest, files, info):
+    """書き込むファイルを決める。戻り値: (書くもの [(パス, 中身)], そのうち上書きするもの [パス], 消すもの [パス])。
+
+    中身が同じファイルは書かない（日付も変わらない）。前に作ったときの、もう要らない中身（.m5b<番号>）と、
+    分けなかったときの .m5bf は消す。"""
+    writes = []
+    overwrites = []
+    for suffix, data in files:
+        p = Path(str(dest) + suffix)
+        if p.exists():
+            if p.is_file() and p.read_bytes() == data:
+                continue
+            overwrites.append(p)
+        writes.append((p, data))
+    removes = []
+    k = info["parts"] + 1
+    while Path(f"{dest}{k}").exists():
+        removes.append(Path(f"{dest}{k}"))
+        k += 1
+    if not info["parts"] and Path(f"{dest}f").exists():
+        removes.append(Path(f"{dest}f"))
+    return writes, overwrites, removes
+
+
+def confirm(overwrites, removes):
+    """上書き・削除してよいか聞く。端末から動かしていないとき（入力がパイプなど）は、聞けないので None"""
+    for p in overwrites:
+        log(f"  上書き: {p}")
+    for p in removes:
+        log(f"  削除:   {p}")
+    if not sys.stdin.isatty():
+        log("前に作ったファイルを上書き・削除することになります。確かめずに進めるなら -y を付けてください")
+        return None
+    what = "・".join(w for w, l in (("上書き", overwrites), ("削除", removes)) if l)
+    try:
+        ans = input(f"{what}してよいですか？ [y/N] ")
+    except EOFError:
+        ans = ""
+    return ans.strip().lower() in ("y", "yes")
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="テキスト・EPUB・PDF を、リーダーアプリ用の .m5b に変換する",
@@ -1010,6 +1058,7 @@ def main():
         "--split", nargs="?", type=int, const=SPLIT_KB, metavar="KB",
         help=f"章をこの大きさほどずつのファイルに分ける（連載中の小説向け。KB を省くと {SPLIT_KB}）",
     )
+    ap.add_argument("-y", "--yes", action="store_true", help="前に作ったファイルを、確かめずに上書き・削除する")
     args = ap.parse_args()
 
     try:
@@ -1059,6 +1108,7 @@ def main():
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
     failed = 0
+    skipped = 0
     shared = set()
     for path in args.files:
         log(f"--- {path}")
@@ -1067,15 +1117,22 @@ def main():
             dest = (args.out or path.parent) / (path.stem + ".m5b")
             if dest.resolve() == path.resolve():
                 raise ValueError("元のファイルと同じ名前になるので、-o で別のフォルダを指定してください")
-            for suffix, data in files:
-                Path(str(dest) + suffix).write_bytes(data)
-            # 前に作ったときの、もう要らない中身（.m5b<番号>）と、分けなかったときの .m5bf を消す
-            k = info["parts"] + 1
-            while Path(f"{dest}{k}").exists():
-                Path(f"{dest}{k}").unlink()
-                k += 1
-            if not info["parts"] and Path(f"{dest}f").exists():
-                Path(f"{dest}f").unlink()
+            writes, overwrites, removes = plan_output(dest, files, info)
+            if (overwrites or removes) and not args.yes:
+                ok = confirm(overwrites, removes)
+                if not ok:
+                    if ok is None:
+                        failed += 1  # 聞けなかった（スクリプトから動かしたときに気づけるよう、失敗にする）
+                    skipped += 1
+                    log("書きませんでした（ファイルはそのままです）")
+                    continue
+            for p, data in writes:
+                p.write_bytes(data)
+            for p in removes:
+                p.unlink()
+            same = len(files) - len(writes)
+            if same:
+                log(f"中身が同じなので書き込まなかったファイル: {same} 個")
             shared |= set(info["shared"])
             total = sum(len(d) for _, d in files)
             log(
@@ -1087,6 +1144,8 @@ def main():
         except Exception as e:
             failed += 1
             log(f"エラー: {e}")
+    if skipped:
+        log(f"上書きしなかった本: {skipped} 冊")
     if shared:
         log(f"共通フォント {'・'.join(sorted(shared))} を使います。端末ではアプリ同期で取ってきます")
     sys.exit(1 if failed else 0)
