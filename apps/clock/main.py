@@ -20,19 +20,28 @@
 # 配置は microSD の /config/clock_layouts.json から読む（layouts.py）。ファイルか選んでいる配置が
 # 壊れていたら、エラーを出して設定画面に戻る。
 
-import os
 import time
 
-import M5
-import launcher
-from launcher import core
-from launcher.console import Console
+# 起動にかかる時間の内訳を見るため、import の区切りごとに時刻を出す（power.log と同じ形）
+print("clock: [%d] main" % time.ticks_ms())
 
-import conf as C
-import face
-import layouts as L
-import power
-import weather
+import os  # noqa: E402
+
+import M5  # noqa: E402
+import launcher  # noqa: E402
+from launcher import core  # noqa: E402
+from launcher.console import Console  # noqa: E402
+
+print("clock: [%d] import launcher" % time.ticks_ms())
+import conf as C  # noqa: E402
+import layouts as L  # noqa: E402
+import weather  # noqa: E402
+
+print("clock: [%d] import conf, layouts, weather" % time.ticks_ms())
+import face  # noqa: E402
+
+print("clock: [%d] import face" % time.ticks_ms())
+import power  # noqa: E402
 
 # ui（設定画面の部品）は設定画面を出すときだけ読む。時計セイバーモードやアラームで起きたときは
 # 使わないので、起動を速くするため（.py のときはコンパイルもかかる）
@@ -253,9 +262,11 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
         power.feed()
         ble = start_weather(cfg, ble_later)  # BLE はアドバタイズだけ始めて、時計は待たずに描く
         ble_later = False
+        power.log("weather ready")
         start, end = window(cfg, usb)
         try:
             f = face.Frame(cfg, start, end, usb)
+            power.log("frame ready")
             power.log("draw %s" % ("update" if (soft and prev is not None and f.day == prev.day) else "full"))
             if not soft or prev is None or f.day != prev.day:
                 # 初めて・設定を変えた後・日付が変わったときは、画面全体をきれいに描く

@@ -1293,7 +1293,9 @@ def render(cfg, start, end, image=None, usb=False, mode="quality", overlay=None,
     finally:
         # 途中で例外になっても、必ず画面の書き込みを終える。終えないまま戻ると、例外を microSD に
         # 書いたところで（画面と同じ SPI バスなので）固まる
+        crumb("endWrite")
         lcd.endWrite()
+        crumb("written")
         release_quick_bg(look)
     return f
 
