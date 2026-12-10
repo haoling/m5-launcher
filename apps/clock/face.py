@@ -18,6 +18,7 @@ import time
 import M5
 from launcher import gfx
 
+import bgcache
 import conf as C
 import layouts as L
 import weather as W
@@ -1190,14 +1191,34 @@ def _begin(f, mode):
     M5.Lcd.startWrite()
 
 
+def _quick_source(image, land):
+    """quick で間引いた背景をどこから読むか (パス, 倍率)。使えなければ (None, None)。
+
+    縮小キャッシュ（bgcache）があればそれを等倍で、無ければ元の JPEG を 1/QUICK_BG_DIV に間引いて読む。
+    microSD を見るので、画面の書き込みを始める前に呼ぶ。
+    """
+    if not image:
+        return None, None
+    try:
+        cache = bgcache.lookup(image, land, QUICK_BG_DIV)
+    except Exception as e:  # noqa: BLE001
+        note("bgcache: %r" % e)
+        cache = None
+    if cache:
+        return cache, 1
+    if image.lower().endswith((".jpg", ".jpeg")):
+        return image, 1 / QUICK_BG_DIV
+    return None, None
+
+
 def prepare_quick_bg(f, look):
     """背景の JPEG を縦横 1/QUICK_BG_DIV でキャンバスに読んでおく（画面の書き込みを始める前に呼ぶ）。
 
     読めたら look.bg_canvas に入れ、_background は拡大して送るだけにする。使えなければ None のまま
     （今までどおり元の大きさで描く）。キャンバスは描き終わったら release_quick_bg で手放す。
     """
-    path = look.image
-    if not path or not path.lower().endswith((".jpg", ".jpeg")):
+    path, scale = _quick_source(look.image, f.lay["land"])
+    if path is None:
         return
     w, h = (960, 540) if f.lay["land"] else (540, 960)
     w //= QUICK_BG_DIV
@@ -1211,8 +1232,8 @@ def prepare_quick_bg(f, look):
             g.delete()
             return
         g.fillRect(0, 0, w, h, WHITE)
-        g.drawImage(path, 0, 0, w, h, 0, 0, 1 / QUICK_BG_DIV, 1 / QUICK_BG_DIV)
-        crumb("bg: quick 1/%d %d ms" % (QUICK_BG_DIV, time.ticks_diff(time.ticks_ms(), t)))
+        g.drawImage(path, 0, 0, w, h, 0, 0, scale, scale)
+        crumb("bg: quick 1/%d %d ms%s" % (QUICK_BG_DIV, time.ticks_diff(time.ticks_ms(), t), " (cache)" if scale == 1 else ""))
         look.bg_canvas = g
     except Exception as e:  # noqa: BLE001  読めなければ元の大きさで描く
         note("quick bg: %r" % e)
@@ -1230,8 +1251,10 @@ def prepare_quick_screen(f, look):
     使えなければ False（今までどおり prepare_words と prepare_quick_bg で描く）。
     キャンバスは描き終わったら release_quick_bg で手放す。
     """
-    path = look.image
-    if kind(f.lay) != "words" or not path or not path.lower().endswith((".jpg", ".jpeg")):
+    if kind(f.lay) != "words":
+        return False
+    path, scale = _quick_source(look.image, f.lay["land"])
+    if path is None:
         return False
     W, H = (960, 540) if f.lay["land"] else (540, 960)
     w, h = W // QUICK_BG_DIV, H // QUICK_BG_DIV
@@ -1248,8 +1271,8 @@ def prepare_quick_screen(f, look):
             note("quick screen: no canvas or zoom")
             return False
         b.fillRect(0, 0, w, h, WHITE)
-        b.drawImage(path, 0, 0, w, h, 0, 0, 1 / QUICK_BG_DIV, 1 / QUICK_BG_DIV)
-        crumb("bg: quick 1/%d %d ms" % (QUICK_BG_DIV, time.ticks_diff(time.ticks_ms(), t)))
+        b.drawImage(path, 0, 0, w, h, 0, 0, scale, scale)
+        crumb("bg: quick 1/%d %d ms%s" % (QUICK_BG_DIV, time.ticks_diff(time.ticks_ms(), t), " (cache)" if scale == 1 else ""))
         t = time.ticks_ms()
         b.pushRotateZoom(W // 2, H // 2, 0, QUICK_BG_DIV, QUICK_BG_DIV)
         b.delete()

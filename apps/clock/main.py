@@ -166,6 +166,27 @@ def finish_weather(cfg, handle, f, image, known_all):
         return f, False
 
 
+def make_bg_cache(image, lay):
+    """背景の縮小キャッシュ（1 回目の描画で読む小さい JPEG。bgcache.py）が無ければ作る。
+
+    時計を描き終わってから呼ぶ（microSD を読み書きする）。背景ごとに初めの 1 回だけ時間がかかる。
+    """
+    if not image:
+        return
+    import bgcache
+
+    try:
+        if bgcache.lookup(image, lay["land"], face.QUICK_BG_DIV):
+            return
+        if not bgcache.can_build():
+            return
+        power.log("bgcache: build %s" % image)
+        out = bgcache.build(image, lay["land"], face.QUICK_BG_DIV, power.feed, power.log)
+        power.log("bgcache: %s" % out)
+    except Exception as e:  # noqa: BLE001  作れなくても時計は動く
+        log_error(e)
+
+
 def wait_until(utc):
     """utc まで待つ。途中で画面を触るかダイヤルを押したら True。"""
     M5.update()
@@ -258,6 +279,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     # 時計セイバーモード・設定画面から始めたとき（人が待っている）は、天気の BLE を描き終わってから
     # 始める。描いている間に BLE が動くと、背景の展開などが遅くなる（1.0 秒が 1.5 秒になっていた）
     ble_later = clean
+    cache_tried = False  # 背景の縮小キャッシュを（無ければ）作ったか。この起動で 1 回だけ
     while True:
         power.feed()
         ble = start_weather(cfg, ble_later)  # BLE はアドバタイズだけ始めて、時計は待たずに描く
@@ -309,6 +331,9 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
                 if redraw:
                     power.log("clock was off, redraw")
                     continue
+        if prev is not None and not cache_tried:
+            cache_tried = True
+            make_bg_cache(image, lay)
         if time.time() >= end - 3:
             continue  # 描いている間に次の更新時刻が来た
 
