@@ -862,6 +862,7 @@ from words import phrase  # noqa: E402  言い回しは words.py（フォント�
 # setFont で開き直す（setFont は前のファイルを閉じる。loadFont は閉じない）。
 
 _font_list = None
+_font_bufs = {}  # VLW のパス -> 中身（_font_data）
 _font_paths = {}  # (id, 大きさ) -> VLW のパス（load_fonts で、あるものだけ入れる）
 _canvas = None  # 言葉の欄のキャンバス（使い回す）
 
@@ -934,8 +935,37 @@ def _words_font(g, fid, size):
     if path is None:
         return False
     g.setTextSize(1)
-    g.setFont(path)
+    buf = _font_data(path)
+    if buf is None or not g.loadFont(buf):
+        g.setFont(path)  # メモリに読めなければ、今までどおりファイルから
     return True
+
+
+def _font_data(path):
+    """VLW のファイルの中身（一度読んだものは覚えておく）。読めなければ None。
+
+    ファイルのまま M5GFX に渡すと、字を描くたびに microSD から字の形を読むので、縁取り（8 回）と
+    合わせて 9 回描く言葉の欄では 96 ドットで 0.7 秒かかっていた。メモリに読んでおけば一度で済む。
+    M5GFX はこの bytearray を指したまま使うので、フォントを使っている間は捨てないこと（ここで持つ）。
+    画面の書き込み中に初めて呼ばないこと（microSD を読む）。
+    """
+    buf = _font_bufs.get(path)
+    if buf is None:
+        try:
+            import os
+
+            t = time.ticks_ms()
+            buf = bytearray(os.stat(path)[6])
+            with open(path, "rb") as fp:
+                n = fp.readinto(buf)
+            if n != len(buf):
+                return None
+            _font_bufs[path] = buf
+            crumb("words: font loaded %d B %d ms" % (n, time.ticks_diff(time.ticks_ms(), t)))
+        except (OSError, MemoryError) as e:
+            note("font data: %r" % e)
+            return None
+    return buf
 
 
 def _words_canvas(w, h):
@@ -1003,7 +1033,7 @@ def _words_text(f, look, tg, fid, ox, oy):
     elif look.plate and not f.lay["band"]:
         tg.fillRoundRect(x - ox + 2, y - oy + 2, w - 4, h - 4, 16, WHITE)
     halo = look.halo  # 背景画像に直接描くときは、字のまわりを地の色で縁取る
-    crumb("words: font")
+    crumb("words: font %s" % fid)
 
     # 欄に収まるいちばん大きい字にする
     limit = d["size"]

@@ -220,36 +220,6 @@ def show_layout_error(e):
     ui.event(MENU_TIMEOUT_MS)
 
 
-def _probe(image):
-    """（調べ物用・後で消す）背景のキャッシュを作る前に、microSD を読む速さと、小さい JPEG を読む時間を計る。"""
-    if not image:
-        return
-    try:
-        t = time.ticks_ms()
-        n = 0
-        buf = bytearray(16384)
-        with open(image, "rb") as f:
-            while True:
-                k = f.readinto(buf)
-                if not k:
-                    break
-                n += k
-        ms = time.ticks_diff(time.ticks_ms(), t)
-        power.log("probe read %d B %d ms (%d KB/s)" % (n, ms, n // max(1, ms)))
-        for path in ("/sd/clock/half.jpg", "/sd/clock/half.png"):
-            try:
-                os.stat(path)
-            except OSError:
-                continue
-            g = M5.Lcd.newCanvas(270, 480, 16, True)
-            t = time.ticks_ms()
-            g.drawImage(path, 0, 0, 270, 480, 0, 0)
-            power.log("probe %s %d ms" % (path, time.ticks_diff(time.ticks_ms(), t)))
-            g.delete()
-    except Exception as e:  # noqa: BLE001
-        power.log("probe: %r" % e)
-
-
 def clock(cfg, usb=False, **kw):
     """run_clock。(USB 給電中か, 時計を出せたか) を返す。配置が壊れていたらエラーを出して戻る。"""
     try:
@@ -270,7 +240,6 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
     lay = prepare_layout(cfg)
     power.log("layout ready")
     image = load_image(cfg)
-    _probe(image)
     face.load_fonts(cfg)
     power.log("loaded (image %s)" % image)
     soft = cfg.get("refresh") != "full"
