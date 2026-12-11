@@ -867,6 +867,7 @@ from clock_words import phrase  # noqa: E402  言い回しは clock_words.py（�
 # setFont で開き直す（setFont は前のファイルを閉じる。loadFont は閉じない）。
 
 _font_list = None
+_halo_px = {}  # (id, 大きさ) -> 縁取りのフォントの太さ（fonts.json の halo。縁取りのフォントがあるもの）
 _app_dir = None  # ランチャーの中で呼ばれたとき（preload）のアプリのフォルダ
 _font_bufs = {}  # VLW のパス -> 中身（_font_data）
 _font_paths = {}  # (id, 大きさ) -> VLW のパス（load_fonts で、あるものだけ入れる）
@@ -889,6 +890,8 @@ def font_list():
             with open(base + "/fonts/fonts.json" if base else "fonts/fonts.json") as fp:
                 for it in json.load(fp)["fonts"]:
                     _font_list.append((it["id"], it["name"], it["sizes"]))
+                    for size, px in zip(it["sizes"], it.get("halo") or ()):
+                        _halo_px[(it["id"], size)] = px
         except (OSError, ValueError, KeyError) as e:
             print("clock: fonts.json:", e)
     return _font_list
@@ -929,15 +932,28 @@ def load_fonts(cfg):
             _font_paths[(fid, size)] = path
         except OSError as e:
             print("clock: font:", path, e)
+            continue
+        if (fid, size) in _halo_px:
+            path = "%s%s-%d-halo.vlw" % (base, fid, size)
+            try:
+                os.stat(path)
+                _font_paths[(fid, size, "halo")] = path
+            except OSError as e:
+                print("clock: font:", path, e)
 
 
-def _words_font(g, fid, size):
-    """g の字を、字体 fid の大きさ size にする。使えなければ False。"""
+def _words_font(g, fid, size, halo=False):
+    """g の字を、字体 fid の大きさ size にする。使えなければ False。
+
+    halo なら縁取りのフォント（字を太らせた形。tools/make_clock_fonts.py）にする。
+    """
     if fid == "builtin":
+        if halo:
+            return False
         g.setFont(_font("EFontJA24"))
         g.setTextSize(size // 24)
         return True
-    path = _font_paths.get((fid, size))
+    path = _font_paths.get((fid, size, "halo") if halo else (fid, size))
     if path is None:
         return False
     g.setTextSize(1)
@@ -957,6 +973,11 @@ def _font_data(path):
     """
     buf = _font_bufs.get(path)
     if buf is None:
+        buf = _warm_get(path)
+        if buf is not None:
+            _font_bufs[path] = buf
+            crumb("words: font warm %d B" % len(buf))
+            return buf
         try:
             import os
 
@@ -972,6 +993,21 @@ def _font_data(path):
             note("font data: %r" % e)
             return None
     return buf
+
+
+def _warm_get(path):
+    """ランチャーが待ち時間に読んでおいた path の中身（launcher/warm.py）。無ければ None。"""
+    try:
+        from launcher import warm
+
+        return warm.get(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def font_paths_used():
+    """この起動で読んだフォント（縁取りも）のパス。次の起動のために、ランチャーに読んでおいてもらう。"""
+    return list(_font_bufs)
 
 
 def _words_canvas(w, h):
@@ -1061,17 +1097,32 @@ def _words_text(f, look, tg, fid, ox, oy):
     size, lh, gap = chosen
     crumb("words: text %d" % size)
     ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
+    at = []  # 各行の (文字, 左, 上)
     for ln in lines:
         tw = tg.textWidth(ln)
         tx = x + 12 if align == "l" else (x + w - 12 - tw if align == "r" else x + (w - tw) // 2)
-        if halo:
+        at.append((ln, tx - ox, ty - oy))
+        ty += lh + gap
+    if halo:
+        px = _halo_px.get((fid, size))
+        if px and _words_font(tg, fid, size, True):
+            # 縁取りのフォント（字を px ドット太らせた形）を地の色で 1 回描く。M5GFX は字の上端を
+            # フォントの中でいちばん高い字に合わせるので、太らせた分だけ上に描く
+            crumb("words: halo font")
+            tg.setTextColor(bg, bg)
+            for ln, tx, ty in at:
+                tg.drawString(ln, tx, ty - px)
+            _words_font(tg, fid, size)
+        else:
+            # 縁取りのフォントが無ければ、同じ字を縦横斜めにずらして 8 回描く
             sp = max(2, size // 24)
             tg.setTextColor(bg, bg)
-            for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
-                tg.drawString(ln, tx - ox + dx, ty - oy + dy)
-        tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
-        tg.drawString(ln, tx - ox, ty - oy)
-        ty += lh + gap
+            for ln, tx, ty in at:
+                for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
+                    tg.drawString(ln, tx + dx, ty + dy)
+    tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
+    for ln, tx, ty in at:
+        tg.drawString(ln, tx, ty)
     tg.setTextSize(1)
     if tg is not M5.Lcd:
         tg.unloadFont()

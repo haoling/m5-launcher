@@ -7,7 +7,12 @@
 - 大きさは SIZES のドット数。時計は欄に収まるいちばん大きいものを使う。
 - フォントは Google Fonts のリポジトリから取ってくる（どれも SIL Open Font License 1.1）。
   取ってきたものは build/fonts-cache/ に置き、次からはそれを使う。
-- 出力: apps/clock/fonts/<id>-<大きさ>.vlw、<id>-OFL.txt（ライセンス）、fonts.json（一覧）
+- 出力: apps/clock/fonts/<id>-<大きさ>.vlw、<id>-<大きさ>-halo.vlw（縁取り）、<id>-OFL.txt（ライセンス）、
+  fonts.json（一覧）
+- 縁取りのフォントは、字の形を halo_px(大きさ) ドットずつ太らせたもの。時計は背景の上に字を描くとき、
+  これを地の色で 1 回描いてから字を描く（同じ字を縦横斜めにずらして 8 回描くより速い）。
+  字の左上は halo_px だけ左上にずれ、送り幅は元の字と同じ。M5GFX は字の上端の位置を、フォントの中で
+  いちばん高い字に合わせるので、時計は縁取りを halo_px だけ上に描く（clock_face._words_text）。
 
 VLW は M5GFX の loadFont() で読める形式（web/convert.js の makeVlw と同じ書き方）。
 """
@@ -18,7 +23,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from PIL import ImageFont
+from PIL import ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "apps/clock/fonts"
@@ -54,8 +59,16 @@ def charset():
     return sorted(set("".join(words.all_phrases())))
 
 
-def make_vlw(font, size, chars):
-    """PIL のフォントから VLW を作る（8 ビットの濃淡つき、字コードの順）。"""
+def halo_px(size):
+    """縁取りの太さ（ドット）。時計の clock_face._words_text と同じ。"""
+    return max(2, size // 24)
+
+
+def make_vlw(font, size, chars, grow=0):
+    """PIL のフォントから VLW を作る（8 ビットの濃淡つき、字コードの順）。
+
+    grow なら、字の形を grow ドットずつ太らせる（縁取りのフォント）。送り幅は変えない。
+    """
     ascent = max(1, -font.getbbox("d", anchor="ls")[1])
     descent = max(0, font.getbbox("p", anchor="ls")[3])
     glyphs = []
@@ -67,6 +80,16 @@ def make_vlw(font, size, chars):
         if w == 0 or h == 0:
             glyphs.append((code, 0, 0, adv, 0, 0, b""))
             continue
+        if grow:
+            from PIL import Image
+
+            img = Image.new("L", (w + 2 * grow, h + 2 * grow), 0)
+            img.paste(Image.frombytes("L", (w, h), bytes(mask)), (grow, grow))
+            img = img.filter(ImageFilter.MaxFilter(2 * grow + 1))
+            w, h = img.size
+            ox -= grow
+            oy -= grow
+            mask = img.tobytes()
         bits = bytes(mask)
         dx = max(-128, min(127, ox))
         dy = -oy  # 基準線から字の上端まで
@@ -95,8 +118,10 @@ def main():
                 font.set_variation_by_axes([weight])
             data = make_vlw(font, size, chars)
             (OUT / ("%s-%d.vlw" % (fid, size))).write_bytes(data)
-            total += len(data)
-        listing.append({"id": fid, "name": name, "sizes": list(SIZES)})
+            halo = make_vlw(font, size, chars, halo_px(size))
+            (OUT / ("%s-%d-halo.vlw" % (fid, size))).write_bytes(halo)
+            total += len(data) + len(halo)
+        listing.append({"id": fid, "name": name, "sizes": list(SIZES), "halo": [halo_px(s) for s in SIZES]})
         print("%s (%s): %d KB" % (fid, name, total // 1024))
     (OUT / "fonts.json").write_text(json.dumps({"fonts": listing}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

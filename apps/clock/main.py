@@ -190,8 +190,9 @@ def make_bg_cache(image, lay):
 
 
 def want_warm(image, lay):
-    """次に時計を起動するとき、ランチャーに import しておいてほしいモジュールと、待ち時間に一度呼んで
-    ほしい関数（設定や配置を読んでおく clock_face.preload）を書いておく（launcher/warm.py）。モジュールの名前を clock_ で始めているのはこのため
+    """次に時計を起動するとき、ランチャーに読んでおいてほしいファイル（この起動で使ったフォント）、
+    import しておいてほしいモジュール、待ち時間に一度呼んでほしい関数（設定や配置を読んでおく
+    clock_face.preload）を書いておく（launcher/warm.py）。モジュールの名前を clock_ で始めているのはこのため
     （ランチャーはほかのアプリを起動しても手放さないので、ほかのアプリの名前とぶつからないように）。
 
     時計を描き終わってから呼ぶ（microSD を読み書きする）。中身が変わったときだけ書く。
@@ -201,7 +202,7 @@ def want_warm(image, lay):
     except ImportError:
         return
     try:
-        warm.want(APP_ID, [], WARM_MODULES, launcher.app_dir(), "clock_face.preload")
+        warm.want(APP_ID, face.font_paths_used(), WARM_MODULES, launcher.app_dir(), "clock_face.preload")
     except Exception as e:  # noqa: BLE001
         log_error(e)
 
