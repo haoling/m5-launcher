@@ -1205,6 +1205,35 @@ def _probe_canvas(g):
         note("probe: %r" % e)
 
 
+def _probe_variants(path, w, h):
+    """（調べ物用・後で消す）キャッシュの JPEG を、読み方を変えて読んでみる。"""
+    for name, parent, sc in (("float 1.0", None, 1.0), ("0.999 (affine)", None, 0.999),
+                             ("no scale", None, None), ("lcd child", M5.Lcd, 1.0)):
+        try:
+            c = (parent or M5.Lcd).newCanvas(w, h, 16, True)
+            c.fillRect(0, 0, w, h, WHITE)
+            if sc is None:
+                c.drawImage(path, 0, 0, w, h)
+            else:
+                c.drawImage(path, 0, 0, w, h, 0, 0, sc, sc)
+            crumb("bg: variant %s" % name)
+            _probe_canvas(c)
+            c.delete()
+        except Exception as e:  # noqa: BLE001
+            note("variant %s: %r" % (name, e))
+    try:
+        with open(path, "rb") as fp:
+            data = fp.read()
+        c = M5.Lcd.newCanvas(w, h, 16, True)
+        c.fillRect(0, 0, w, h, WHITE)
+        c.drawImage(data, 0, 0, w, h)
+        crumb("bg: variant bytes %d" % len(data))
+        _probe_canvas(c)
+        c.delete()
+    except Exception as e:  # noqa: BLE001
+        note("variant bytes: %r" % e)
+
+
 def _quick_source(image, land):
     """quick で間引いた背景をどこから読むか (パス, 倍率)。使えなければ (None, None)。
 
@@ -1288,6 +1317,8 @@ def prepare_quick_screen(f, look):
         b.drawImage(path, 0, 0, w, h, 0, 0, scale, scale)
         crumb("bg: quick 1/%d %d ms%s" % (QUICK_BG_DIV, time.ticks_diff(time.ticks_ms(), t), " (cache)" if scale == 1 else ""))
         _probe_canvas(b)
+        if scale == 1:
+            _probe_variants(path, w, h)
         t = time.ticks_ms()
         b.pushRotateZoom(W // 2, H // 2, 0, QUICK_BG_DIV, QUICK_BG_DIV)
         b.delete()
