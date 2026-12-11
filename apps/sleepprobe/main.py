@@ -141,10 +141,9 @@ def battery_mv():
         return 0
 
 
-def sleep_test(idle_level, probe_lines):
-    wake_level = esp32.WAKEUP_ANY_HIGH if idle_level == 0 else esp32.WAKEUP_ALL_LOW
+def sleep_test(probe_lines):
     ti = 1  # TIMERS の何番目か
-    st = {"sleep_ms": 0, "ext0": 0, "timer": 0, "other": 0, "dial": 0, "touch": 0, "spurious": 0, "blocked": 0, "lat": []}
+    st = {"sleep_ms": 0, "ext0": 0, "timer": 0, "other": 0, "dial": 0, "touch": 0, "spurious": 0, "at_h": 0, "at_l": 0, "lat": []}
     start = time.ticks_ms()
     mv0 = battery_mv()
 
@@ -157,7 +156,8 @@ def sleep_test(idle_level, probe_lines):
             "2/2 眠って起きる  タイマー %dms（ダイヤル上下）" % TIMERS[ti],
             "経過 %ds  眠っていた割合 %d%%" % (el // 1000, pct),
             "起きた: INT %d  タイマー %d  ほか %d  空振り %d" % (st["ext0"], st["timer"], st["other"], st["spurious"]),
-            "INT 今 %s  眠ろうとして INT のせいでやめた %d 回" % ("H" if pin(PIN_INT).value() else "L", st["blocked"]),
+            "INT 今 %s  眠ったとき H %d 回 / L %d 回（変わったら起きる）"
+            % ("H" if pin(PIN_INT).value() else "L", st["at_h"], st["at_l"]),
             "タッチ %d  ダイヤル %d  反応 %s" % (st["touch"], st["dial"], lat_s),
             "電池 %dmV（始め %dmV）  押し込みで終わる" % (battery_mv(), mv0),
             note,
@@ -205,10 +205,11 @@ def sleep_test(idle_level, probe_lines):
             time.sleep_ms(15)
             continue
         p_int = pin(PIN_INT)
-        if p_int.value() != idle_level:
-            st["blocked"] += 1
-            time.sleep_ms(15)  # まだ INT が上がっている（下がっている）。眠るとすぐ起きてしまう
-            continue
+        # INT が触っていないときにどちらを向くかは、はっきりしなかった（6 秒の観察では L が長いのに、
+        # 眠ろうとしたときはずっと H だった）。そこで、眠る直前の向きと逆になったら起きる
+        v = p_int.value()
+        st["at_h" if v else "at_l"] += 1
+        wake_level = esp32.WAKEUP_ALL_LOW if v else esp32.WAKEUP_ANY_HIGH
 
         # ---- 眠る
         esp32.wake_on_ext0(pin=p_int, level=wake_level)
@@ -255,7 +256,6 @@ def main():
         return
     res = probe()
     lines = describe(res)
-    idle_level = res["idle"]
     draw_lines(lines + ["触るか押すと 2/2 に進みます"])
     # 離されるのを待ってから、次の操作を待つ
     while True:
@@ -271,7 +271,7 @@ def main():
     while touching():
         M5.update()
         time.sleep_ms(20)
-    sleep_test(idle_level, lines)
+    sleep_test(lines)
 
 
 main()
