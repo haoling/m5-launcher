@@ -51,6 +51,37 @@ def _probe_import():
             _os.remove(name + ".py")
         except OSError:
             pass
+    # 同じ .mpy を microSD（アプリのフォルダ）と内蔵フラッシュに写して、import の時間を比べる
+    import os as _os
+
+    try:
+        _os.mkdir("/flash/probe")
+    except OSError:
+        pass
+    sys.path.append("/flash/probe")
+    for src in ("power", "layouts"):
+        with open(src + ".mpy", "rb") as fp:
+            data = fp.read()
+        for where, path, name in (("sd", "psd_" + src + ".mpy", "psd_" + src),
+                                  ("flash", "/flash/probe/pfl_" + src + ".mpy", "pfl_" + src)):
+            try:
+                with open(path, "wb") as fp:
+                    fp.write(data)
+                t = time.ticks_ms()
+                __import__(name)
+                print("clock: probe %s %s.mpy %d B import %d ms" % (where, src, len(data), time.ticks_diff(time.ticks_ms(), t)))
+                del sys.modules[name]
+            except Exception as e:  # noqa: BLE001
+                print("clock: probe", where, src, e)
+            try:
+                _os.remove(path)
+            except OSError:
+                pass
+    sys.path.remove("/flash/probe")
+    try:
+        _os.rmdir("/flash/probe")
+    except OSError:
+        pass
     for name in ("words", "conf"):
         t = time.ticks_ms()
         with open(name + ".mpy", "rb") as fp:
