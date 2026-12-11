@@ -29,12 +29,14 @@ except (ImportError, AttributeError):  # パソコンで試すとき
 
 
 DIR = "/sd/config/clock_cache"
+_SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
 QUALITY = 85
 
 
 def _stem(image):
     name = image.rsplit("/", 1)[-1]
-    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+    # MicroPython の str には isalnum が無いので、使える字を並べて見る
+    return "".join(c if c in _SAFE else "_" for c in name)
 
 
 def path(image, land, div):
