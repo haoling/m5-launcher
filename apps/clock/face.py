@@ -38,8 +38,8 @@ WEATHER_PAD = 16  # 白い板（14）と縁取り（2）の分
 # （M5GFX の JPEG のデコーダが間引いて展開する。2・4・8 のどれか）、QUICK_BG_DIV 倍に拡大して画面に送る。
 # 拡大して送る canvas.pushRotateZoom は、このリポジトリでビルドしたファーム（firmware/canvas-zoom.sh）
 # にしか無い。無いファームや JPEG でない背景では、今までどおり元の大きさで描く
-# 1 回目は網点の速いモードで描いてすぐ描き直すので、1/4 でも粗さはほとんど目立たない（M5Paper で見た）
-QUICK_BG_DIV = 4
+# 1/4 だとキャッシュを読むのは 0.15 秒（1/2 は 0.32 秒）だが、かなり粗く見えるので 1/2 にする
+QUICK_BG_DIV = 2
 
 # 今の天気（weather.load() の結果）。main.py が描く前に入れる。None なら天気は出さない
 weather_cache = None
