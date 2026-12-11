@@ -25,6 +25,7 @@ import M5
 import time
 
 from . import core, gfx
+from .nap import nap
 
 W = 540
 H = 960
@@ -391,7 +392,8 @@ def _wait_touch(idle=None):
             if not idle():
                 idle = None
             continue
-        time.sleep_ms(20)
+        # 先読み（idle）が済んだら、触られるまで light sleep で眠って待つ（launcher/nap.py）
+        nap(20)
 
 
 def _highlight(slot):
