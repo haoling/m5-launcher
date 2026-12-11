@@ -444,7 +444,8 @@ def run(apps, dev, sd_ok):
 
 def _loop(apps, page, pages):
     while True:
-        x, y = _wait_touch(lambda: _prefetch(apps, page) or _warm_step())
+        # 時計の先読み（warm）を先に済ませる。すぐアプリを開いて時計セイバーで戻ったときにも間に合うように
+        x, y = _wait_touch(lambda: _warm_step() or _prefetch(apps, page))
         print("launcher: touch", x, y)
         if x == "btn":
             move = y

@@ -1031,8 +1031,13 @@ def _warm_get(path):
 
 
 def font_paths_used():
-    """この起動で読んだフォント（縁取りも）のパス。次の起動のために、ランチャーに読んでおいてもらう。"""
-    return list(_font_bufs)
+    """この起動で読んだフォントのパスと、その縁取りのフォントのパス。次の起動のために、ランチャーに
+    読んでおいてもらう。"""
+    out = list(_font_bufs)
+    for key, path in _font_paths.items():
+        if len(key) == 3 and _font_paths.get(key[:2]) in _font_bufs and path not in out:
+            out.append(path)
+    return out
 
 
 def _words_canvas(w, h):
@@ -1130,7 +1135,10 @@ def _words_text(f, look, tg, fid, ox, oy):
         ty += lh + gap
     if halo:
         px = _halo_px.get((fid, size))
-        if px and _words_font(tg, fid, size, True):
+        hpath = _font_paths.get((fid, size, "halo"))
+        # 縁取りのフォントは、メモリにあるとき（ランチャーが読んでおいた・この起動で読んだ）だけ使う。
+        # microSD から読むと 0.5 秒かかり、8 回ずらして描く（0.2 秒ほど）より遅い（アラームで起きたときなど）
+        if px and hpath and (hpath in _font_bufs or _warm_get(hpath) is not None) and _words_font(tg, fid, size, True):
             # 縁取りのフォント（字を px ドット太らせた形）を地の色で 1 回描く。M5GFX は字の上端を
             # フォントの中でいちばん高い字に合わせるので、太らせた分だけ上に描く
             crumb("words: halo font")
