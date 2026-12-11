@@ -29,12 +29,14 @@ except (ImportError, AttributeError):  # パソコンで試すとき
 
 
 DIR = "/sd/config/clock_cache"
-_SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+_SAFE = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
 QUALITY = 85
 
 
 def _stem(image):
     name = image.rsplit("/", 1)[-1]
+    if "." in name:
+        name = name.rsplit(".", 1)[0]  # 拡張子は付けない（キャッシュの名前の「.」は .jpg の 1 つだけにする）
     # MicroPython の str には isalnum が無いので、使える字を並べて見る
     return "".join(c if c in _SAFE else "_" for c in name)
 
@@ -45,7 +47,7 @@ def path(image, land, div):
         st = os.stat(image)
     except OSError:
         return None
-    return "%s/%s-%d-%d-%s%d.jpg" % (DIR, _stem(image), st[6], st[8], "l" if land else "p", div)
+    return "%s/%s_%d_%d_%s%d.jpg" % (DIR, _stem(image), st[6], st[8], "l" if land else "p", div)
 
 
 def lookup(image, land, div):
@@ -120,10 +122,11 @@ def build(image, land, div, feed=None, log=print):
     except OSError:
         pass
     # 同じ画像の古いキャッシュ（差し替える前のもの）は消す
-    stem = _stem(image) + "-"
+    # 前の版は「元の名前（拡張子付き）-大きさ-…」だった
+    stem = _stem(image)
     try:
         for name in os.listdir(DIR):
-            if name.startswith(stem) and DIR + "/" + name != out:
+            if (name.startswith(stem + "_") or name.startswith(stem + ".")) and DIR + "/" + name != out:
                 try:
                     os.remove(DIR + "/" + name)
                 except OSError:

@@ -1194,11 +1194,8 @@ def _begin(f, mode):
 def _quick_source(image, land):
     """quick で間引いた背景をどこから読むか (パス, 倍率)。使えなければ (None, None)。
 
-    縮小キャッシュ（bgcache）があればその中身（bytes）を等倍で、無ければ元の JPEG を 1/QUICK_BG_DIV に
-    間引いて読む。microSD を見るので、画面の書き込みを始める前に呼ぶ。
-
-    キャッシュはファイルのパスで drawImage に渡すと、何も描かれずに白いままだった（M5Paper で確かめた。
-    bytes で渡すと描ける）。30 KB ほどなので、Python で読んで渡す。
+    縮小キャッシュ（bgcache）があればそれを等倍で、無ければ元の JPEG を 1/QUICK_BG_DIV に間引いて読む。
+    microSD を見るので、画面の書き込みを始める前に呼ぶ。
     """
     if not image:
         return None, None
@@ -1208,11 +1205,7 @@ def _quick_source(image, land):
         note("bgcache: %r" % e)
         cache = None
     if cache:
-        try:
-            with open(cache, "rb") as fp:
-                return fp.read(), 1
-        except OSError as e:
-            note("bgcache: %r" % e)
+        return cache, 1
     if image.lower().endswith((".jpg", ".jpeg")):
         return image, 1 / QUICK_BG_DIV
     return None, None
