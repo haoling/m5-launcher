@@ -271,6 +271,12 @@ def _drop_cache():
     _cache.clear()
 
 
+def _warm_step():
+    from . import warm
+
+    return warm.step()
+
+
 def _prefetch(apps, page):
     """まだ取っておいていないタイルを 1 つ作る。作るものが無ければ False。今のページに近い順。"""
     # 隣のページから。今のページ（もう画面に出ている）は最後
@@ -425,15 +431,20 @@ def run(apps, dev, sd_ok):
     _page(apps, page, pages)
     core.mark("page sent")
     print("launcher: page", page + 1, "shown, waiting for touch")
+    from . import warm
+
+    # 触られるのを待つ間に、時計セイバーモードのアプリ（時計）が次に使うファイルを読んでおく（warm.py）
+    warm.plan(core.saver())
     try:
         return _loop(apps, page, pages)
     finally:
-        _drop_cache()  # アプリに PSRAM を返す
+        warm.stop()
+        _drop_cache()  # アプリに PSRAM を返す（warm に読み終えたものは残す）
 
 
 def _loop(apps, page, pages):
     while True:
-        x, y = _wait_touch(lambda: _prefetch(apps, page))
+        x, y = _wait_touch(lambda: _prefetch(apps, page) or _warm_step())
         print("launcher: touch", x, y)
         if x == "btn":
             move = y
