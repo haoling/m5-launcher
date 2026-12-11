@@ -25,6 +25,47 @@ import time
 # 起動にかかる時間の内訳を見るため、import の区切りごとに時刻を出す（power.log と同じ形）
 print("clock: [%d] main" % time.ticks_ms())
 
+
+def _probe_import():
+    """（調べ物用・後で消す）import 1 回にかかる時間の内訳を見る。"""
+    import sys
+
+    print("clock: probe sys.path", sys.path)
+    for name in ("json", "os", "esp32", "machine", "binascii", "math"):
+        t = time.ticks_ms()
+        had = name in sys.modules
+        __import__(name)
+        print("clock: probe import %s %d ms%s" % (name, time.ticks_diff(time.ticks_ms(), t), " (loaded)" if had else ""))
+    for name, src in (("probe_empty", ""), ("probe_small", "A = 1\ndef f(x):\n    return x + 1\n")):
+        try:
+            with open(name + ".py", "w") as fp:
+                fp.write(src)
+            t = time.ticks_ms()
+            __import__(name)
+            print("clock: probe import %s.py %d ms" % (name, time.ticks_diff(time.ticks_ms(), t)))
+        except Exception as e:  # noqa: BLE001
+            print("clock: probe", name, e)
+        try:
+            import os as _os
+
+            _os.remove(name + ".py")
+        except OSError:
+            pass
+    for name in ("words", "conf"):
+        t = time.ticks_ms()
+        with open(name + ".mpy", "rb") as fp:
+            n = len(fp.read())
+        t1 = time.ticks_diff(time.ticks_ms(), t)
+        t = time.ticks_ms()
+        __import__(name)
+        print("clock: probe %s.mpy read %d B %d ms, import %d ms" % (name, n, t1, time.ticks_diff(time.ticks_ms(), t)))
+
+
+try:
+    _probe_import()
+except Exception as e:  # noqa: BLE001
+    print("clock: probe", e)
+
 import os  # noqa: E402
 
 import M5  # noqa: E402
