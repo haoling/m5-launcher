@@ -171,7 +171,7 @@ def kinds(day):
 
 
 def icon_token(day):
-    """天気の記号の印（"{晴>曇}" "{曇/雨}" "{晴}"）。face.py が絵にして描く。分からなければ ""。"""
+    """天気の記号の印（"{晴>曇}" "{曇/雨}" "{晴}"）。clock_face.py が絵にして描く。分からなければ ""。"""
     main, link, sub = kinds(day)
     if not main:
         return ""
@@ -189,7 +189,7 @@ def _today(cache, today):
 def lines(cache, today, two_lines=False):
     """今日の天気の行（文字の並び）。出すものが無ければ None。today は "2026-12-02" の形。
 
-    行の頭の "{晴>曇}" のような印は、face.py が天気の記号（絵）にして描く。"""
+    行の頭の "{晴>曇}" のような印は、clock_face.py が天気の記号（絵）にして描く。"""
     if cache is None:
         return None
     try:
@@ -205,7 +205,7 @@ def lines(cache, today, two_lines=False):
     hi, lo = d.get("hi"), d.get("lo")
     if isinstance(hi, (int, float)) and isinstance(lo, (int, float)):
         # 「°」は「°C」の印、「☂」は降水確率の傘の印。どれも日本語フォント（EFont）に無いので、
-        # face.py が図形で描く
+        # clock_face.py が図形で描く
         nums.append("%d/%d°" % (hi, lo))
     elif isinstance(hi, (int, float)):
         nums.append("最高%d°" % hi)
@@ -214,7 +214,7 @@ def lines(cache, today, two_lines=False):
     if isinstance(d.get("pop"), (int, float)):
         nums.append("☂%d%%" % d["pop"])
     if isinstance(d.get("hum"), (int, float)):
-        nums.append("💧%d%%" % d["hum"])  # 「💧」は湿度のしずくの印（face.py が図形で描く）
+        nums.append("💧%d%%" % d["hum"])  # 「💧」は湿度のしずくの印（clock_face.py が図形で描く）
     tail = " ".join(nums)
     if not head and not tail:
         return None

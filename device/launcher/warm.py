@@ -12,11 +12,18 @@
 # 置くのは時計セイバーモードのアプリ（core.saver()）が書いたものだけ。合わせて BUDGET バイトまで。
 # 置いたものはアプリを起動しても手放さない（その分、アプリが使えるメモリが減る）。
 #
-# 記録は microSD の /sd/config/warm.json（{"アプリの id": ["パス", ...]}）。
+# アプリは、起動してすぐ import するモジュールも書いておける（modules）。ランチャーは待ち時間にそれも
+# import しておき、アプリの import は sys.modules から返るだけになる。ほかのアプリを起動しても手放さない
+# （アプリから時計セイバーへ移るときにも使えるように）ので、モジュールの名前はほかのアプリとぶつからない
+# ものにすること（時計は clock_ で始める）。import したときに画面や microSD を触るモジュールは書かない。
+#
+# 記録は microSD の /sd/config/warm.json（{"アプリの id": {"files": [パス, ...], "modules": [名前, ...],
+# "dir": アプリのフォルダ}}）。
 # microSD は画面と同じ SPI バスなので、ここの関数は画面の書き込み中に呼ばないこと。
 
 import json
 import os
+import sys
 
 LIST = "/sd/config/warm.json"
 BUDGET = 1024 * 1024
@@ -24,6 +31,8 @@ CHUNK = 32 * 1024
 
 _items = {}  # パス -> (印, bytearray)
 _queue = None  # これから読むパスの並び（plan で作る）
+_mods = None  # これから import するモジュールの並び（plan で作る）
+_dir = None  # そのアプリのフォルダ（import のときだけ sys.path に足す）
 _job = None  # 読んでいる途中 [パス, 印, bytearray, ファイル, 読んだバイト数]
 
 
@@ -63,13 +72,24 @@ def _read_list():
         return {}
 
 
-def want(app_id, paths):
-    """アプリ app_id が次に起動するときに使うファイル paths を書いておく（変わったときだけ書く）。"""
-    paths = [p for p in paths if p]
+def _entry(d, app_id):
+    e = d.get(app_id) if app_id else None
+    if isinstance(e, list):  # 古い形（パスの並びだけ）
+        return {"files": e}
+    return e if isinstance(e, dict) else {}
+
+
+def want(app_id, paths, modules=(), app_dir=None):
+    """アプリ app_id が次に起動するときに使うファイル paths と、import するモジュール modules を
+    書いておく（変わったときだけ書く）。app_dir はモジュールを探すフォルダ（アプリのフォルダ）。"""
+    e = {"files": [p for p in paths if p]}
+    if modules and app_dir:
+        e["modules"] = list(modules)
+        e["dir"] = app_dir
     d = _read_list()
-    if d.get(app_id) == paths:
+    if d.get(app_id) == e:
         return
-    d[app_id] = paths
+    d[app_id] = e
     try:
         os.mkdir("/sd/config")
     except OSError:
@@ -82,9 +102,12 @@ def want(app_id, paths):
 
 
 def plan(app_id):
-    """app_id が書いたファイルを、これから step() で読むことにする。"""
-    global _queue
-    _queue = list(_read_list().get(app_id) or []) if app_id else []
+    """app_id が書いたファイルとモジュールを、これから step() で読むことにする。"""
+    global _queue, _mods, _dir
+    e = _entry(_read_list(), app_id)
+    _queue = list(e.get("files") or [])
+    _mods = [m for m in (e.get("modules") or []) if m not in sys.modules]
+    _dir = e.get("dir")
 
 
 def step():
@@ -92,7 +115,7 @@ def step():
     global _job
     if _job is None:
         if not _queue:
-            return False
+            return _import_one()
         path = _queue.pop(0)
         sig = _sig(path)
         if sig is None or (path in _items and _items[path][0] == sig):
@@ -127,9 +150,35 @@ def step():
     return True
 
 
+def _import_one():
+    """モジュールを 1 つ import する。もう無ければ False。"""
+    if not _mods or not _dir:
+        return False
+    name = _mods.pop(0)
+    if name in sys.modules:
+        return True
+    import time
+
+    t = time.ticks_ms()
+    sys.path.insert(0, _dir)
+    try:
+        __import__(name)
+        print("warm: imported", name, time.ticks_diff(time.ticks_ms(), t), "ms")
+    except Exception as e:  # noqa: BLE001  読めなければアプリが自分で import する
+        print("warm: import", name, repr(e))
+        sys.modules.pop(name, None)
+    finally:
+        try:
+            sys.path.remove(_dir)
+        except ValueError:
+            pass
+    return True
+
+
 def stop():
     """読んでいる途中のものをやめる（アプリを起動する前に呼ぶ。読み終えたものは残す）。"""
-    global _job, _queue
+    global _job, _queue, _mods
+    _mods = None
     if _job is not None:
         try:
             _job[3].close()
