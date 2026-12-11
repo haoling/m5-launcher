@@ -37,7 +37,23 @@ DEFAULTS = {"layout": "center", "background": "", "plate": True, "interval": 5, 
 WEEKDAYS = ("月", "火", "水", "木", "金", "土", "日")  # time.gmtime の曜日（0 が月曜）
 
 
+_cache = None  # (ファイルの (大きさ, 更新時刻), 読んだ設定)。時計のモジュールはランチャーの中に残るので
+
+
+def _file_stat():
+    try:
+        st = os.stat(PATH)
+    except OSError:
+        return None
+    return st[6], st[8]
+
+
 def load():
+    """設定を読む。ファイルが前に読んだときと同じ（大きさと更新時刻）なら、読み直さない。"""
+    global _cache
+    st = _file_stat()
+    if _cache is not None and st is not None and _cache[0] == st:
+        return dict(_cache[1])
     conf = dict(DEFAULTS)
     try:
         with open(PATH) as f:
@@ -48,10 +64,13 @@ def load():
         pass
     if conf.get("interval") not in INTERVALS:
         conf["interval"] = 5
+    _cache = (st, dict(conf)) if st is not None else None
     return conf
 
 
 def save(conf):
+    global _cache
+    _cache = None
     try:
         os.mkdir("/sd/config")
     except OSError:

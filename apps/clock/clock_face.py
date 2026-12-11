@@ -20,11 +20,6 @@ from launcher import gfx
 
 import clock_bgcache as bgcache
 import clock_conf as C
-
-try:
-    from launcher import warm  # 起動を速くするための置き場（ランチャーが待ち時間に読んでおく）
-except ImportError:
-    warm = None
 import clock_layouts as L
 import clock_weather as W
 
@@ -72,10 +67,13 @@ def layout(layout_id):
     return lay
 
 
-def forget_layouts():
-    """覚えている配置を捨てる（ファイルを書き直したかもしれないとき）。"""
-    _layouts.clear()
-    L.forget()
+def forget_layouts(check=False):
+    """覚えている配置を捨てる（ファイルを書き直したかもしれないとき）。
+
+    check なら、ファイルが変わっていない（大きさと更新時刻が同じ）ときは覚えたままにする。
+    """
+    if L.forget(check):
+        _layouts.clear()
 
 
 def bar_on_top(lay):
@@ -869,6 +867,7 @@ from clock_words import phrase  # noqa: E402  言い回しは clock_words.py（�
 # setFont で開き直す（setFont は前のファイルを閉じる。loadFont は閉じない）。
 
 _font_list = None
+_app_dir = None  # ランチャーの中で呼ばれたとき（preload）のアプリのフォルダ
 _font_bufs = {}  # VLW のパス -> 中身（_font_data）
 _font_paths = {}  # (id, 大きさ) -> VLW のパス（load_fonts で、あるものだけ入れる）
 _canvas = None  # 言葉の欄のキャンバス（使い回す）
@@ -886,7 +885,8 @@ def font_list():
 
         _font_list = font_list_builtin()
         try:
-            with open("fonts/fonts.json") as fp:
+            base = _base_dir()
+            with open(base + "/fonts/fonts.json" if base else "fonts/fonts.json") as fp:
                 for it in json.load(fp)["fonts"]:
                     _font_list.append((it["id"], it["name"], it["sizes"]))
         except (OSError, ValueError, KeyError) as e:
@@ -912,7 +912,6 @@ def _font_sizes(fid):
 def load_fonts(cfg):
     """言葉の表示で使う VLW のパスを調べておく（中身は読まない）。microSD を見るので、描き始める前に呼ぶ。"""
     import os
-    import launcher
 
     # 字体の一覧も microSD から読むので、ここで読んでおく
     font_list()
@@ -922,7 +921,7 @@ def load_fonts(cfg):
         return
     # M5GFX はパスに "flash" があれば内蔵フラッシュ、"sd" があれば microSD として開くので、
     # 相対パスではなく、アプリのフォルダからのパスにする
-    base = (launcher.app_dir() or "/sd/apps/clock") + "/fonts/"
+    base = (_base_dir() or "/sd/apps/clock") + "/fonts/"
     for size in _font_sizes(fid):
         path = "%s%s-%d.vlw" % (base, fid, size)
         try:
@@ -958,11 +957,6 @@ def _font_data(path):
     """
     buf = _font_bufs.get(path)
     if buf is None:
-        buf = _warm(path)
-        if buf is not None:
-            _font_bufs[path] = buf
-            crumb("words: font warm %d B" % len(buf))
-            return buf
         try:
             import os
 
@@ -1202,29 +1196,6 @@ def _begin(f, mode):
     M5.Lcd.startWrite()
 
 
-def _warm(path):
-    """ランチャーが読んでおいた path の中身（bytearray）。無ければ None。microSD を見る（stat）。"""
-    if warm is None:
-        return None
-    try:
-        return warm.get(path)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def warm_paths(image, land):
-    """次に起動するときランチャーに読んでおいてほしいファイル（使ったフォントと背景の縮小キャッシュ）。"""
-    paths = list(_font_bufs)
-    if image:
-        try:
-            cache = bgcache.lookup(image, land, QUICK_BG_DIV)
-        except Exception:  # noqa: BLE001
-            cache = None
-        if cache:
-            paths.append(cache)
-    return paths
-
-
 def _quick_source(image, land):
     """quick で間引いた背景をどこから読むか (パス, 倍率)。使えなければ (None, None)。
 
@@ -1239,7 +1210,7 @@ def _quick_source(image, land):
         note("bgcache: %r" % e)
         cache = None
     if cache:
-        return _warm(cache) or cache, 1
+        return cache, 1
     if image.lower().endswith((".jpg", ".jpeg")):
         return image, 1 / QUICK_BG_DIV
     return None, None
@@ -1325,6 +1296,38 @@ def prepare_quick_screen(f, look):
             b.delete()
         if g is not None:
             g.delete()
+
+
+def _base_dir():
+    """アプリのフォルダ（ランチャーの中で preload したときも）。分からなければ None。"""
+    import launcher
+
+    return launcher.app_dir() or _app_dir
+
+
+_preloaded = False
+
+
+def preload(app_dir):
+    """ランチャーが、触られるのを待っている間に一度だけ呼ぶ（launcher/warm.py の prepare）。
+
+    設定・配置のファイル・字体の一覧を読んでおく。時計のモジュールはアプリを起動してもランチャーの
+    中に残るので、時計を起動したとき（アプリから時計セイバーで移るときも）は、ファイルが変わって
+    いなければ読み直さずに済む（clock_conf.load・clock_layouts.forget の check）。
+    """
+    global _app_dir, _preloaded
+    if _preloaded:
+        return
+    _preloaded = True
+    _app_dir = app_dir
+    t = time.ticks_ms()
+    cfg = C.load()
+    font_list()
+    try:
+        layout(cfg.get("layout"))
+    except L.LayoutError as e:
+        print("clock: preload:", e)
+    print("clock: preloaded %d ms" % time.ticks_diff(time.ticks_ms(), t))
 
 
 def release_quick_bg(look):

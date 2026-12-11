@@ -17,8 +17,11 @@
 # （アプリから時計セイバーへ移るときにも使えるように）ので、モジュールの名前はほかのアプリとぶつからない
 # ものにすること（時計は clock_ で始める）。import したときに画面や microSD を触るモジュールは書かない。
 #
+# さらに、import したモジュールの関数を、待ち時間に一度だけ呼んでもらえる（prepare。「モジュール名.関数名」、
+# 引数はアプリのフォルダ）。時計はこれで設定や配置のファイルを読んでおく。
+#
 # 記録は microSD の /sd/config/warm.json（{"アプリの id": {"files": [パス, ...], "modules": [名前, ...],
-# "dir": アプリのフォルダ}}）。
+# "dir": アプリのフォルダ, "prepare": "モジュール名.関数名"}}）。
 # microSD は画面と同じ SPI バスなので、ここの関数は画面の書き込み中に呼ばないこと。
 
 import json
@@ -33,6 +36,7 @@ _items = {}  # パス -> (印, bytearray)
 _queue = None  # これから読むパスの並び（plan で作る）
 _mods = None  # これから import するモジュールの並び（plan で作る）
 _dir = None  # そのアプリのフォルダ（import のときだけ sys.path に足す）
+_prepare = None  # 待ち時間に一度呼ぶ関数（"モジュール名.関数名"）
 _job = None  # 読んでいる途中 [パス, 印, bytearray, ファイル, 読んだバイト数]
 
 
@@ -79,13 +83,15 @@ def _entry(d, app_id):
     return e if isinstance(e, dict) else {}
 
 
-def want(app_id, paths, modules=(), app_dir=None):
+def want(app_id, paths, modules=(), app_dir=None, prepare=None):
     """アプリ app_id が次に起動するときに使うファイル paths と、import するモジュール modules を
     書いておく（変わったときだけ書く）。app_dir はモジュールを探すフォルダ（アプリのフォルダ）。"""
     e = {"files": [p for p in paths if p]}
     if modules and app_dir:
         e["modules"] = list(modules)
         e["dir"] = app_dir
+        if prepare:
+            e["prepare"] = prepare
     d = _read_list()
     if d.get(app_id) == e:
         return
@@ -103,11 +109,12 @@ def want(app_id, paths, modules=(), app_dir=None):
 
 def plan(app_id):
     """app_id が書いたファイルとモジュールを、これから step() で読むことにする。"""
-    global _queue, _mods, _dir
+    global _queue, _mods, _dir, _prepare
     e = _entry(_read_list(), app_id)
     _queue = list(e.get("files") or [])
     _mods = [m for m in (e.get("modules") or []) if m not in sys.modules]
     _dir = e.get("dir")
+    _prepare = e.get("prepare") if _dir else None
 
 
 def step():
@@ -115,7 +122,7 @@ def step():
     global _job
     if _job is None:
         if not _queue:
-            return _import_one()
+            return _import_one() or _call_prepare()
         path = _queue.pop(0)
         sig = _sig(path)
         if sig is None or (path in _items and _items[path][0] == sig):
@@ -175,10 +182,29 @@ def _import_one():
     return True
 
 
+def _call_prepare():
+    """prepare の関数を一度だけ呼ぶ。呼ぶものが無ければ False。"""
+    global _prepare
+    spec, _prepare = _prepare, None
+    if not spec or "." not in spec:
+        return False
+    mod, name = spec.rsplit(".", 1)
+    m = sys.modules.get(mod)
+    fn = getattr(m, name, None) if m is not None else None
+    if fn is None:
+        return False
+    try:
+        fn(_dir)
+    except Exception as e:  # noqa: BLE001  失敗しても、アプリが起動したときに自分で読む
+        print("warm: prepare", spec, repr(e))
+    return True
+
+
 def stop():
     """読んでいる途中のものをやめる（アプリを起動する前に呼ぶ。読み終えたものは残す）。"""
-    global _job, _queue, _mods
+    global _job, _queue, _mods, _prepare
     _mods = None
+    _prepare = None
     if _job is not None:
         try:
             _job[3].close()
