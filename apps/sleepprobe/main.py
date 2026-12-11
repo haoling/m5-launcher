@@ -42,7 +42,7 @@ lcd = M5.Lcd
 W, H = lcd.width(), lcd.height()
 FONT = gfx.font()
 LINE_H = gfx.font_h(FONT) + 6
-TOP = 8 + LINE_H * 6  # この下が触って試す所
+TOP = 8 + LINE_H * 7  # この下が触って試す所
 
 
 def pin(n):
@@ -105,7 +105,10 @@ def probe():
             if touching():
                 touch_seen += 1
             last_upd = now_ms
-    res = {"first": first, "lows": lows, "highs": highs, "dial_low": dial_low, "touch": touch_seen}
+    (lows if level == 0 else highs).append(time.ticks_diff(time.ticks_us(), since))
+    # 触っていないときの向き: 長くいた方（初めの値は、ランチャーで触った直後なので当てにならない）
+    idle = 1 if sum(highs) >= sum(lows) else 0
+    res = {"first": first, "idle": idle, "lows": lows, "highs": highs, "dial_low": dial_low, "touch": touch_seen}
     print("sleepprobe: probe", res["first"], len(lows), len(highs), dial_low, touch_seen)
     return res
 
@@ -120,7 +123,8 @@ def describe(res):
         return "%dms" % (v // 1000) if v >= 10000 else "%dµs" % v
 
     return [
-        "INT 初めの値: %s / タッチを読めた回数 %d" % ("H" if res["first"] else "L", res["touch"]),
+        "INT 触っていない向き: %s（初めの値 %s） / タッチを読めた回数 %d"
+        % ("H" if res["idle"] else "L", "H" if res["first"] else "L", res["touch"]),
         "L の区間: " + span(res["lows"]),
         "H の区間: " + span(res["highs"]),
         "ダイヤルが L だった回数 上 %d 押 %d 下 %d" % tuple(res["dial_low"]),
@@ -140,7 +144,7 @@ def battery_mv():
 def sleep_test(idle_level, probe_lines):
     wake_level = esp32.WAKEUP_ANY_HIGH if idle_level == 0 else esp32.WAKEUP_ALL_LOW
     ti = 1  # TIMERS の何番目か
-    st = {"sleep_ms": 0, "ext0": 0, "timer": 0, "other": 0, "dial": 0, "touch": 0, "spurious": 0, "lat": []}
+    st = {"sleep_ms": 0, "ext0": 0, "timer": 0, "other": 0, "dial": 0, "touch": 0, "spurious": 0, "blocked": 0, "lat": []}
     start = time.ticks_ms()
     mv0 = battery_mv()
 
@@ -153,6 +157,7 @@ def sleep_test(idle_level, probe_lines):
             "2/2 眠って起きる  タイマー %dms（ダイヤル上下）" % TIMERS[ti],
             "経過 %ds  眠っていた割合 %d%%" % (el // 1000, pct),
             "起きた: INT %d  タイマー %d  ほか %d  空振り %d" % (st["ext0"], st["timer"], st["other"], st["spurious"]),
+            "INT 今 %s  眠ろうとして INT のせいでやめた %d 回" % ("H" if pin(PIN_INT).value() else "L", st["blocked"]),
             "タッチ %d  ダイヤル %d  反応 %s" % (st["touch"], st["dial"], lat_s),
             "電池 %dmV（始め %dmV）  押し込みで終わる" % (battery_mv(), mv0),
             note,
@@ -201,6 +206,7 @@ def sleep_test(idle_level, probe_lines):
             continue
         p_int = pin(PIN_INT)
         if p_int.value() != idle_level:
+            st["blocked"] += 1
             time.sleep_ms(15)  # まだ INT が上がっている（下がっている）。眠るとすぐ起きてしまう
             continue
 
@@ -226,7 +232,7 @@ def sleep_test(idle_level, probe_lines):
 
     # ---- 終わり
     el = time.ticks_diff(time.ticks_ms(), start)
-    lines = status()[1:5]
+    lines = status()[1:6]
     summary = probe_lines + ["タイマー %dms" % TIMERS[ti]] + lines
     ok = "記録しました " + LOG_PATH
     try:
@@ -249,8 +255,7 @@ def main():
         return
     res = probe()
     lines = describe(res)
-    # 触っていないときの値: 初めの値を使う（起動直後は触っていないはず）
-    idle_level = res["first"]
+    idle_level = res["idle"]
     draw_lines(lines + ["触るか押すと 2/2 に進みます"])
     # 離されるのを待ってから、次の操作を待つ
     while True:
