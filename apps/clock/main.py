@@ -17,7 +17,7 @@
 # USB をつないでいると電源が切れないので、起きたまま 1 分ごとに描き直す。このときは
 # 画面を触るかダイヤルを押すと設定画面になる。USB を抜くと、次の描き直しで電源が切れる。
 #
-# 配置は microSD の /config/clock_layouts.json から読む（layouts.py）。ファイルか選んでいる配置が
+# 配置は microSD の /config/clock_layouts.json から読む（clock_layouts.py）。ファイルか選んでいる配置が
 # 壊れていたら、エラーを出して設定画面に戻る。
 
 import time
@@ -33,20 +33,22 @@ from launcher import core  # noqa: E402
 from launcher.console import Console  # noqa: E402
 
 print("clock: [%d] import launcher" % time.ticks_ms())
-import conf as C  # noqa: E402
-import layouts as L  # noqa: E402
-import weather  # noqa: E402
+import clock_conf as C  # noqa: E402
+import clock_layouts as L  # noqa: E402
+import clock_weather as weather  # noqa: E402
 
 print("clock: [%d] import conf, layouts, weather" % time.ticks_ms())
-import face  # noqa: E402
+import clock_face as face  # noqa: E402
 
 print("clock: [%d] import face" % time.ticks_ms())
-import power  # noqa: E402
+import clock_power as power  # noqa: E402
 
 # ui（設定画面の部品）は設定画面を出すときだけ読む。時計セイバーモードやアラームで起きたときは
 # 使わないので、起動を速くするため（.py のときはコンパイルもかかる）
 power.log("imported")
 
+# ランチャーに待ち時間に import しておいてもらうモジュール（clock_face が conf・layouts・weather なども読む）
+WARM_MODULES = ("clock_face", "clock_power")
 APP_ID = (launcher.app_dir() or "/clock").rsplit("/", 1)[-1]
 MENU_TIMEOUT_MS = 90000
 REFRESH_WAIT_MS = 1800  # 描き換えが終わる前に電源を切ると、画面が中途半端に残る
@@ -167,13 +169,13 @@ def finish_weather(cfg, handle, f, image, known_all):
 
 
 def make_bg_cache(image, lay):
-    """背景の縮小キャッシュ（1 回目の描画で読む小さい JPEG。bgcache.py）が無ければ作る。
+    """背景の縮小キャッシュ（1 回目の描画で読む小さい JPEG。clock_bgcache.py）が無ければ作る。
 
     時計を描き終わってから呼ぶ（microSD を読み書きする）。背景ごとに初めの 1 回だけ時間がかかる。
     """
     if not image:
         return
-    import bgcache
+    import clock_bgcache as bgcache
 
     try:
         if bgcache.lookup(image, lay["land"], face.QUICK_BG_DIV):
@@ -188,7 +190,9 @@ def make_bg_cache(image, lay):
 
 
 def want_warm(image, lay):
-    """次に時計を起動するとき、ランチャーに読んでおいてほしいファイルを書いておく（launcher/warm.py）。
+    """次に時計を起動するとき、ランチャーに読んでおいてほしいファイルと、import しておいてほしい
+    モジュールを書いておく（launcher/warm.py）。モジュールの名前を clock_ で始めているのはこのため
+    （ランチャーはほかのアプリを起動しても手放さないので、ほかのアプリの名前とぶつからないように）。
 
     時計を描き終わってから呼ぶ（microSD を読み書きする）。中身が変わったときだけ書く。
     """
@@ -197,7 +201,7 @@ def want_warm(image, lay):
     except ImportError:
         return
     try:
-        warm.want(APP_ID, face.warm_paths(image, lay["land"]))
+        warm.want(APP_ID, face.warm_paths(image, lay["land"]), WARM_MODULES, launcher.app_dir())
     except Exception as e:  # noqa: BLE001
         log_error(e)
 
@@ -241,7 +245,7 @@ def layout_ok(cfg):
 
 def show_layout_error(e):
     """配置が壊れていると知らせる。触るか時間切れで戻る（そのあと設定画面）。"""
-    import ui
+    import clock_ui as ui
 
     power.log("layout error: %s" % e)
     face.set_rotation(False)
@@ -373,7 +377,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
 
 
 def status_lines():
-    import timesync
+    import clock_timesync as timesync
 
     if C.clock_ok():
         t = C.local(time.time())
@@ -412,7 +416,7 @@ def bar_on_top(layout_id):
 
 def preview(c, start, end, image, overlay):
     """設定 c の時計を描いて見せる。配置が壊れていれば、その知らせを描く。"""
-    import ui
+    import clock_ui as ui
 
     try:
         face.layout(c["layout"])
@@ -425,7 +429,7 @@ def preview(c, start, end, image, overlay):
 
 def pick_layout(cfg):
     """今の表示（アナログ・デジタル・言葉）の配置から選ぶ。"""
-    import ui
+    import clock_ui as ui
 
     face.forget_layouts()  # ファイルを書き直したかもしれないので読み直す
     ids = L.ids(L.kind_of(cfg["layout"]) or "analog")
@@ -484,7 +488,7 @@ def next_style(cfg):
 
 def pick_font(cfg):
     """言葉の字体を、時計を描いて見せながら選ぶ。"""
-    import ui
+    import clock_ui as ui
 
     fonts = face.font_list()
     ids = [fid for fid, name, sizes in fonts]
@@ -527,7 +531,7 @@ def next_battery(cfg):
 
 
 def pick_background(cfg):
-    import ui
+    import clock_ui as ui
 
     paths = [""] + C.images()
     if len(paths) == 1:
@@ -564,7 +568,7 @@ def pick_background(cfg):
 
 
 def sync_time():
-    import timesync
+    import clock_timesync as timesync
 
     face.set_rotation(False)
     con = Console(title="時刻を合わせる")
@@ -594,7 +598,7 @@ def can_saver():
 
 def settings(cfg):
     """設定画面。"start"・"home"・"timeout"（何もしないまま時間切れ）を返す。"""
-    import ui
+    import clock_ui as ui
 
     clean = True  # 時計から開いたときは、画面全体を点滅させて残像を消してからメニューを描く
     while True:

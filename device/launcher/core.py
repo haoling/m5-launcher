@@ -573,7 +573,11 @@ def launch(app, resume=False):
     os.chdir(d)
     if not resume:
         M5.Lcd.clear()
+    import time
+
+    t = time.ticks_ms()
     gc.collect()
+    print("launcher: gc %d ms, free %d" % (time.ticks_diff(time.ticks_ms(), t), gc.mem_free()))
 
     saver_app = None
     mark("launch " + app["id"])

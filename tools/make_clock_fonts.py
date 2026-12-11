@@ -3,7 +3,7 @@
 
   python3 tools/make_clock_fonts.py
 
-- 言い回し（apps/clock/words.py）に出てくる字だけを入れる（32 字ほど）。言い回しを変えたら作り直す。
+- 言い回し（apps/clock/clock_words.py）に出てくる字だけを入れる（32 字ほど）。言い回しを変えたら作り直す。
 - 大きさは SIZES のドット数。時計は欄に収まるいちばん大きいものを使う。
 - フォントは Google Fonts のリポジトリから取ってくる（どれも SIL Open Font License 1.1）。
   取ってきたものは build/fonts-cache/ に置き、次からはそれを使う。
@@ -49,7 +49,7 @@ def fetch(rel):
 
 def charset():
     sys.path.insert(0, str(ROOT / "apps/clock"))
-    import words
+    import clock_words as words
 
     return sorted(set("".join(words.all_phrases())))
 

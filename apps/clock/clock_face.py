@@ -18,22 +18,22 @@ import time
 import M5
 from launcher import gfx
 
-import bgcache
-import conf as C
+import clock_bgcache as bgcache
+import clock_conf as C
 
 try:
     from launcher import warm  # 起動を速くするための置き場（ランチャーが待ち時間に読んでおく）
 except ImportError:
     warm = None
-import layouts as L
-import weather as W
+import clock_layouts as L
+import clock_weather as W
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
 BAND = 0xAAAAAA  # 分針の帯
 SUB = 0x555555
 
-# 配置は microSD の /config/clock_layouts.json から読む（layouts.py）。中身の形は layouts.normalize を参照。
+# 配置は microSD の /config/clock_layouts.json から読む（clock_layouts.py）。中身の形は layouts.normalize を参照。
 # 天気の行のまわりの四角（WEATHER_PAD）は、部分だけ書き換えるときに背景で塗り直すので、
 # 日付やほかの部品に重ならない場所に置くこと。
 WEATHER_GAP = 20  # 日付との間（WEATHER_PAD より広くして、塗り直す四角が日付にかからないように）
@@ -853,7 +853,7 @@ def _draw_ruler(f, look):
 # ---------------------------------------------------------------- 言葉
 
 
-from words import phrase  # noqa: E402  言い回しは words.py（フォントを作るスクリプトも使う）
+from clock_words import phrase  # noqa: E402  言い回しは clock_words.py（フォントを作るスクリプトも使う）
 
 
 # 言葉の字体。"builtin" は内蔵の 24 ドットのフォント（倍率で大きくする）、それ以外は

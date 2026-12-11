@@ -1,7 +1,7 @@
 # 時計: 設定（/sd/config/clock.json）と時刻の小物
 #
 #   {
-#     "layout": "center",        配置（/sd/config/clock_layouts.json の id。表示（アナログ・デジタル・言葉）も決まる。layouts.py）
+#     "layout": "center",        配置（/sd/config/clock_layouts.json の id。表示（アナログ・デジタル・言葉）も決まる。clock_layouts.py）
 #     "layouts": {...},          表示ごとに最後に選んだ配置（表示を切り替えたとき用）
 #     "background": "",          背景画像のパス（"" なら無し）。ふつうは /sd/clock/ の画像
 #     "plate": true,             時計と日付の下に白い板を敷く（背景画像の上でも読みやすく）
@@ -10,7 +10,7 @@
 #     "words_font": "builtin",   言葉の字体（"builtin" 内蔵、それ以外は fonts/fonts.json の id）
 #     "words_color": "black",    言葉の文字の色（"black" 黒 / "white" 白抜き）
 #     "refresh": "soft",         書き換え。"soft" 点滅を減らす（毎時 0 分だけ全体を点滅）/ "full" 毎回点滅
-#     "weather": true            今日の天気をスマホ（Gadgetbridge）経由で取ってきて出す（weather.py）
+#     "weather": true            今日の天気をスマホ（Gadgetbridge）経由で取ってきて出す（clock_weather.py）
 #   }
 #
 # 時差はアプリ同期・本体情報と同じく /sd/config/launcher.json の "utc_offset"（時間）を使う。

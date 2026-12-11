@@ -6,7 +6,7 @@ import M5
 import launcher
 from launcher import gfx
 
-import power
+import clock_power as power
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF

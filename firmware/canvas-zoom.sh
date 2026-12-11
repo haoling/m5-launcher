@@ -12,7 +12,7 @@
 #     angle 度回し、zoom_x・zoom_y 倍に拡大して描く。
 #
 # 時計アプリが、背景の JPEG を縦横半分（デコーダの 1/2 の間引き）でキャンバスに読み、
-# 2 倍にして画面に送るのに使う（apps/clock/face.py。このメソッドが無いファームでは使わない）。
+# 2 倍にして画面に送るのに使う（apps/clock/clock_face.py。このメソッドが無いファームでは使わない）。
 #
 # make -C m5stack patch の後に呼ぶ（M5GFX・M5Unified のサブモジュールではなく、
 # UIFlow2 自身のファイルを書き換えるので、patch / unpatch には触られない）。
@@ -82,7 +82,7 @@ fi
 #     作れていなければ None。
 #
 # 時計アプリが、背景を間引いて読んだ画素を取り出し、小さい JPEG のキャッシュにするのに使う
-# （apps/clock/bgcache.py。このメソッドが無いファームではキャッシュを作らない）。
+# （apps/clock/clock_bgcache.py。このメソッドが無いファームではキャッシュを作らない）。
 MARK2='// m5-launcher: getBuffer'
 if ! grep -qF "$MARK2" "$CPP"; then
   python3 - "$CPP" "$MARK2" <<'EOF2'
