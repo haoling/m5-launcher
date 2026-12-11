@@ -1191,6 +1191,20 @@ def _begin(f, mode):
     M5.Lcd.startWrite()
 
 
+def _probe_canvas(g):
+    """（調べ物用・後で消す）キャンバスの画素を間引いて見て、白いままかを出す。"""
+    if not hasattr(g, "getBuffer"):
+        return
+    try:
+        buf = g.getBuffer()
+        n = len(buf)
+        vals = [buf[i] for i in range(0, n, 4099)]
+        white = sum(1 for v in vals if v == 0xFF)
+        crumb("bg: probe %d B, %d/%d white, first %s" % (n, white, len(vals), bytes(buf[:8]).hex() if hasattr(bytes, "hex") else ""))
+    except Exception as e:  # noqa: BLE001
+        note("probe: %r" % e)
+
+
 def _quick_source(image, land):
     """quick で間引いた背景をどこから読むか (パス, 倍率)。使えなければ (None, None)。
 
@@ -1273,6 +1287,7 @@ def prepare_quick_screen(f, look):
         b.fillRect(0, 0, w, h, WHITE)
         b.drawImage(path, 0, 0, w, h, 0, 0, scale, scale)
         crumb("bg: quick 1/%d %d ms%s" % (QUICK_BG_DIV, time.ticks_diff(time.ticks_ms(), t), " (cache)" if scale == 1 else ""))
+        _probe_canvas(b)
         t = time.ticks_ms()
         b.pushRotateZoom(W // 2, H // 2, 0, QUICK_BG_DIV, QUICK_BG_DIV)
         b.delete()
