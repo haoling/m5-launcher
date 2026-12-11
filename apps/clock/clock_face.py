@@ -995,6 +995,31 @@ def _font_data(path):
     return buf
 
 
+def _vlw_dx(buf, code):
+    """VLW の中身 buf の字 code の、字の左端の送り位置からのずれ（dX）。無ければ 0。"""
+    if not buf:
+        return 0
+    n = int.from_bytes(buf[0:4], "big")
+    for i in range(n):
+        o = 24 + i * 28
+        if int.from_bytes(buf[o:o + 4], "big") == code:
+            d = buf[o + 23]  # dX（4 バイト、大きい桁から）の最後のバイト。M5GFX も int8 で読む
+            return d - 256 if d > 127 else d
+    return 0
+
+
+def _halo_dx(hbuf, line, px):
+    """縁取りのフォントで line を描くとき、x に足す量。
+
+    M5GFX の drawString は、行の最初の字が左にはみ出す（dX < 0）とき、はみ出す分だけ右へずらして描く。
+    縁取りの字は px ドット左へ広げてあるので、元の字よりも多くずらされる。その差を戻す。
+    """
+    if not line or hbuf is None:
+        return 0
+    dh = _vlw_dx(hbuf, ord(line[0]))
+    return max(0, -(dh + px)) - max(0, -dh)
+
+
 def _warm_get(path):
     """ランチャーが待ち時間に読んでおいた path の中身（launcher/warm.py）。無ければ None。"""
     try:
@@ -1110,8 +1135,9 @@ def _words_text(f, look, tg, fid, ox, oy):
             # フォントの中でいちばん高い字に合わせるので、太らせた分だけ上に描く
             crumb("words: halo font")
             tg.setTextColor(bg, bg)
+            hbuf = _font_bufs.get(_font_paths.get((fid, size, "halo")))
             for ln, tx, ty in at:
-                tg.drawString(ln, tx, ty - px)
+                tg.drawString(ln, tx + _halo_dx(hbuf, ln, px), ty - px)
             _words_font(tg, fid, size)
         else:
             # 縁取りのフォントが無ければ、同じ字を縦横斜めにずらして 8 回描く
