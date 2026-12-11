@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# MicroPython のキャンバス（M5.Lcd.newCanvas）に、拡大して画面へ送る pushRotateZoom を足す。
+# MicroPython のキャンバス（M5.Lcd.newCanvas）に、拡大して画面へ送る pushRotateZoom と、
+# 中身の画素を取り出す getBuffer（下の 3.）を足す。
 #
 #   firmware/canvas-zoom.sh <uiflow-micropython のパス>
 #
@@ -74,5 +75,47 @@ if ! grep -qF "$MARK" "$C"; then
 fi
 [ "$(grep -cF "$MARK" "$C")" = 2 ]
 
-# 3. QSTR（引数の名前）は MicroPython のビルドがソースから拾うので、足すものは無い
-echo "canvas-zoom: added Canvas.pushRotateZoom"
+# 3. キャンバスの中身（画素の並び）を bytearray で返す getBuffer を足す
+#
+#   canvas.getBuffer()
+#     スプライトのメモリの写しを返す（16 ビットなら 1 画素 2 バイト、上位バイトから）。
+#     作れていなければ None。
+#
+# 時計アプリが、背景を間引いて読んだ画素を取り出し、小さい JPEG のキャッシュにするのに使う
+# （apps/clock/bgcache.py。このメソッドが無いファームではキャッシュを作らない）。
+MARK2='// m5-launcher: getBuffer'
+if ! grep -qF "$MARK2" "$CPP"; then
+  python3 - "$CPP" "$MARK2" <<'EOF2'
+import sys
+path, mark = sys.argv[1], sys.argv[2]
+s = open(path).read()
+anchor = "mp_obj_t gfx_push(mp_obj_t self, mp_obj_t x, mp_obj_t y) {"
+i = s.index(anchor)
+end = s.index("\n}\n", i) + 3
+add = '''
+%s
+mp_obj_t gfx_getBuffer(mp_obj_t self) {
+    auto gfx = getGfx(&self);
+    if (gfx) {
+        auto canvas = (M5Canvas *)gfx;
+        void *buf = canvas->getBuffer();
+        if (buf) {
+            return mp_obj_new_bytearray(canvas->bufferLength(), buf);
+        }
+    }
+    return mp_const_none;
+}
+''' % mark
+s = s[:end] + add + s[end:]
+open(path, "w").write(s)
+EOF2
+fi
+grep -qF "$MARK2" "$CPP"
+if ! grep -qF "$MARK2" "$C"; then
+  sed -i "s|^MAKE_METHOD_2(gfx, push);\$|MAKE_METHOD_2(gfx, push);\nMAKE_METHOD_0(gfx, getBuffer); $MARK2|" "$C"
+  sed -i "s|^    MAKE_TABLE(gfx, push),\$|    MAKE_TABLE(gfx, push),\n    MAKE_TABLE(gfx, getBuffer), $MARK2|" "$C"
+fi
+[ "$(grep -cF "$MARK2" "$C")" = 2 ]
+
+# 4. QSTR（引数の名前）は MicroPython のビルドがソースから拾うので、足すものは無い
+echo "canvas-zoom: added Canvas.pushRotateZoom, Canvas.getBuffer"
