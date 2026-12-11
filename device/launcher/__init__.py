@@ -4,9 +4,39 @@
 # 画面ごとの UI（ui_core2 / ui_paper）は、使う方だけを後から読み込む。
 # ネットワーク関係のモジュールは、ランチャーでは一切読み込まない。
 
-import M5
+import sys
 
-from . import core
+# MicroPython（1.21 から）は os・time・json・machine などの組み込みモジュールを「ファイルで拡張できる」
+# ものとして扱い、import するたびに sys.path のフォルダ（microSD・/flash など）を全部探してから
+# 組み込みのものを使う。しかも組み込みのものは sys.modules に入らないので、2 回目以降の import も毎回探す。
+# M5Paper では 1 回 85 ms ほどかかり、時計の起動では import だけで 1 秒ほどになっていた。
+# そこで、探すフォルダを frozen だけにして一度ずつ import し、sys.modules に入れておく
+# （以後の import は sys.modules から返るので探さない）。frozen で拡張しているものはそれが入る。
+# ネットワーク関係（socket・ssl・network など）はランチャーでは読み込まないので、ここにも入れない
+_BUILTINS = ("os", "time", "json", "machine", "binascii", "io", "random", "re", "struct", "errno", "hashlib",
+             "collections", "heapq", "deflate", "platform", "array", "uctypes", "framebuf")
+
+
+def _pin_builtins():
+    path = sys.path[:]
+    sys.path[:] = [p for p in path if p == ".frozen"]
+    try:
+        for name in _BUILTINS:
+            if name in sys.modules:
+                continue
+            try:
+                sys.modules[name] = __import__(name)
+            except ImportError:
+                pass
+    finally:
+        sys.path[:] = path
+
+
+_pin_builtins()
+
+import M5  # noqa: E402
+
+from . import core  # noqa: E402
 from .core import home, device, app_dir, set_resume, resumed, grove_flush, clean_screen, power_off  # noqa: F401  アプリから使う API
 from .core import saver, set_saver, start_saver, take_saver_start, SaverStart  # noqa: F401  時計セイバーモード
 
