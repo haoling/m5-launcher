@@ -187,6 +187,21 @@ def make_bg_cache(image, lay):
         log_error(e)
 
 
+def want_warm(image, lay):
+    """次に時計を起動するとき、ランチャーに読んでおいてほしいファイルを書いておく（launcher/warm.py）。
+
+    時計を描き終わってから呼ぶ（microSD を読み書きする）。中身が変わったときだけ書く。
+    """
+    try:
+        from launcher import warm
+    except ImportError:
+        return
+    try:
+        warm.want(APP_ID, face.warm_paths(image, lay["land"]))
+    except Exception as e:  # noqa: BLE001
+        log_error(e)
+
+
 def wait_until(utc):
     """utc まで待つ。途中で画面を触るかダイヤルを押したら True。"""
     M5.update()
@@ -334,6 +349,7 @@ def run_clock(cfg, usb=False, wake=False, clean=False):
         if prev is not None and not cache_tried:
             cache_tried = True
             make_bg_cache(image, lay)
+            want_warm(image, lay)
         if time.time() >= end - 3:
             continue  # 描いている間に次の更新時刻が来た
 

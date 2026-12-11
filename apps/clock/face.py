@@ -20,6 +20,11 @@ from launcher import gfx
 
 import bgcache
 import conf as C
+
+try:
+    from launcher import warm  # 起動を速くするための置き場（ランチャーが待ち時間に読んでおく）
+except ImportError:
+    warm = None
 import layouts as L
 import weather as W
 
@@ -953,6 +958,11 @@ def _font_data(path):
     """
     buf = _font_bufs.get(path)
     if buf is None:
+        buf = _warm(path)
+        if buf is not None:
+            _font_bufs[path] = buf
+            crumb("words: font warm %d B" % len(buf))
+            return buf
         try:
             import os
 
@@ -1192,6 +1202,29 @@ def _begin(f, mode):
     M5.Lcd.startWrite()
 
 
+def _warm(path):
+    """ランチャーが読んでおいた path の中身（bytearray）。無ければ None。microSD を見る（stat）。"""
+    if warm is None:
+        return None
+    try:
+        return warm.get(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def warm_paths(image, land):
+    """次に起動するときランチャーに読んでおいてほしいファイル（使ったフォントと背景の縮小キャッシュ）。"""
+    paths = list(_font_bufs)
+    if image:
+        try:
+            cache = bgcache.lookup(image, land, QUICK_BG_DIV)
+        except Exception:  # noqa: BLE001
+            cache = None
+        if cache:
+            paths.append(cache)
+    return paths
+
+
 def _quick_source(image, land):
     """quick で間引いた背景をどこから読むか (パス, 倍率)。使えなければ (None, None)。
 
@@ -1206,7 +1239,7 @@ def _quick_source(image, land):
         note("bgcache: %r" % e)
         cache = None
     if cache:
-        return cache, 1
+        return _warm(cache) or cache, 1
     if image.lower().endswith((".jpg", ".jpeg")):
         return image, 1 / QUICK_BG_DIV
     return None, None
