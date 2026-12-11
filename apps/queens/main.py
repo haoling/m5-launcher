@@ -18,6 +18,7 @@ import time
 import M5
 import launcher
 from launcher import gfx
+from launcher.nap import nap
 
 import data
 import draw
@@ -87,7 +88,7 @@ class Input:
             ev = self.poll()
             if ev is None and not self.touching:
                 return
-            time.sleep_ms(10)
+            nap(10)
 
 
 def fmt_time(sec):
@@ -157,7 +158,7 @@ class App:
             ev = self.inp.poll()
             if ev and ev[0] in ("up", "A", "B", "C"):
                 return
-            time.sleep_ms(20)
+            nap(20)
 
     # ------------------------------------------------------------ 一覧
 
@@ -171,7 +172,7 @@ class App:
         while True:
             ev = self.inp.poll()
             if ev is None:
-                time.sleep_ms(20)
+                nap(20)
                 continue
             if ev[0] == "down":
                 down = ev[1:]
@@ -410,7 +411,7 @@ class App:
             while True:
                 ev = self.inp.poll()
                 if ev is None:
-                    time.sleep_ms(20)
+                    nap(20)
                     continue
                 if ev[0] == "down":
                     down = ev[1:]
@@ -434,7 +435,7 @@ class App:
         while True:
             ev = self.inp.poll()
             if ev is None:
-                time.sleep_ms(15)
+                nap(15)
                 continue
             kind = ev[0]
             changed = False

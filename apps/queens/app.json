@@ -1,7 +1,7 @@
 {
   "name": "クイーン置き",
   "description": "行・列・色エリアにクイーンを 1 つずつ置くパズル（500 面）",
-  "version": 1,
+  "version": 2,
   "devices": ["paper"],
   "order": 40
 }

@@ -24,6 +24,7 @@ import time
 import M5
 import launcher
 from launcher import gfx
+from launcher.nap import nap
 
 PAPER = gfx.is_epd()
 LONG_MS = 450  # これより長く触ると長押し
@@ -118,7 +119,7 @@ def wait_release():
     M5.update()
     while _touch() is not None:
         M5.update()
-        time.sleep_ms(10)
+        nap(10)
     M5.update()
 
 
@@ -146,12 +147,12 @@ def event(tick_ms=None):
                 M5.update()
                 if time.ticks_diff(time.ticks_ms(), start) > LONG_MS:
                     return ("long", x, y)
-                time.sleep_ms(10)
+                nap(10)
             M5.update()
             return ("tap", x, y)
         if tick_ms is not None and time.ticks_diff(time.ticks_ms(), start_wait) >= tick_ms:
             return ("tick",)
-        time.sleep_ms(15)
+        nap(15)
 
 
 def hit(x, y, r):

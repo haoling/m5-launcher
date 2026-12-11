@@ -1,7 +1,7 @@
 {
   "name": "橋かけ",
   "description": "数字の島どうしを橋でつなぐパズル（400 面）",
-  "version": 1,
+  "version": 2,
   "devices": ["paper"],
   "order": 40
 }

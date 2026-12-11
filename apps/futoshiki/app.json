@@ -1,7 +1,7 @@
 {
   "name": "不等号パズル",
   "description": "各行・列に 1〜n を、不等号に合うように入れるパズル（400 面）",
-  "version": 1,
+  "version": 2,
   "devices": ["paper"],
   "order": 40
 }
