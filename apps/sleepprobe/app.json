@@ -1,0 +1,7 @@
+{
+  "name": "light sleep 試験",
+  "description": "触っていない間に眠り、タッチとダイヤルで起きられるかを調べる",
+  "version": 1,
+  "devices": ["paper"],
+  "order": 95
+}

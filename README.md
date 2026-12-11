@@ -648,6 +648,15 @@ r["data"]          # url の応答（JSON なら読んだもの）。取れな�
 - ボタンか画面を触ると終わります。
 - 設定は `/config/gbprobe.json`（無くてもよい）: `{"cycle_sec": 300, "listen_sec": 20, "calendar_sync": true, "http_url": "https://..."}`。`cycle_sec` を 0 にすると切らずにつなぎっぱなしにします。`http_url` を `""` にすると http は試しません。
 
+### light sleep 試験（`apps/sleepprobe`）
+
+パズルで考えている間（触っていない間）に ESP32 を light sleep にできるかを調べる、M5Paper 用のアプリです。
+
+1. 初めの 6 秒で、タッチの INT（GPIO36）とダイヤル（GPIO37〜39）の電圧を読みます。この間に画面を何度か触ってください。触っていないときの INT の向きと、触ったときの変わり方（L / H の区間の回数と長さ）を出します。
+2. 触るか押すと、眠る試験に進みます。最後の操作から 0.3 秒たつと `machine.lightsleep(タイマー)` で眠り、INT が変わる（ext0）かタイマーで起きます。light sleep 中はダイヤルでは起きないので、ダイヤルはタイマーで起きたときに読みます。
+   - 触ると、その場所に四角を描き、眠っていた割合・起きた回数（INT / タイマー / 空振り）・起きてからタッチが読めるまでの時間・電池の電圧を描き直します。
+   - ダイヤルの上下でタイマーの長さ（100〜3000ms）を変え、押し込むと終わります。結果は microSD の `/sleepprobe.log` に足します。
+
 ## 天気（`apps/weather`）
 
 スマホ（Gadgetbridge）経由で、今日〜明後日の細かい天気と週間予報を見るアプリです。Core2 と Paper の両方で動きます。
@@ -772,6 +781,7 @@ python3 tools/make_slither_levels.py
 /config/hashi.json       橋かけの進み具合（今のステージ・クリアしたステージ・途中の盤面）
 /gbprobe.log             Gadgetbridge 試験の記録
 /config/gbprobe.json     Gadgetbridge 試験の設定
+/sleepprobe.log          light sleep 試験の記録
 ```
 
 同じ id のアプリが `/flash/apps` と `/sd/apps` の両方にある場合は、microSD 側が優先されます。
