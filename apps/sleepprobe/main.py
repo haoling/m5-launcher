@@ -13,8 +13,9 @@
 #    ダイヤルを読む（light sleep 中はダイヤルでは起きないため、短い押しは取りこぼすかもしれない）。
 #    - 触ると、その場所に小さな四角を描き、上の行を描き直す（眠っていた割合・起きた回数・
 #      起きてからタッチが読めるまでの時間・電池の電圧）
-#    - ダイヤルの上 / 下: タイマーの長さを変える
-#    - ダイヤルの押し込み: 終わる（結果を /sd/sleepprobe.log に足して、ランチャーへ）
+#    - 上の文字の所を触る: タイマーの長さを変える
+#    - ダイヤルの上 / 押し込み / 下: 数えるだけ（押した回数と比べて、取りこぼしを調べる）
+#    - 押し込みを 2 秒押し続ける: 終わる（結果を /sd/sleepprobe.log に足して、ランチャーへ）
 #
 # 調べたいこと
 #    - 眠って起きた後も、タッチ・ダイヤル・画面・microSD がふつうに使えるか
@@ -143,7 +144,7 @@ def battery_mv():
 
 def sleep_test(probe_lines):
     ti = 1  # TIMERS の何番目か
-    st = {"sleep_ms": 0, "ext0": 0, "timer": 0, "other": 0, "dial": 0, "touch": 0, "spurious": 0, "blocked": 0, "lat": []}
+    st = {"sleep_ms": 0, "ext0": 0, "timer": 0, "other": 0, "up": 0, "push": 0, "down": 0, "touch": 0, "spurious": 0, "blocked": 0, "lat": []}
     start = time.ticks_ms()
     mv0 = battery_mv()
 
@@ -153,12 +154,13 @@ def sleep_test(probe_lines):
         lat = st["lat"]
         lat_s = "%d〜%dms" % (min(lat), max(lat)) if lat else "-"
         return [
-            "2/2 眠って起きる  タイマー %dms（ダイヤル上下）" % TIMERS[ti],
+            "2/2 眠って起きる  タイマー %dms（ここを触ると変わる）" % TIMERS[ti],
             "経過 %ds  眠っていた割合 %d%%" % (el // 1000, pct),
             "起きた: INT %d  タイマー %d  ほか %d  空振り %d" % (st["ext0"], st["timer"], st["other"], st["spurious"]),
             "INT 今 %s  INT が L で眠るのをやめた %d 回" % ("H" if pin(PIN_INT).value() else "L", st["blocked"]),
-            "タッチ %d  ダイヤル %d  反応 %s" % (st["touch"], st["dial"], lat_s),
-            "電池 %dmV（始め %dmV）  押し込みで終わる" % (battery_mv(), mv0),
+            "ダイヤル 上 %d  押し込み %d  下 %d  タッチ %d  反応 %s"
+            % (st["up"], st["push"], st["down"], st["touch"], lat_s),
+            "電池 %dmV（始め %dmV）  押し込み長押し（2 秒）で終わる" % (battery_mv(), mv0),
             note,
         ]
 
@@ -167,19 +169,33 @@ def sleep_test(probe_lines):
     last_input = time.ticks_ms()
     woke_by_int = None  # INT で起きた時刻（タッチが読めるまでの時間を測る）
     held = False
+    push_since = None  # 押し込みを押し始めた時刻（長押しで終わる）
     while True:
         # ---- 起きている間: パズルと同じように読む
         M5.update()
         now = time.ticks_ms()
-        if M5.BtnB.wasPressed():
-            break
-        moved = M5.BtnA.wasPressed() and 1 or (M5.BtnC.wasPressed() and -1) or 0
-        if moved:
-            st["dial"] += 1
-            ti = (ti + moved) % len(TIMERS)  # Paper の BtnA はダイヤルの上
+        # ダイヤルは数えるだけ（取りこぼしを調べるため、押した回数と比べる）
+        hit = None
+        if M5.BtnA.wasPressed():
+            hit = "up"
+        elif M5.BtnB.wasPressed():
+            hit = "push"
+        elif M5.BtnC.wasPressed():
+            hit = "down"
+        if hit:
+            st[hit] += 1
             draw_lines(status())
             last_input = time.ticks_ms()
             continue
+        if pin(PIN_PUSH).value() == 0:
+            if push_since is None:
+                push_since = now
+            elif time.ticks_diff(now, push_since) > 2000:
+                break
+            last_input = now
+            time.sleep_ms(15)
+            continue
+        push_since = None
         if touching():
             if woke_by_int is not None:
                 st["lat"].append(time.ticks_diff(now, woke_by_int))
@@ -191,6 +207,8 @@ def sleep_test(probe_lines):
                 lcd.startWrite()
                 if y > TOP:
                     lcd.fillRect(x - 6, y - 6, 12, 12, 0x000000)
+                else:
+                    ti = (ti + 1) % len(TIMERS)
                 lcd.endWrite()
                 draw_lines(status())
             last_input = now
