@@ -238,12 +238,29 @@ def export_builtin(log=None):
 # ---------------------------------------------------------------- 読む
 
 _file = None  # (配置の dict の並び, ファイルの印) か LayoutError（読み直すまで覚えておく）
+_stat = None  # 読んだときのファイルの (大きさ, 更新時刻)
 
 
-def forget():
-    """読んだファイルを忘れる（書き直したかもしれないとき）。"""
+def _file_stat():
+    try:
+        st = os.stat(PATH)
+    except OSError:
+        return None
+    return st[6], st[8]
+
+
+def forget(check=False):
+    """読んだファイルを忘れる（書き直したかもしれないとき）。忘れたら True。
+
+    check なら、ファイルの大きさと更新時刻が読んだときと同じなら覚えたままにする（False）。
+    時計のモジュールはランチャーの中で読んでおき（warm.py）、アプリを起動しても残るので、
+    時計を起動するたびに 16 KB の JSON を読み直さずに済む。
+    """
     global _file
+    if check and _file is not None and _stat is not None and _file_stat() == _stat:
+        return False
     _file = None
+    return True
 
 
 def _sig(data):
@@ -270,8 +287,9 @@ def _shown(path):
 
 def _read():
     """ファイルを読んで (配置の並び, 印)。無いときは ([], None)。壊れていたら LayoutError。"""
-    global _file
+    global _file, _stat
     if _file is None:
+        _stat = _file_stat()
         try:
             with open(PATH, "rb") as f:
                 data = f.read()

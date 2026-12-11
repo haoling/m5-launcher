@@ -20,11 +20,6 @@ from launcher import gfx
 
 import clock_bgcache as bgcache
 import clock_conf as C
-
-try:
-    from launcher import warm  # 起動を速くするための置き場（ランチャーが待ち時間に読んでおく）
-except ImportError:
-    warm = None
 import clock_layouts as L
 import clock_weather as W
 
@@ -72,10 +67,13 @@ def layout(layout_id):
     return lay
 
 
-def forget_layouts():
-    """覚えている配置を捨てる（ファイルを書き直したかもしれないとき）。"""
-    _layouts.clear()
-    L.forget()
+def forget_layouts(check=False):
+    """覚えている配置を捨てる（ファイルを書き直したかもしれないとき）。
+
+    check なら、ファイルが変わっていない（大きさと更新時刻が同じ）ときは覚えたままにする。
+    """
+    if L.forget(check):
+        _layouts.clear()
 
 
 def bar_on_top(lay):
@@ -869,6 +867,8 @@ from clock_words import phrase  # noqa: E402  言い回しは clock_words.py（�
 # setFont で開き直す（setFont は前のファイルを閉じる。loadFont は閉じない）。
 
 _font_list = None
+_halo_px = {}  # (id, 大きさ) -> 縁取りのフォントの太さ（fonts.json の halo。縁取りのフォントがあるもの）
+_app_dir = None  # ランチャーの中で呼ばれたとき（preload）のアプリのフォルダ
 _font_bufs = {}  # VLW のパス -> 中身（_font_data）
 _font_paths = {}  # (id, 大きさ) -> VLW のパス（load_fonts で、あるものだけ入れる）
 _canvas = None  # 言葉の欄のキャンバス（使い回す）
@@ -886,9 +886,12 @@ def font_list():
 
         _font_list = font_list_builtin()
         try:
-            with open("fonts/fonts.json") as fp:
+            base = _base_dir()
+            with open(base + "/fonts/fonts.json" if base else "fonts/fonts.json") as fp:
                 for it in json.load(fp)["fonts"]:
                     _font_list.append((it["id"], it["name"], it["sizes"]))
+                    for size, px in zip(it["sizes"], it.get("halo") or ()):
+                        _halo_px[(it["id"], size)] = px
         except (OSError, ValueError, KeyError) as e:
             print("clock: fonts.json:", e)
     return _font_list
@@ -912,7 +915,6 @@ def _font_sizes(fid):
 def load_fonts(cfg):
     """言葉の表示で使う VLW のパスを調べておく（中身は読まない）。microSD を見るので、描き始める前に呼ぶ。"""
     import os
-    import launcher
 
     # 字体の一覧も microSD から読むので、ここで読んでおく
     font_list()
@@ -922,7 +924,7 @@ def load_fonts(cfg):
         return
     # M5GFX はパスに "flash" があれば内蔵フラッシュ、"sd" があれば microSD として開くので、
     # 相対パスではなく、アプリのフォルダからのパスにする
-    base = (launcher.app_dir() or "/sd/apps/clock") + "/fonts/"
+    base = (_base_dir() or "/sd/apps/clock") + "/fonts/"
     for size in _font_sizes(fid):
         path = "%s%s-%d.vlw" % (base, fid, size)
         try:
@@ -930,15 +932,28 @@ def load_fonts(cfg):
             _font_paths[(fid, size)] = path
         except OSError as e:
             print("clock: font:", path, e)
+            continue
+        if (fid, size) in _halo_px:
+            path = "%s%s-%d-halo.vlw" % (base, fid, size)
+            try:
+                os.stat(path)
+                _font_paths[(fid, size, "halo")] = path
+            except OSError as e:
+                print("clock: font:", path, e)
 
 
-def _words_font(g, fid, size):
-    """g の字を、字体 fid の大きさ size にする。使えなければ False。"""
+def _words_font(g, fid, size, halo=False):
+    """g の字を、字体 fid の大きさ size にする。使えなければ False。
+
+    halo なら縁取りのフォント（字を太らせた形。tools/make_clock_fonts.py）にする。
+    """
     if fid == "builtin":
+        if halo:
+            return False
         g.setFont(_font("EFontJA24"))
         g.setTextSize(size // 24)
         return True
-    path = _font_paths.get((fid, size))
+    path = _font_paths.get((fid, size, "halo") if halo else (fid, size))
     if path is None:
         return False
     g.setTextSize(1)
@@ -958,7 +973,7 @@ def _font_data(path):
     """
     buf = _font_bufs.get(path)
     if buf is None:
-        buf = _warm(path)
+        buf = _warm_get(path)
         if buf is not None:
             _font_bufs[path] = buf
             crumb("words: font warm %d B" % len(buf))
@@ -978,6 +993,51 @@ def _font_data(path):
             note("font data: %r" % e)
             return None
     return buf
+
+
+def _vlw_dx(buf, code):
+    """VLW の中身 buf の字 code の、字の左端の送り位置からのずれ（dX）。無ければ 0。"""
+    if not buf:
+        return 0
+    n = int.from_bytes(buf[0:4], "big")
+    for i in range(n):
+        o = 24 + i * 28
+        if int.from_bytes(buf[o:o + 4], "big") == code:
+            d = buf[o + 23]  # dX（4 バイト、大きい桁から）の最後のバイト。M5GFX も int8 で読む
+            return d - 256 if d > 127 else d
+    return 0
+
+
+def _halo_dx(hbuf, line, px):
+    """縁取りのフォントで line を描くとき、x に足す量。
+
+    M5GFX の drawString は、行の最初の字が左にはみ出す（dX < 0）とき、はみ出す分だけ右へずらして描く。
+    縁取りの字は px ドット左へ広げてあるので、元の字よりも多くずらされる。その差を戻す。
+    """
+    if not line or hbuf is None:
+        return 0
+    dh = _vlw_dx(hbuf, ord(line[0]))
+    return max(0, -(dh + px)) - max(0, -dh)
+
+
+def _warm_get(path):
+    """ランチャーが待ち時間に読んでおいた path の中身（launcher/warm.py）。無ければ None。"""
+    try:
+        from launcher import warm
+
+        return warm.get(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def font_paths_used():
+    """この起動で読んだフォントのパスと、その縁取りのフォントのパス。次の起動のために、ランチャーに
+    読んでおいてもらう。"""
+    out = list(_font_bufs)
+    for key, path in _font_paths.items():
+        if len(key) == 3 and _font_paths.get(key[:2]) in _font_bufs and path not in out:
+            out.append(path)
+    return out
 
 
 def _words_canvas(w, h):
@@ -1067,17 +1127,36 @@ def _words_text(f, look, tg, fid, ox, oy):
     size, lh, gap = chosen
     crumb("words: text %d" % size)
     ty = y + (h - (lh * len(lines) + gap * (len(lines) - 1))) // 2
+    at = []  # 各行の (文字, 左, 上)
     for ln in lines:
         tw = tg.textWidth(ln)
         tx = x + 12 if align == "l" else (x + w - 12 - tw if align == "r" else x + (w - tw) // 2)
-        if halo:
+        at.append((ln, tx - ox, ty - oy))
+        ty += lh + gap
+    if halo:
+        px = _halo_px.get((fid, size))
+        hpath = _font_paths.get((fid, size, "halo"))
+        # 縁取りのフォントは、メモリにあるとき（ランチャーが読んでおいた・この起動で読んだ）だけ使う。
+        # microSD から読むと 0.5 秒かかり、8 回ずらして描く（0.2 秒ほど）より遅い（アラームで起きたときなど）
+        if px and hpath and (hpath in _font_bufs or _warm_get(hpath) is not None) and _words_font(tg, fid, size, True):
+            # 縁取りのフォント（字を px ドット太らせた形）を地の色で 1 回描く。M5GFX は字の上端を
+            # フォントの中でいちばん高い字に合わせるので、太らせた分だけ上に描く
+            crumb("words: halo font")
+            tg.setTextColor(bg, bg)
+            hbuf = _font_bufs.get(_font_paths.get((fid, size, "halo")))
+            for ln, tx, ty in at:
+                tg.drawString(ln, tx + _halo_dx(hbuf, ln, px), ty - px)
+            _words_font(tg, fid, size)
+        else:
+            # 縁取りのフォントが無ければ、同じ字を縦横斜めにずらして 8 回描く
             sp = max(2, size // 24)
             tg.setTextColor(bg, bg)
-            for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
-                tg.drawString(ln, tx - ox + dx, ty - oy + dy)
-        tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
-        tg.drawString(ln, tx - ox, ty - oy)
-        ty += lh + gap
+            for ln, tx, ty in at:
+                for dx, dy in ((-sp, 0), (sp, 0), (0, -sp), (0, sp), (-sp, -sp), (sp, sp), (-sp, sp), (sp, -sp)):
+                    tg.drawString(ln, tx + dx, ty + dy)
+    tg.setTextColor(fg, fg)  # 文字色と背景色が同じだと背景を塗らない（なめらかな縁は下になじむ）
+    for ln, tx, ty in at:
+        tg.drawString(ln, tx, ty)
     tg.setTextSize(1)
     if tg is not M5.Lcd:
         tg.unloadFont()
@@ -1202,29 +1281,6 @@ def _begin(f, mode):
     M5.Lcd.startWrite()
 
 
-def _warm(path):
-    """ランチャーが読んでおいた path の中身（bytearray）。無ければ None。microSD を見る（stat）。"""
-    if warm is None:
-        return None
-    try:
-        return warm.get(path)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def warm_paths(image, land):
-    """次に起動するときランチャーに読んでおいてほしいファイル（使ったフォントと背景の縮小キャッシュ）。"""
-    paths = list(_font_bufs)
-    if image:
-        try:
-            cache = bgcache.lookup(image, land, QUICK_BG_DIV)
-        except Exception:  # noqa: BLE001
-            cache = None
-        if cache:
-            paths.append(cache)
-    return paths
-
-
 def _quick_source(image, land):
     """quick で間引いた背景をどこから読むか (パス, 倍率)。使えなければ (None, None)。
 
@@ -1239,7 +1295,7 @@ def _quick_source(image, land):
         note("bgcache: %r" % e)
         cache = None
     if cache:
-        return _warm(cache) or cache, 1
+        return cache, 1
     if image.lower().endswith((".jpg", ".jpeg")):
         return image, 1 / QUICK_BG_DIV
     return None, None
@@ -1325,6 +1381,38 @@ def prepare_quick_screen(f, look):
             b.delete()
         if g is not None:
             g.delete()
+
+
+def _base_dir():
+    """アプリのフォルダ（ランチャーの中で preload したときも）。分からなければ None。"""
+    import launcher
+
+    return launcher.app_dir() or _app_dir
+
+
+_preloaded = False
+
+
+def preload(app_dir):
+    """ランチャーが、触られるのを待っている間に一度だけ呼ぶ（launcher/warm.py の prepare）。
+
+    設定・配置のファイル・字体の一覧を読んでおく。時計のモジュールはアプリを起動してもランチャーの
+    中に残るので、時計を起動したとき（アプリから時計セイバーで移るときも）は、ファイルが変わって
+    いなければ読み直さずに済む（clock_conf.load・clock_layouts.forget の check）。
+    """
+    global _app_dir, _preloaded
+    if _preloaded:
+        return
+    _preloaded = True
+    _app_dir = app_dir
+    t = time.ticks_ms()
+    cfg = C.load()
+    font_list()
+    try:
+        layout(cfg.get("layout"))
+    except L.LayoutError as e:
+        print("clock: preload:", e)
+    print("clock: preloaded %d ms" % time.ticks_diff(time.ticks_ms(), t))
 
 
 def release_quick_bg(look):
