@@ -27,6 +27,7 @@ import time
 import M5
 import launcher
 from launcher import gfx
+from launcher.nap import nap
 
 import logic
 
@@ -76,7 +77,7 @@ def _release():
     M5.update()
     while _touch() is not None or any(getattr(M5, "Btn" + n).isPressed() for n in "ABC"):
         M5.update()
-        time.sleep_ms(20)
+        nap(20)
     M5.update()
     for n in "ABC":
         getattr(M5, "Btn" + n).wasPressed()
@@ -93,7 +94,7 @@ def event():
         p = _touch()
         if p is not None:
             return ("tap", p[0], p[1])
-        time.sleep_ms(20)
+        nap(20)
 
 
 def hit(x, y, rect):
