@@ -55,7 +55,7 @@ def draw_lines(lines, clear_all=False):
     try:
         if clear_all:
             lcd.fillScreen(0xFFFFFF)
-            lcd.drawFastHLine(0, TOP - 4, W, 0x000000)
+            lcd.fillRect(0, TOP - 4, W, 2, 0x000000)
         lcd.fillRect(0, 0, W, TOP - 6, 0xFFFFFF)
         lcd.setFont(FONT)
         lcd.setTextColor(0x000000, 0xFFFFFF)
