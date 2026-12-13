@@ -10,13 +10,20 @@
 //                    乱数は 55 ビット。総当たりは、IP ごとの回数制限（RATE_LIMIT）で現実的でなくする。
 //                    チェック文字は打ち間違いを見つけるためのもの（守りにはならない）。
 //   受け取り鍵（key）… 端末だけが持つ。ファイルの中身を取り出すのに要る。KV には SHA-256 だけを置く。
+//   管理者の鍵（secret の ADMIN_TOKEN）… 端末の取り込み先（dest）の外、microSD のどこへでも置ける
+//                    ファイル（root=1）を入れるのに要る。端末 ID は画面に出る「送る側の鍵」なので、それだけで
+//                    /apps（プログラム）や /config（設定）を書き換えられないようにするため。
+//                    設定していなければ root=1 は使えない。n8n のワークフローなど、決まった所だけに持たせる。
 //
 // API（CORS はどこからでも可。クッキーは使わない）:
 //   POST   /api/devices                     {"id", "key", "name", "dest"} 端末を登録する（同じ id と key なら名前・取り込み先の更新）
 //   GET    /api/devices/<id>                {"name", "dest"} 端末の名前と取り込み先（送信ページの表示用）
 //   GET    /api/devices/<id>/files          {"files": [{fid, name, dir, size, t, h}]} 箱の中身（h は中身の SHA-256）
-//   PUT    /api/devices/<id>/files?name=&dir=[&z=1&h=&size=]
+//   PUT    /api/devices/<id>/files?name=&dir=[&z=1&h=&size=][&root=1]
 //                                           本文をそのままファイルにする → {"fid", "name", "dir", "size", "t", "h", "replaced"}
+//                                           root=1 なら dir は取り込み先ではなく microSD の頭から（"apps/picross" など）。
+//                                           Authorization: Bearer <ADMIN_TOKEN> が要る。一覧では root: 1 が付く。
+//                                           端末が持っているもの（have）との照らし合わせはしない
 //                                           z=1 なら本文は送る側で生の deflate に圧縮したもの。h と size は圧縮する前の
 //                                           SHA-256 と大きさ（Worker は確かめない。端末が戻したあとに確かめる）
 //                                           同じフォルダ・同じ名前でまだ受け取られていないものは消す（あとから送ったものだけ残す）
@@ -36,7 +43,8 @@
 // KV のキー:
 //   dev:<id>          {"k": sha256(key), "name", "d": 取り込み先（"books" など。先頭の / なし）, "t"}
 //   f:<id>:<fid>      ファイルの中身。メタデータに {n: 名前, d: フォルダ, s: 大きさ, t: 時刻, h: SHA-256,
-//                     z: 1（圧縮して置いた）, c: 置いた大きさ（圧縮したもの）}。s と h は圧縮する前のもの
+//                     z: 1（圧縮して置いた）, c: 置いた大きさ（圧縮したもの）, r: 1（microSD の頭から。root=1）}。
+//                     s と h は圧縮する前のもの
 //   have:<id>         端末が持っているファイル {"files": {"フォルダ/名前": SHA-256}, "t"}（パスは取り込み先から）
 //
 // 分けた本の中身（名前が .m5b1, .m5b2, … で終わるもの）は、箱の件数（MAX_FILES）に数えない
@@ -47,7 +55,7 @@
 //   1 本の tar（POSIX の pax 形式）にして、KV から 1 つずつ流す（Worker もファイルをまるごとはメモリに置かない）。
 //   大きさは先に全部分かるので、Content-Length の決まった本文になる（端末の HTTP/1.0 でも読める）。
 //   ファイルごとに pax の拡張ヘッダーを付ける: path（フォルダ/名前）, M5.fid, M5.h（圧縮する前の SHA-256）,
-//   M5.size（圧縮する前の大きさ）, M5.z=1（中身は生の deflate のまま。端末が戻す）。
+//   M5.size（圧縮する前の大きさ）, M5.z=1（中身は生の deflate のまま。端末が戻す）, M5.root=1（root=1 で入れたもの）。
 //   "inflate": false なら（deflate を戻せない端末）、圧縮したものも Worker が戻して入れる。
 //   一覧に無い fid（受け取り済み・期限切れ・一覧の遅れ）は入れない。端末は、入っていなかったものを次に回す。
 //   遅い回線でも Worker がまとめて圧縮しないで済むよう、圧縮は送る側がファイルごとにしておく（縮まないものはそのまま）。
@@ -65,6 +73,8 @@ const PART_RE = /\.m5b\d+$/i; // 分けた本の中身
 const MAX_HAVE = 4000; // 端末が知らせるファイルの数の上限
 const MAX_FETCH = 100; // 1 回の fetch で返すファイルの数の上限（KV の読み出しの回数を抑える）
 const MAX_ORIG = 1024 * 1024 * 1024; // 圧縮して送るときの、圧縮する前の大きさの上限
+const MAX_DEPTH = 4; // フォルダの深さの上限（取り込み先の下）
+const MAX_ROOT_DEPTH = 8; // root=1 のときの、microSD の頭からの深さの上限
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -132,13 +142,13 @@ function cleanName(name) {
 }
 
 // フォルダ: microSD の中の相対パス（"books/漫画" など）。".." や先頭の "/" は外す
-function cleanDir(dir) {
+function cleanDir(dir, depth = MAX_DEPTH) {
   const parts = [];
   for (const p of (dir || "").split(/[\\/]/)) {
     const c = p.replace(/[\x00-\x1f\x7f:*?"<>|]/g, "_").trim();
     if (c && c !== "." && c !== "..") parts.push(c.slice(0, 60));
   }
-  return parts.slice(0, 4).join("/");
+  return parts.slice(0, depth).join("/");
 }
 
 async function getDevice(env, id) {
@@ -151,6 +161,13 @@ async function authorized(env, request, dev) {
   return !!m && (await sha256(m[1])) === dev.k;
 }
 
+// 管理者の鍵（ADMIN_TOKEN）。長さで早く抜けないよう、SHA-256 どうしを比べる
+async function isAdmin(env, request) {
+  if (!env.ADMIN_TOKEN) return false;
+  const m = (request.headers.get("Authorization") || "").match(/^Bearer\s+(\S+)$/);
+  return !!m && (await sha256(m[1])) === (await sha256(env.ADMIN_TOKEN));
+}
+
 async function listFiles(env, id) {
   const files = [];
   let cursor;
@@ -160,6 +177,7 @@ async function listFiles(env, id) {
       const m = k.metadata || {};
       const f = { fid: k.name.slice(id.length + 3), name: m.n, dir: m.d || "", size: m.s, t: m.t, h: m.h };
       if (m.z) Object.assign(f, { z: 1, c: m.c });
+      if (m.r) f.root = 1;
       files.push(f);
     }
     cursor = r.list_complete ? null : r.cursor;
@@ -191,7 +209,10 @@ async function register(request, env) {
 async function upload(request, env, id, dev, url) {
   const name = cleanName(url.searchParams.get("name"));
   if (!name) return error(400, "name（ファイル名）が要ります");
-  const dir = cleanDir(url.searchParams.get("dir"));
+  // root=1: 取り込み先の外（microSD の頭から）。管理者の鍵が要る
+  const root = url.searchParams.get("root") === "1";
+  if (root && !(await isAdmin(env, request))) return error(403, "root=1 には管理者の鍵が要ります");
+  const dir = cleanDir(url.searchParams.get("dir"), root ? MAX_ROOT_DEPTH : MAX_DEPTH);
   const len = request.headers.get("Content-Length");
   if (len === null || !/^\d+$/.test(len)) return error(411, "Content-Length が要ります");
   const stored = Number(len);
@@ -210,7 +231,7 @@ async function upload(request, env, id, dev, url) {
   const maxFiles = Number(env.MAX_FILES || 50);
   const files = await listFiles(env, id);
   // 同じフォルダ・同じ名前のものは、新しいほうで置き換えるので数に入れない
-  const older = files.filter((f) => f.name === name && f.dir === dir);
+  const older = files.filter((f) => f.name === name && f.dir === dir && !!f.root === root);
   const isPart = PART_RE.test(name);
   const counted = files.filter((f) => !PART_RE.test(f.name || ""));
   // 分けた本の中身は別に数える（多すぎるときだけ断る）
@@ -222,7 +243,7 @@ async function upload(request, env, id, dev, url) {
   if (!z) h = await sha256(body);
   // 端末が同じものを持っていれば入れない（箱に残っている、同じ名前の古いものは消す）
   const have = await env.INBOX.get("have:" + id, { type: "json" });
-  if (have && have.files && have.files[relPath(dir, name)] === h) {
+  if (!root && have && have.files && have.files[relPath(dir, name)] === h) {
     await Promise.all(older.map((f) => env.INBOX.delete(`f:${id}:${f.fid}`)));
     return json({ skipped: "device", name, dir, size, h, replaced: older.length });
   }
@@ -236,12 +257,13 @@ async function upload(request, env, id, dev, url) {
   const fid = newFid();
   const t = Date.now();
   const ttl = Math.max(1, Number(env.TTL_DAYS || 3)) * 86400;
-  await env.INBOX.put(`f:${id}:${fid}`, body, {
-    expirationTtl: ttl,
-    metadata: z ? { n: name, d: dir, s: size, t, h, z: 1, c: stored } : { n: name, d: dir, s: size, t, h },
-  });
+  const metadata = z ? { n: name, d: dir, s: size, t, h, z: 1, c: stored } : { n: name, d: dir, s: size, t, h };
+  if (root) metadata.r = 1;
+  await env.INBOX.put(`f:${id}:${fid}`, body, { expirationTtl: ttl, metadata });
   await Promise.all(older.map((f) => env.INBOX.delete(`f:${id}:${f.fid}`)));
-  return json({ fid, name, dir, size, t, h, replaced: older.length }, 201);
+  const res = { fid, name, dir, size, t, h, replaced: older.length };
+  if (root) res.root = 1;
+  return json(res, 201);
 }
 
 // 端末が持っているファイル（分けた本）を覚える。送る側が同じものを送らずに済むように
@@ -336,6 +358,7 @@ function entryHead(f, size, packed) {
   const attrs = { path: relPath(f.dir, f.name), "M5.fid": f.fid, "M5.size": String(f.size) };
   if (f.h) attrs["M5.h"] = f.h;
   if (packed) attrs["M5.z"] = "1";
+  if (f.root) attrs["M5.root"] = "1";
   const pax = paxRecords(attrs);
   const out = new Uint8Array(512 + pax.length + pad512(pax.length) + 512);
   out.set(tarHeader("PaxHeaders/" + f.fid, pax.length, "x", f.t || 0), 0);

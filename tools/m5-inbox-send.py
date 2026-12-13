@@ -27,6 +27,12 @@ m5-launcher（https://github.com/haoling/m5-launcher）の一部。送信ペー�
 
 端末は環境変数 M5_INBOX_DEVICE（端末 ID か URL）でも指定できる。
 
+管理者モード（--root）:
+  python3 tools/m5-inbox-send.py send --root -d apps/picross main.py   # microSD の /apps/picross/main.py に置く
+  取り込み先ではなく microSD の頭から -d のフォルダに置く。受け取り箱の管理者の鍵（Worker の secret の
+  ADMIN_TOKEN と同じもの）を環境変数 M5_INBOX_ADMIN_TOKEN に入れておくこと。端末が同じものを
+  持っているかの照らし合わせはしない（本だけが対象のため）。
+
 分けた本（m5book-convert.py --split で作ったもの）:
   目次（.m5b）を指定すると、中身（.m5b1, .m5b2, …）も一緒に送る（中身を先に、目次を最後に）。
   --last-parts N を付けると、一緒に送る中身は目次ごとに後ろの N 個だけになる（0 なら目次だけ。
@@ -229,6 +235,8 @@ def drop_older(dev, sent):
     for f in list_files(dev):
         if f["fid"] == sent["fid"] or f.get("name") != sent.get("name") or (f.get("dir") or "") != (sent.get("dir") or ""):
             continue
+        if bool(f.get("root")) != bool(sent.get("root")):
+            continue
         if sent.get("t") and (f.get("t") or 0) > sent["t"]:
             continue  # 自分よりあとに（別の人が）送ったものは残す
         try:
@@ -248,11 +256,16 @@ def compress(data):
     return z if len(z) < len(data) * 0.9 else None
 
 
-def send_bytes(dev, data, name, folder=""):
-    """縮むものは圧縮して送る（遅い回線でも速く届くよう。端末が受け取りながら戻す）。"""
+def send_bytes(dev, data, name, folder="", admin=None):
+    """縮むものは圧縮して送る（遅い回線でも速く届くよう。端末が受け取りながら戻す）。
+    admin（管理者の鍵）を渡すと root=1 で、microSD の頭から folder に置く。"""
     q = {"name": name}
     if folder:
         q["dir"] = folder
+    headers = {"Content-Type": "application/octet-stream"}
+    if admin:
+        q["root"] = "1"
+        headers["Authorization"] = "Bearer " + admin
     z = compress(data)
     if z is not None:
         q.update({"z": "1", "h": hashlib.sha256(data).hexdigest(), "size": str(len(data))})
@@ -260,7 +273,7 @@ def send_bytes(dev, data, name, folder=""):
     if len(data) > MAX_SIZE:
         raise Fail("25 MiB を超えるファイルは送れません（圧縮したあとの大きさ）: " + name)
     url = base(dev) + "/files?" + urllib.parse.urlencode(q)
-    r = call("PUT", url, data, {"Content-Type": "application/octet-stream"}) or {}
+    r = call("PUT", url, data, headers) or {}
     if z is not None:
         r["stored"] = len(z)  # 圧縮したあとの大きさ（表示用）
     return r
@@ -311,7 +324,14 @@ def cmd_forget(a):
 def cmd_send(a):
     dev = pick_device(a.device)
     info = device_info(dev)
-    dest = info.get("dest", "/books").rstrip("/") + ("/" + a.dir.strip("/") if a.dir else "")
+    admin = None
+    if a.root:
+        admin = os.environ.get("M5_INBOX_ADMIN_TOKEN")
+        if not admin:
+            raise Fail("--root には環境変数 M5_INBOX_ADMIN_TOKEN（管理者の鍵）が要ります")
+        dest = "/" + a.dir.strip("/") if a.dir else "/"
+    else:
+        dest = info.get("dest", "/books").rstrip("/") + ("/" + a.dir.strip("/") if a.dir else "")
     print("送り先: %s (%s) → %s" % (info.get("name", ""), format_id(dev["id"]), dest))
     if a.name and len(a.files) != 1:
         raise Fail("-n はファイルが 1 つのときだけ使えます")
@@ -335,11 +355,15 @@ def cmd_send(a):
             paths += [(p, False) for p in parts]
         paths.append((path, True))
     paths.sort(key=lambda e: 0 if is_part(e[0]) else 1)
-    have = device_have(dev) if not a.force else {}
+    have = device_have(dev) if not a.force and not a.root else {}
     pending = {}
     if not a.force:
         try:
-            pending = {((f.get("dir") or ""), f.get("name")): f.get("h") for f in list_files(dev)}
+            pending = {
+                ((f.get("dir") or ""), f.get("name")): f.get("h")
+                for f in list_files(dev)
+                if bool(f.get("root")) == bool(a.root)
+            }
         except Fail:
             pass
     folder = "/".join(p for p in a.dir.split("/") if p) if a.dir else ""
@@ -366,7 +390,7 @@ def cmd_send(a):
                 print("  = %s  %s  （%s）" % (name, human(len(data)), "端末にあるものと同じ" if have.get(rel) == h else "同じものが箱にある"))
             continue
         try:
-            r = send_bytes(dev, data, name, a.dir)
+            r = send_bytes(dev, data, name, a.dir, admin)
             replaced = r.get("replaced") or 0
             if r.get("skipped"):
                 skipped += 1
@@ -407,6 +431,8 @@ def cmd_list(a):
         print("箱は空です")
     for f in sorted(files, key=lambda f: f.get("t") or 0):
         path = (f.get("dir") + "/" if f.get("dir") else "") + (f.get("name") or "?")
+        if f.get("root"):
+            path = "/" + path + "  （管理者・microSD の頭から）"
         packed = "  （圧縮して %s）" % human(f["c"]) if f.get("z") and f.get("c") is not None else ""
         print("%s  %10s  %s%s" % (f["fid"], human(f.get("size") or 0), path, packed))
 
@@ -444,6 +470,9 @@ def main(argv=None):
     s.add_argument("-d", "--dir", default="", help="取り込み先の下のフォルダ（例: clock）")
     s.add_argument("-n", "--name", help="端末に置くファイル名（ファイル 1 つのとき）")
     s.add_argument("--force", action="store_true", help="端末や箱に同じものがあっても送る")
+    s.add_argument("--root", action="store_true",
+                   help="管理者モード: 取り込み先ではなく microSD の頭から -d のフォルダに置く"
+                        "（環境変数 M5_INBOX_ADMIN_TOKEN が要る）")
     s.add_argument("--last-parts", type=non_negative_int, metavar="N",
                    help="分けた本の中身は、目次ごとに後ろの N 個だけ送る（0 で目次だけ。"
                         "省略時は全部。どれを送るかは目次に書かれた中身の数で決める）")
