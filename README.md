@@ -530,6 +530,24 @@ python3 tools/m5-inbox-send.py send --last-parts 2 novel.m5b
 
 端末 ID（`id`）と受け取り鍵（`key`）は初回に作って、このファイルに書き足します。別の端末の microSD に写すときは、`id` と `key` の行を消してください（同じ箱を取り合ってしまいます）。
 
+### 管理者モード（microSD のどこへでも置く）
+
+ふつうに送ったファイルは、取り込み先（`dest`。既定は `/books`）の下にしか置けません。端末 ID は画面や QR コードに出る「送る側の鍵」なので、それを知っているだけでアプリのプログラム（`/apps`）や設定（`/config`）を書き換えられないようにするためです。
+
+作りかけのアプリを試すときなどのために、受け取り箱の**管理者の鍵**（Worker の secret の `ADMIN_TOKEN`）を持っている送り手だけは、microSD の頭から好きなフォルダに置けます。
+
+- `PUT /api/devices/<id>/files?name=main.py&dir=apps/picross&root=1` に `Authorization: Bearer <ADMIN_TOKEN>` を付けて送ると、端末は `/apps/picross/main.py` に置きます。鍵が無い・違うときは 403 です。`ADMIN_TOKEN` を設定していなければ、管理者モードは使えません。
+- コマンドでは `--root` を付けます（鍵は環境変数 `M5_INBOX_ADMIN_TOKEN`）。
+
+```bash
+M5_INBOX_ADMIN_TOKEN=... python3 tools/m5-inbox-send.py send --root -d apps/picross apps/picross/main.py
+```
+
+- 箱の一覧では `root: 1` が付きます。フォルダは頭から 8 段まで。`..` や先頭の `/` は外すので、microSD の外へは出ません。
+- 端末が管理者モードのファイルを受け取らないようにするには、`/config/inbox.json` に `"root": false` と書きます（取り込み先の下に置きます）。この機能より前の端末アプリも、取り込み先の下に置きます。
+- 同じ場所の `.py` は `.mpy` より先に読み込まれます。アプリ同期で `main.mpy` が入っているアプリに `main.py` を送ると、`main.py` が使われます（元に戻すときは `main.py` を消します）。
+- 鍵は n8n のワークフローなど、決まった所にだけ持たせてください。漏れたら `ADMIN_TOKEN` を取り替えます。
+
 ### Worker のデプロイ
 
 Worker 本体は wrangler でデプロイします（Node.js が要ります）。KV の名前空間（`m5-inbox-INBOX`）の id は `wrangler.jsonc` に書いてあります。別のアカウントで使うときは、その id を消すと初回の deploy で wrangler が新しく作ります。
@@ -539,6 +557,12 @@ cd workers/inbox
 npm install
 npx wrangler login
 npx wrangler deploy
+```
+
+管理者モード（下の「受け取り箱」の「管理者モード」）を使うときは、管理者の鍵を secret に入れます（長いランダムな文字列。`python3 -c "import secrets; print(secrets.token_urlsafe(32))"` など）。
+
+```bash
+npx wrangler secret put ADMIN_TOKEN
 ```
 
 カスタムドメイン `m5-inbox.poko.be` は fei-yen-tofu（`cloudflare/poko_be.tf`）で付けます。Worker を先にデプロイしてから、tofu の変更を apply してください。受け取られなかったファイルを消すまでの日数（`TTL_DAYS`）と 1 台あたりの件数（`MAX_FILES`）は `wrangler.jsonc` の `vars` で変えられます。

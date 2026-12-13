@@ -10,7 +10,9 @@
 #   {
 #     "server": "https://m5-inbox.poko.be/",  受け取り箱の URL（省略時はこの値）
 #     "dest": "/books",                        取り込む先のフォルダ（省略時は /books）
-#     "name": "M5Paper"                        送信ページに出す名前（省略時は機種名）
+#     "name": "M5Paper",                       送信ページに出す名前（省略時は機種名）
+#     "root": true                             管理者の鍵で送られた（root: 1 の）ファイルを、取り込む先ではなく
+#                                              microSD の頭から置くか（省略時は true。false なら取り込む先の下に置く）
 #   }
 # 端末 ID（id）と受け取り鍵（key）は初回に作って同じファイルに書き足す。
 # 端末 ID は Crockford の base32 の 12 文字（最後の 1 文字はチェック文字）で、QR コードの下に
@@ -100,6 +102,13 @@ def dest_path(dest, d, name):
     parts = [p for p in parts if p]
     name = clean_part(name.split("/")[-1]) or "file"
     return "/sd/" + "/".join(parts + [name])
+
+
+def file_dest(conf, f):
+    """ファイルを置く頭のフォルダ。管理者の鍵で送られたもの（root）は microSD の頭から。"""
+    if f.get("root") and conf.get("root", True):
+        return ""
+    return conf.get("dest") or "/books"
 
 
 def human(n):
@@ -679,7 +688,7 @@ def receive(conf, seen, hashes):
         if fid in seen:
             done.append(fid)  # 前に取り込んだのに、消せていなかったもの
             continue
-        f["path"] = path = dest_path(dest, f.get("dir"), f.get("name") or fid)
+        f["path"] = path = dest_path(file_dest(conf, f), f.get("dir"), f.get("name") or fid)
         rec = books.get(path)
         if f.get("h") and rec and rec[0] == f["h"] and file_size(path) == rec[1]:
             same += 1

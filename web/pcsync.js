@@ -531,7 +531,8 @@ export async function receiveInbox(fs, ui) {
 
   const files = (await api(ui, "GET", devBase + "/files")).files || [];
   files.sort((a, b) => (isPart(a.name || "") ? 0 : 1) - (isPart(b.name || "") ? 0 : 1) || (a.t || 0) - (b.t || 0));
-  for (const f of files) f.path = destPath(dest, f.dir, f.name || f.fid);
+  // 管理者の鍵で送られたもの（root）は microSD の頭から（apps/inbox/main.py の file_dest と同じ）
+  for (const f of files) f.path = destPath(f.root && conf.root !== false ? "" : dest, f.dir, f.name || f.fid);
   const sizes = await fs.sizes(files.filter((f) => books[f.path]).map((f) => f.path));
 
   const want = [];
