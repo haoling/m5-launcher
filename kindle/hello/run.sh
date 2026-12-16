@@ -16,4 +16,11 @@ lipc-set-prop com.lab126.pillow disableEnablePillow disable
 killall -STOP awesome
 usleep 250000
 
-"$DIR/micropython" "$DIR/hello.py"
+# 入力デバイスを開いているプロセス（専有できないときの手がかり）
+for dev in event4 event9; do
+  for p in /proc/[0-9]*; do
+    ls -l "$p/fd" 2>/dev/null | grep -q "/dev/input/$dev\$" && echo "$dev: ${p#/proc/} $(cat "$p/comm" 2>/dev/null)"
+  done
+done
+
+"$DIR/micropython" "$DIR/hello.py" || { echo "hello.py failed (exit $?)"; sleep 5; }

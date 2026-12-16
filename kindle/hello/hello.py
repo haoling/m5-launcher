@@ -22,6 +22,17 @@ def bands(w, h):
     return row * h  # MicroPython の bytearray は掛け算できないので bytes で作る
 
 
+def open_input(path, label):
+    """専有して開く。ほかのプロセスが専有していたら（EBUSY）、専有せずに開く（その場合は届かないことがある）。"""
+    try:
+        return kindle.ev_open(path, True), True
+    except OSError as e:
+        if e.errno != 16:
+            raise
+        print("%s: busy (grabbed by another process), opening without grab" % label)
+        return kindle.ev_open(path, False), False
+
+
 def main():
     w, h = kindle.fb_open()
     kindle.fb_clear(True)
@@ -33,8 +44,9 @@ def main():
     kindle.fb_wait()
     kindle.fb_print("touch the screen / press a page button", -8, 2)
 
-    touch = kindle.ev_open(TOUCH)
-    keys = kindle.ev_open(BUTTONS)
+    touch, tg = open_input(TOUCH, "touch")
+    keys, kg = open_input(BUTTONS, "buttons")
+    kindle.fb_print("grab: touch=%s buttons=%s" % ("ok" if tg else "BUSY", "ok" if kg else "BUSY"), 10, 3)
     try:
         start = time.ticks_ms()
         x = y = 0
