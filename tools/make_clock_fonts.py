@@ -15,7 +15,16 @@
   いちばん高い字に合わせるので、時計は縁取りを halo_px だけ上に描く（clock_face._words_text）。
 
 VLW は M5GFX の loadFont() で読める形式（web/convert.js の makeVlw と同じ書き方）。
+
+Kindle の時計セイバー用には、画面の細かさに合わせて大きく作る:
+
+  python3 tools/make_clock_fonts.py --scale 1.75 --out build/kindle-fonts/clock
+
+ファイル名・fonts.json の大きさ（sizes・halo）は論理座標のまま（時計の配置と同じ数）で、中の字は scale 倍の
+ドット数で作る。fonts.json に "scale" を書く（Kindle の clocksaver.py が M5.FONT_SCALE にする）。
 """
+
+import argparse
 
 import json
 import struct
@@ -104,26 +113,36 @@ def make_vlw(font, size, chars, grow=0):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--scale", type=float, default=1.0, help="字を何倍のドット数で作るか（Kindle は 1.75）")
+    ap.add_argument("--out", default=str(OUT), help="出力先（既定は apps/clock/fonts）")
+    args = ap.parse_args()
+    k = args.scale
+    out = Path(args.out)
     chars = charset()
     print("chars (%d): %s" % (len(chars), "".join(chars)))
-    OUT.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     listing = []
     for fid, name, rel, lic, weight in FONTS:
         path = fetch(rel)
-        (OUT / ("%s-OFL.txt" % fid)).write_bytes(fetch(lic).read_bytes())
+        (out / ("%s-OFL.txt" % fid)).write_bytes(fetch(lic).read_bytes())
         total = 0
         for size in SIZES:
-            font = ImageFont.truetype(str(path), size)
+            px = round(size * k)
+            font = ImageFont.truetype(str(path), px)
             if weight is not None:
                 font.set_variation_by_axes([weight])
-            data = make_vlw(font, size, chars)
-            (OUT / ("%s-%d.vlw" % (fid, size))).write_bytes(data)
-            halo = make_vlw(font, size, chars, halo_px(size))
-            (OUT / ("%s-%d-halo.vlw" % (fid, size))).write_bytes(halo)
+            data = make_vlw(font, px, chars)
+            (out / ("%s-%d.vlw" % (fid, size))).write_bytes(data)
+            halo = make_vlw(font, px, chars, round(halo_px(size) * k))
+            (out / ("%s-%d-halo.vlw" % (fid, size))).write_bytes(halo)
             total += len(data) + len(halo)
         listing.append({"id": fid, "name": name, "sizes": list(SIZES), "halo": [halo_px(s) for s in SIZES]})
         print("%s (%s): %d KB" % (fid, name, total // 1024))
-    (OUT / "fonts.json").write_text(json.dumps({"fonts": listing}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    info = {"fonts": listing}
+    if k != 1:
+        info["scale"] = k
+    (out / "fonts.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

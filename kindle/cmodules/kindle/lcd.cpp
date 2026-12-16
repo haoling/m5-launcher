@@ -1,6 +1,6 @@
 // Kindle 用の MicroPython C 拡張 _lcd: M5GFX（LovyanGFX）のスプライトに、Kindle の画面の細かさで描く。
 //
-// アプリから見た画面は M5Paper と同じ縦 540x960（論理座標）。スプライトは Kindle の画面に合わせた大きさ
+// アプリから見た画面は M5Paper と同じ縦 540x960（論理座標。init で変えられる。時計セイバーは Oasis の比率の 720x960）。スプライトは Kindle の画面に合わせた大きさ
 // （Oasis は 1.75 倍の 945x1680）で持ち、描くときに座標を拡大する。線や図形は Kindle の細かさで描き、
 // 字は efont（点の字）の代わりに、拡大した大きさのなめらかな字（Noto Sans JP の VLW、
 // tools/make_kindle_fonts.py）で描く。flush() で、描いた範囲を FBInk で画面に出す。
@@ -27,8 +27,8 @@ const FBInkConfig *kindle_fbcfg(void);
 
 namespace {
 
-constexpr int PW = 540;  // 論理座標の画面（M5Paper を縦にした大きさ）
-constexpr int PH = 960;
+int PW = 540;  // 論理座標の画面（既定は M5Paper を縦にした大きさ。init で変えられる）
+int PH = 960;
 
 lgfx::LGFX_Sprite *sp = nullptr;
 float S = 1.0f;  // 拡大率（スプライト / 論理座標）
@@ -113,7 +113,26 @@ const lgfx::IFont *dejavu(int size) {
     }
 }
 
+// 読み込んだ VLW（load_font）。番号は 3000 + 何番目か。scale は、その VLW が論理座標の 1 ドットを何ドットとして
+// 作ってあるか（M5Paper 用なら 1、Kindle の細かさで作ったものなら 1.75 など）。中身は C のメモリに写して持つ
+struct Loaded {
+    const void *src = nullptr;  // 元の bytes / bytearray（同じものなら読み直さない）
+    size_t len = 0;
+    uint8_t *buf = nullptr;
+    lgfx::PointerWrapper data;
+    lgfx::VLWfont font;
+    float scale = 1.0f;
+    uint32_t used = 0;
+};
+constexpr int NLOADED = 8;
+Loaded loaded[NLOADED];
+uint32_t use_tick = 0;
+
 Face face_for(int id) {
+    if (id >= 3000 && id < 3000 + NLOADED && loaded[id - 3000].buf) {
+        Loaded &L = loaded[id - 3000];
+        return {nullptr, &L.font, S / L.scale};
+    }
     bool vertical = id >= 2000;
     if (vertical) id -= 2000;
     if (id >= 1000) {
@@ -146,11 +165,15 @@ void apply_font() {
     sp->setTextSize(text_size * cur.k);
 }
 
-// 論理座標での字の高さ
-int logical_font_height(const lgfx::IFont *f) {
+// 論理座標での字の高さ（logical が無い＝読み込んだ VLW なら、描く字の高さを論理座標に戻す）
+int logical_font_height(const Face &f) {
     lgfx::FontMetrics m;
-    f->getDefaultMetric(&m);
-    return (int)lroundf(m.height * text_size);
+    if (f.logical) {
+        f.logical->getDefaultMetric(&m);
+        return (int)lroundf(m.height * text_size);
+    }
+    f.hires->getDefaultMetric(&m);
+    return (int)lroundf(m.height * f.k * text_size / S);
 }
 
 void need() {
@@ -194,7 +217,8 @@ void mark_all() { mark_hr(-1 << 20, -1 << 20, 1 << 21, 1 << 21); }
 void clear_dirty() { dx0 = SW; dy0 = SH; dx1 = 0; dy1 = 0; pending_mode = 0; }
 
 uint32_t color(mp_obj_t o) { return (uint32_t)mp_obj_get_int_truncated(o); }
-int I(mp_obj_t o) { return mp_obj_get_int(o); }
+// 座標などの数（M5GFX と同じく、小数も受け付けて切り捨てる）
+int I(mp_obj_t o) { return mp_obj_is_float(o) ? (int)mp_obj_get_float(o) : mp_obj_get_int(o); }
 
 uint8_t wfm_for(int mode) {
     switch (mode) {
@@ -215,10 +239,19 @@ void fill_l(int x, int y, int w, int h, uint32_t c) {
 
 extern "C" {
 
-// init(fb_w, fb_h) -> (out_x, out_w, out_h): Kindle の画面の大きさから拡大率を決め、スプライトを作る
-static mp_obj_t l_init(mp_obj_t w_in, mp_obj_t h_in) {
-    fb_w = I(w_in);
-    fb_h = I(h_in);
+// init(fb_w, fb_h[, pw, ph]) -> (out_x, out_w, out_h): Kindle の画面の大きさから拡大率を決め、スプライトを作る。
+// pw, ph はアプリから見た画面の大きさ（論理座標、縦向き）。既定は 540x960
+static mp_obj_t l_init(size_t n_args, const mp_obj_t *args) {
+    fb_w = I(args[0]);
+    fb_h = I(args[1]);
+    if (n_args > 3) {
+        int pw = I(args[2]), ph = I(args[3]);
+        if (pw > 0 && ph > 0 && (pw != PW || ph != PH)) {
+            PW = pw;
+            PH = ph;
+            SW = SH = 0;  // スプライトを作り直す
+        }
+    }
     // 縦横比を保って画面に収める（Oasis 1264x1680 なら高さで決まり 945x1680、左右に 159 の余白）
     int ow, oh;
     if ((long)fb_w * PH >= (long)fb_h * PW) {
@@ -253,7 +286,7 @@ static mp_obj_t l_init(mp_obj_t w_in, mp_obj_t h_in) {
     mp_obj_t t[3] = {mp_obj_new_int(out_x), mp_obj_new_int(SW), mp_obj_new_int(SH)};
     return mp_obj_new_tuple(3, t);
 }
-static MP_DEFINE_CONST_FUN_OBJ_2(l_init_obj, l_init);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_init_obj, 2, 4, l_init);
 
 // set_font_dir(path): なめらかな字（noto-<大きさ>.vlw）の置き場
 static mp_obj_t l_set_font_dir(mp_obj_t p) {
@@ -403,9 +436,9 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_set_text_color_obj, 1, 2, l_set_tex
 static mp_obj_t l_font_height(size_t n_args, const mp_obj_t *args) {
     need();
     if (n_args > 0 && args[0] != mp_const_none) {
-        return mp_obj_new_int(logical_font_height(face_for(I(args[0])).logical));
+        return mp_obj_new_int(logical_font_height(face_for(I(args[0]))));
     }
-    return mp_obj_new_int(logical_font_height(cur.logical));
+    return mp_obj_new_int(logical_font_height(cur));
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_font_height_obj, 0, 1, l_font_height);
 
@@ -425,7 +458,7 @@ static mp_obj_t l_draw_string(size_t n_args, const mp_obj_t *args) {
     int X = sc(x);
     int left = align == 1 ? X - w / 2 : (align == 2 ? X - w : X);
     // 元の字体の高さの枠の中で、上下の真ん中にそろえる
-    int lh = logical_font_height(cur.logical);
+    int lh = logical_font_height(cur);
     int hh = sp->fontHeight();
     int top = sc(y) + (sc(y + lh) - sc(y) - hh) / 2;
     sp->drawString(s, left, top);
@@ -575,7 +608,92 @@ static mp_obj_t l_clear_dirty(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_clear_dirty_obj, l_clear_dirty);
 
+// load_font(data, scale) -> 番号: VLW の中身を読み込み、set_font に渡す番号を返す。scale は、その VLW が論理座標の
+// 1 ドットを何ドットとして作ってあるか。同じ中身（同じオブジェクト・長さ）なら読み直さない。いっぱいなら古いものを捨てる
+static mp_obj_t l_load_font(mp_obj_t data, mp_obj_t scale_in) {
+    need();
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(data, &b, MP_BUFFER_READ);
+    float scale = (float)mp_obj_get_float(scale_in);
+    if (scale <= 0) scale = 1.0f;
+    int pick = -1;
+    for (int i = 0; i < NLOADED; i++) {
+        if (loaded[i].buf && loaded[i].src == b.buf && loaded[i].len == b.len && loaded[i].scale == scale) {
+            loaded[i].used = ++use_tick;
+            return mp_obj_new_int(3000 + i);
+        }
+    }
+    for (int i = 0; i < NLOADED; i++) {
+        if (!loaded[i].buf) { pick = i; break; }
+        if (pick < 0 || loaded[i].used < loaded[pick].used) pick = i;
+    }
+    Loaded &L = loaded[pick];
+    if (cur_font == 3000 + pick) {
+        cur_font = 24;
+        apply_font();
+    }
+    if (L.buf) {
+        L.font.unloadFont();
+        free(L.buf);
+        L.buf = nullptr;
+    }
+    uint8_t *m = (uint8_t *)malloc(b.len ? b.len : 1);
+    if (!m) mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("load_font"));
+    memcpy(m, b.buf, b.len);
+    L.data.set(m, (uint32_t)b.len);
+    if (!L.font.loadFont(&L.data)) {
+        free(m);
+        mp_raise_ValueError(MP_ERROR_TEXT("not a VLW font"));
+    }
+    L.buf = m;
+    L.src = b.buf;
+    L.len = b.len;
+    L.scale = scale;
+    L.used = ++use_tick;
+    return mp_obj_new_int(3000 + pick);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(l_load_font_obj, l_load_font);
+
+// set_clip(x, y, w, h) / set_clip(): 論理座標の矩形の外には描かない（引数なしで解く）
+static mp_obj_t l_set_clip(size_t n_args, const mp_obj_t *args) {
+    need();
+    if (n_args < 4) {
+        sp->clearClipRect();
+    } else {
+        int x = I(args[0]), y = I(args[1]), w = I(args[2]), h = I(args[3]);
+        sp->setClipRect(sc(x), sc(y), sc(x + w) - sc(x), sc(y + h) - sc(y));
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_set_clip_obj, 0, 4, l_set_clip);
+
+// fill_arc(x, y, r0, r1, a0, a1, color): 扇形の帯（M5.Lcd.fillArc と同じ。角度は度、右が 0 で時計回り）
+static mp_obj_t l_fill_arc(size_t n_args, const mp_obj_t *args) {
+    need();
+    int x = I(args[0]), y = I(args[1]), r0 = I(args[2]), r1 = I(args[3]);
+    float a0 = (float)mp_obj_get_float(args[4]), a1 = (float)mp_obj_get_float(args[5]);
+    uint32_t c = color(args[6]);
+    int X = (int)lroundf(scc(x)), Y = (int)lroundf(scc(y));
+    int R0 = r0 <= 0 ? 0 : (int)lroundf((r0 + 0.5f) * S - 0.5f), R1 = (int)lroundf((r1 + 0.5f) * S - 0.5f);
+    sp->fillArc(X, Y, R0, R1, a0, a1, c);
+    int r = r0 > r1 ? r0 : r1;
+    mark(x - r, y - r, 2 * r + 1, 2 * r + 1);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_fill_arc_obj, 7, 7, l_fill_arc);
+
+// get_text_size() -> 今の字の倍率（キャンバスが測るときに戻すため）
+static mp_obj_t l_get_font(void) {
+    mp_obj_t t[2] = {mp_obj_new_int(cur_font), mp_obj_new_float(text_size)};
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(l_get_font_obj, l_get_font);
+
 static const mp_rom_map_elem_t lcd_globals_table[] = {
+    {MP_ROM_QSTR(MP_QSTR_load_font), MP_ROM_PTR(&l_load_font_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_clip), MP_ROM_PTR(&l_set_clip_obj)},
+    {MP_ROM_QSTR(MP_QSTR_fill_arc), MP_ROM_PTR(&l_fill_arc_obj)},
+    {MP_ROM_QSTR(MP_QSTR_get_font), MP_ROM_PTR(&l_get_font_obj)},
     {MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__lcd)},
     {MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&l_init_obj)},
     {MP_ROM_QSTR(MP_QSTR_flush), MP_ROM_PTR(&l_flush_obj)},

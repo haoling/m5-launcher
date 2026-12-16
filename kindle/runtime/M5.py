@@ -15,6 +15,12 @@ import _lcd
 import kindle
 
 SIM = os.getenv("M5K_SIM") == "1"
+# アプリから見た画面の大きさ（縦向き）。既定は M5Paper と同じ 540x960。時計セイバーは Oasis の比率の 720x960
+# （M5K_LOGICAL=720x960）。M5K_NOINPUT=1 なら入力を開かず、画面も消さない（Kindle の画面の上に描くだけ）
+LOGICAL = tuple(int(v) for v in (os.getenv("M5K_LOGICAL") or "540x960").split("x"))
+NOINPUT = os.getenv("M5K_NOINPUT") == "1"
+# loadFont で読む VLW が、論理座標の 1 ドットを何ドットとして作ってあるか（Kindle の細かさで作った時計の字体は 1.75）
+FONT_SCALE = 1.0
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 47, 53, 54, 57
@@ -51,6 +57,9 @@ class _Lcd:
     def __init__(self):
         self._depth = 0
         self._font = 24
+        self._tsize = 1
+        self._color = (0x000000, None)
+        self._img = (None, None)  # 最後に読んだ画像ファイル (パス, 中身)
 
     # 画面の出し入れ
     def _show(self, flash=False):
@@ -91,13 +100,31 @@ class _Lcd:
 
     # 字
     def setFont(self, f):
+        if isinstance(f, str):  # VLW のファイル（M5GFX と同じく、パスを渡すとそのフォントになる）
+            with open(f, "rb") as fp:
+                self.loadFont(fp.read())
+            return
         self._font = int(f) if isinstance(f, int) else 24
         _lcd.set_font(self._font)
 
+    def loadFont(self, data, scale=None):
+        """VLW の中身を読み込んで、そのフォントにする（M5GFX の loadFont）。読めなければ False。"""
+        try:
+            self._font = _lcd.load_font(data, scale or FONT_SCALE)
+        except ValueError:
+            return False
+        _lcd.set_font(self._font)
+        return True
+
+    def unloadFont(self):
+        self.setFont(24)
+
     def setTextSize(self, s, sy=None):
+        self._tsize = s
         _lcd.set_text_size(s)
 
     def setTextColor(self, fg, bg=None):
+        self._color = (fg, bg)
         _lcd.set_text_color(fg, bg)
 
     def fontHeight(self, f=None):
@@ -143,10 +170,29 @@ class _Lcd:
     def drawCircle(self, x, y, r, c):
         _lcd.circle(False, x, y, r, c)
 
-    def drawImage(self, img, x=0, y=0, max_w=0, max_h=0, off_x=0, off_y=0, sx=1.0, sy=None):
+    def fillArc(self, x, y, r0, r1, a0, a1, c):
+        _lcd.fill_arc(x, y, r0, r1, a0, a1, c)
+
+    def setClipRect(self, x, y, w, h):
+        _lcd.set_clip(x, y, w, h)
+
+    def clearClipRect(self):
+        _lcd.set_clip()
+
+    def newCanvas(self, w, h, *_):
+        return _Canvas(self, w, h)
+
+    def _image(self, img):
         if isinstance(img, str):
-            with open(img, "rb") as f:
-                img = f.read()
+            # 同じ画像を何度も描く（背景を部分ごとに描く）ので、最後に読んだものを覚えておく
+            if self._img[0] != img:
+                with open(img, "rb") as f:
+                    self._img = (img, f.read())
+            img = self._img[1]
+        return img
+
+    def drawImage(self, img, x=0, y=0, max_w=0, max_h=0, off_x=0, off_y=0, sx=1.0, sy=None):
+        img = self._image(img)
         if sy is None:
             sy = sx
         return _lcd.draw_image(img, x, y, max_w, max_h, off_x, off_y, float(sx), float(sy))
@@ -159,6 +205,113 @@ class _Lcd:
 
     drawJpg = drawPng
     drawBmp = drawPng
+
+
+class _Canvas:
+    """M5GFX のキャンバスの代わり。描いたものを覚えておき、push したときに画面のその場所へ描く
+    （Kindle は画面もメモリの中のスプライトなので、別の絵を持たなくてよい）。
+    時計の言葉の欄（clock_face.prepare_words）が使う分だけ。"""
+
+    def __init__(self, lcd, w, h):
+        self._lcd = lcd
+        self._w = w
+        self._h = h
+        self._ops = []
+        self._font = 24
+        self._tsize = 1
+
+    def width(self):
+        return self._w
+
+    def height(self):
+        return self._h
+
+    def delete(self):
+        self._ops = []
+
+    # 字（測るときは、いったん画面の字をこのキャンバスの字にする）
+    def setFont(self, f):
+        if isinstance(f, str):
+            with open(f, "rb") as fp:
+                return self.loadFont(fp.read())
+        self._font = int(f) if isinstance(f, int) else 24
+        self._ops.append(("font", self._font))
+
+    def loadFont(self, data, scale=None):
+        try:
+            self._font = _lcd.load_font(data, scale or FONT_SCALE)
+        except ValueError:
+            return False
+        self._ops.append(("font", self._font))
+        return True
+
+    def unloadFont(self):
+        self.setFont(24)
+
+    def setTextSize(self, s, sy=None):
+        self._tsize = s
+        self._ops.append(("size", s))
+
+    def setTextColor(self, fg, bg=None):
+        self._ops.append(("color", fg, bg))
+
+    def _measure(self, fn, *a):
+        font, size = _lcd.get_font()
+        _lcd.set_font(self._font)
+        _lcd.set_text_size(self._tsize)
+        try:
+            return fn(*a)
+        finally:
+            _lcd.set_font(font)
+            _lcd.set_text_size(size)
+
+    def fontHeight(self, f=None):
+        return self._measure(_lcd.font_height)
+
+    def textWidth(self, s):
+        return self._measure(_lcd.text_width, s)
+
+    def drawString(self, s, x, y, *_):
+        self._ops.append(("text", s, x, y))
+
+    def fillScreen(self, c):
+        self._ops.append(("rect", 0, 0, 0, self._w, self._h, c, 0))
+
+    def fillRect(self, x, y, w, h, c):
+        self._ops.append(("rect", 0, x, y, w, h, c, 0))
+
+    def fillRoundRect(self, x, y, w, h, r, c):
+        self._ops.append(("rect", 2, x, y, w, h, c, r))
+
+    def drawImage(self, img, x=0, y=0, max_w=0, max_h=0, off_x=0, off_y=0, sx=1.0, sy=None):
+        self._ops.append(("image", img, x, y, max_w, max_h, off_x, off_y, sx, sy))
+        return True
+
+    def push(self, x, y, *_):
+        lcd = self._lcd
+        _lcd.set_clip(x, y, self._w, self._h)
+        try:
+            for op in self._ops:
+                k = op[0]
+                if k == "rect":
+                    _lcd.rect(op[1], op[2] + x, op[3] + y, op[4], op[5], op[6], op[7])
+                elif k == "text":
+                    _lcd.draw_string(op[1], op[2] + x, op[3] + y, 0)
+                elif k == "font":
+                    _lcd.set_font(op[1])
+                elif k == "size":
+                    _lcd.set_text_size(op[1])
+                elif k == "color":
+                    _lcd.set_text_color(op[1], op[2])
+                elif k == "image":
+                    _, img, ix, iy, mw, mh, ox, oy, sx, sy = op
+                    lcd.drawImage(img, ix + x, iy + y, mw, mh, ox, oy, sx, sy)
+        finally:
+            _lcd.set_clip()
+            # 画面の字を元に戻す
+            _lcd.set_font(lcd._font)
+            _lcd.set_text_size(lcd._tsize)
+            _lcd.set_text_color(*lcd._color)
 
 
 class _Btn:
@@ -245,7 +398,7 @@ def begin():
         w, h = 1264, 1680
     else:
         w, h = kindle.fb_open()
-    out_h = _lcd.init(w, h)[2]
+    out_h = _lcd.init(w, h, LOGICAL[0], LOGICAL[1])[2]
     # なめらかな字（noto-<大きさ>.vlw）は runtime/ の隣の fonts/ に置く（同期アプリが取ってくる）
     fdir = os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts")
     _lcd.set_font_dir(fdir)
@@ -256,9 +409,9 @@ def begin():
             setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
         except OSError:
             pass
-    if not SIM:
+    if not SIM and not NOINPUT:
         kindle.fb_clear(True)  # 余白（左右）に残っている Kindle の画面を消す
-    if SIM:
+    if SIM or NOINPUT:
         for p in (os.getenv("M5K_TAPS") or "").split(";"):
             if p.startswith("w"):  # w<秒>: その間は触らない（サーバーの試験など）
                 _sim_taps.append(float(p[1:]))

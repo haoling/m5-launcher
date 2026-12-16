@@ -7,7 +7,7 @@
 //   kindle.fb_print(text, row, scale=0, centered=True)   内蔵の 8x8 字体で 1 行（ASCII のみ。動作確認用）
 //   kindle.fb_blit(buf, w, h, x, y)            8 ビットのグレースケール（0 = 黒、255 = 白）を書く（反映はしない）
 //   kindle.fb_refresh(x, y, w, h, mode="auto", flash=False)   矩形を反映する
-//   kindle.fb_wait()                           直前の反映が終わるまで待つ
+//   kindle.fb_wait()                           直前の反映（_lcd.flush のものも）が終わるまで待つ
 //   kindle.ev_open(path, grab=True) -> fd      入力デバイスを開く（grab なら Kindle 本体に渡さない）
 //   kindle.ev_read(fd, timeout_ms) -> (type, code, value) か None
 //   kindle.ev_absinfo(fd, code) -> (最小, 最大)   タッチの座標の範囲など
@@ -30,7 +30,6 @@
 
 static int fbfd = -1;
 static FBInkConfig cfg;
-static uint32_t last_marker = 0;
 
 // lcd.cpp（_lcd）から使う
 int kindle_fbfd(void) { return fbfd; }
@@ -137,16 +136,14 @@ static mp_obj_t k_fb_refresh(size_t n_args, const mp_obj_t *args) {
     check_rc(fbink_refresh(fbfd, (uint32_t)mp_obj_get_int(args[1]), (uint32_t)mp_obj_get_int(args[0]),
                            (uint32_t)mp_obj_get_int(args[2]), (uint32_t)mp_obj_get_int(args[3]), &c),
              "fbink_refresh");
-    last_marker = fbink_get_last_marker();
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(k_fb_refresh_obj, 4, 6, k_fb_refresh);
 
 static mp_obj_t k_fb_wait(void) {
     check_open();
-    if (last_marker) {
-        fbink_wait_for_complete(fbfd, last_marker);
-    }
+    // _lcd.flush の書き換えも同じ FBInk で出しているので、FBInk が最後に出したもの（LAST_MARKER）を待つ
+    fbink_wait_for_complete(fbfd, LAST_MARKER);
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(k_fb_wait_obj, k_fb_wait);

@@ -161,19 +161,21 @@ jobs:
           path: build/firmware
           merge-multiple: true
 
-      # Kindle 版のなめらかな字（Noto Sans JP、21 / 28 / 42 ドット）。作り方が変わったときだけ作り直す
+      # Kindle 版のなめらかな字（Noto Sans JP、21 / 28 / 42 ドット）と時計セイバーの字。作り方が変わったときだけ作り直す
       - name: Cache Kindle fonts
         id: kindle-fonts-cache
         uses: actions/cache@v4
         with:
           path: build/kindle-fonts
-          key: kindle-fonts-pillow13.0.0-${{ hashFiles('tools/make_kindle_fonts.py', 'tools/make_shared_fonts.py', 'tools/m5book-convert.py') }}
+          key: kindle-fonts-pillow13.0.0-${{ hashFiles('tools/make_kindle_fonts.py', 'tools/make_shared_fonts.py', 'tools/m5book-convert.py', 'tools/make_clock_fonts.py', 'apps/clock/clock_words.py') }}
 
       - name: Make Kindle fonts
         if: steps.kindle-fonts-cache.outputs.cache-hit != 'true'
         run: |
           pip install "pillow==13.0.0" "fonttools[woff]==4.69.1"
           python3 tools/make_kindle_fonts.py --out build/kindle-fonts
+          # 時計セイバーの言葉の字体（Kindle の細かさ = 1.75 倍で作る）
+          python3 tools/make_clock_fonts.py --scale 1.75 --out build/kindle-fonts/clock
 
       - uses: actions/download-artifact@v4
         with:

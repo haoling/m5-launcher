@@ -158,7 +158,7 @@ def build_apps(out, mpy_cross):
                 total[0] += d["size"]
                 total[1] += r["size"]
         entry = {"id": app_id}
-        for key in ("name", "description", "version", "devices", "order", "icon"):
+        for key in ("name", "description", "version", "devices", "order", "icon", "kindle"):
             if key in meta:
                 entry[key] = meta[key]
         entry["files"] = release
@@ -241,7 +241,8 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
         print("kindle: なし（kindle/build.sh で micropython を作って --kindle-bin に渡す）")
         return
     k = ROOT / "kindle"
-    files = [("micropython", kindle_bin), ("run.sh", k / "runtime" / "run.sh")]
+    files = [("micropython", kindle_bin), ("run.sh", k / "runtime" / "run.sh"),
+             ("clocksaver.sh", k / "runtime" / "clocksaver.sh")]
     for p in sorted((k / "runtime").rglob("*")):
         if p.is_file() and p.suffix == ".py" and not any(part in SKIP for part in p.parts):
             files.append(("runtime/" + p.relative_to(k / "runtime").as_posix(), p))
@@ -254,6 +255,12 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
         for p in sorted(kindle_fonts.iterdir()):
             if p.suffix == ".vlw" or p.name == "OFL.txt":
                 files.append(("fonts/" + p.name, p))
+        # 時計セイバーの言葉の字体（tools/make_clock_fonts.py --scale 1.75 --out <kindle-fonts>/clock）
+        clock = kindle_fonts / "clock"
+        if clock.is_dir():
+            for p in sorted(clock.iterdir()):
+                if p.suffix in (".vlw", ".json", ".txt"):
+                    files.append(("fonts/clock/" + p.name, p))
     else:
         print("kindle: 字体なし（tools/make_kindle_fonts.py で作って --kindle-fonts に渡す）")
     dest = out / "kindle"
