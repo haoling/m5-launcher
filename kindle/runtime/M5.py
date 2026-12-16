@@ -150,6 +150,9 @@ class _Lcd:
             sy = sx
         return _lcd.draw_image(img, x, y, max_w, max_h, off_x, off_y, float(sx), float(sy))
 
+    def drawQR(self, text, x=0, y=0, w=0, *_):
+        _lcd.draw_qr(text, x, y, w or min(self.width(), self.height()))
+
     def drawPng(self, img, x=0, y=0, *a):
         return self.drawImage(img, x, y, *a)
 
@@ -241,6 +244,8 @@ def begin():
     else:
         w, h = kindle.fb_open()
     _lcd.init(w, h)
+    # なめらかな字（noto-<大きさ>.vlw）は runtime/ の隣の fonts/ に置く（同期アプリが取ってくる）
+    _lcd.set_font_dir(os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts"))
     if not SIM:
         kindle.fb_clear(True)  # 余白（左右）に残っている Kindle の画面を消す
     if SIM:
@@ -378,7 +383,8 @@ def _push_back(fd, ev):
 
 
 def snapshot(path):
-    """今のスプライトを PGM で書く（試験用）。"""
+    """今のスプライト（Kindle の画面の細かさ）を PGM で書く（試験用）。"""
+    w, h, data = _lcd.snapshot()
     with open(path, "wb") as f:
-        f.write(b"P5 540 960 255\n")
-        f.write(_lcd.snapshot())
+        f.write(b"P5 %d %d 255\n" % (w, h))
+        f.write(data)

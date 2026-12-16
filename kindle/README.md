@@ -29,9 +29,9 @@ ssh root@<Kindle の IP> sh /mnt/us/m5kindle/run.sh
 
 ## M5Paper 用のアプリを動かす
 
-`runtime/` が、アプリから見える `M5` と `launcher` の代わりです。アプリの `main.py` は書き換えずに動きます（今は橋かけ・不等号パズルで確認）。
+`runtime/` が、アプリから見える `M5` と `launcher` の代わりです。アプリの `main.py` は書き換えずに動きます（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く）で確認）。
 
-- `M5.Lcd`: C 拡張 `_lcd`（`cmodules/kindle/lcd.cpp`）が、M5GFX のスプライト（縦 540x960）に M5Paper と同じ描き方・同じ字体（efont 日本語・DejaVu）で描き、Kindle の画面に合わせて拡大して FBInk で出す（Oasis は 1.75 倍、左右に 159 ドットの余白）
+- `M5.Lcd`: C 拡張 `_lcd`（`cmodules/kindle/lcd.cpp`）が、M5GFX のスプライトに Kindle の画面の細かさで描き、FBInk で出す（Oasis は 1.75 倍、左右に 159 ドットの余白。下の「画面の細かさと字体」）
   - startWrite〜endWrite の外で描いたものは、次の `M5.update()` でまとめて出す
   - `gfx.epd_mode` の quality / text / fast / fastest は、FBInk の GC16 / GL16 / DU / A2 になる
 - 入力: タッチ（event9）と、ページ送りボタン（前 = BtnA、次 = BtnC）。BtnB（ダイヤルの押し込み）は無い
@@ -52,13 +52,26 @@ PC（qemu-arm）でも、画面と入力の無い試験用の動き方で動か�
 
 Kindle では独自のランチャーを持たず、Kindle の本棚をランチャーにします。アプリ 1 本ごとに「本」（スクリプトレット `/mnt/us/documents/m5k_<id>.sh`）を置き、開くとそのアプリが起動します。
 
-- 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル）
+- 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く））
 - 実行環境は Pages の `kindle/` に載せる（CI の `kindle` ジョブが `build.sh` で micropython を作り、`tools/build_site.py --kindle-bin` が `kindle/files.txt` と中身を並べる）
 - 同期アプリは `runtime/sync/main.py`（`sh run.sh sync`、本棚では「M5 アプリの同期」）。実行環境を新しくし、アプリを入れ替え、本を並べる。消えたアプリはファイルと本を消す（進み具合 `sd/` は残す）。取ってくるのは Kindle の `curl`（静的リンクの micropython は HTTPS と名前解決ができないため）
 - 配信元は `sd/config/kindle.json` の `{"repo": "https://<user>.github.io/<repo>/"}` で変えられる
 
 初回だけ、SSH で次を実行します（実行環境を `/mnt/us/m5kindle/` に入れて、同期アプリを起動する）。
+`curl … | sh` のようにパイプで渡すと止まるので、いったん保存してから実行します。
 
 ```sh
-curl -fsSL https://haoling.github.io/m5-launcher/kindle/install.sh | sh
+curl -fsSL -o /tmp/install.sh https://haoling.github.io/m5-launcher/kindle/install.sh && sh /tmp/install.sh
 ```
+
+## 画面の細かさと字体
+
+スプライトは Kindle の画面に合わせた大きさ（Oasis は 945x1680）で持ち、アプリの座標（540x960）を中で 1.75 倍して描く。
+線・枠は論理座標の 1 ドットの太さ（2 ドット）、字は efont の代わりに Noto Sans JP のなめらかな字（`fonts/noto-21|28|42.vlw`、
+`tools/make_kindle_fonts.py` で作る、JIS X 0208 の全部）で描く。字の幅・高さは論理座標で返す。字体が無ければ efont を拡大して描く。
+DejaVu は近い大きさのものを伸び縮みさせて使う。
+
+## 受け取り箱と本棚の本
+
+- 受け取り箱（`apps/inbox`）も Kindle で動く。通信は `runtime/requests.py`（Kindle の curl に頼む）、Wi-Fi は Kindle 本体に任せる（`runtime/network.py`）。送信ページに出す名前は「Kindle」
+- `sd/books/` にある本（EPUB・テキスト・.m5b）は、アプリを終えるたびに `runtime/kbooks.py` が本棚に 1 冊ずつ並べる（`/mnt/us/documents/m5kb_<目印>.sh`）。開くと `sh run.sh reader /sd/books/…` でリーダーがその本を開く。無くなった本は本棚からも消す

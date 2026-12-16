@@ -15,7 +15,8 @@
                             書き込みページの「ランチャーを更新」が使う）
   device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス。.py と .mpy の両方）
   kindle/files.txt          Kindle の実行環境（/mnt/us/m5kindle/）の一覧。1 行に「sha256 大きさ パス」
-  kindle/...                その中身（--kindle-bin の micropython、run.sh、runtime/）と install.sh（初回用）
+  kindle/...                その中身（--kindle-bin の micropython、run.sh、runtime/、--kindle-fonts の fonts/）と
+                            install.sh（初回用）
 
 使い方:
   python3 tools/build_site.py --firmware-dir build/firmware --fonts-dir build/shared-fonts --out _site
@@ -234,7 +235,7 @@ def build_firmware(out, fw_dir, version):
     (out / "firmware" / "info.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
 
 
-def build_kindle(out, kindle_bin):
+def build_kindle(out, kindle_bin, kindle_fonts=None):
     """Kindle の実行環境（kindle/ 以下）を並べる。アプリは apps/ のもの（devices に kindle）を同期アプリが入れる。"""
     if not kindle_bin or not kindle_bin.exists():
         print("kindle: なし（kindle/build.sh で micropython を作って --kindle-bin に渡す）")
@@ -244,9 +245,17 @@ def build_kindle(out, kindle_bin):
     for p in sorted((k / "runtime").rglob("*")):
         if p.is_file() and p.suffix == ".py" and not any(part in SKIP for part in p.parts):
             files.append(("runtime/" + p.relative_to(k / "runtime").as_posix(), p))
-    # 描画の小物は M5Paper と同じもの。同期アプリの本の表紙は M5 の同期アプリと同じ絵
+    # 描画の小物と文字を順に出す画面は M5Paper と同じもの。同期アプリの本の表紙は M5 の同期アプリと同じ絵
     files.append(("runtime/launcher/gfx.py", ROOT / "device" / "launcher" / "gfx.py"))
+    files.append(("runtime/launcher/console.py", ROOT / "device" / "launcher" / "console.py"))
     files.append(("runtime/sync/icon.png", ROOT / "apps" / "sync" / "icon.png"))
+    # なめらかな字（tools/make_kindle_fonts.py）。無ければ Kindle は点の字を拡大して描く
+    if kindle_fonts and kindle_fonts.is_dir():
+        for p in sorted(kindle_fonts.iterdir()):
+            if p.suffix == ".vlw" or p.name == "OFL.txt":
+                files.append(("fonts/" + p.name, p))
+    else:
+        print("kindle: 字体なし（tools/make_kindle_fonts.py で作って --kindle-fonts に渡す）")
     dest = out / "kindle"
     lines = []
     for rel, src in files:
@@ -275,6 +284,7 @@ def main():
     ap.add_argument("--firmware-dir", help="core2.bin / paper.bin を置いたディレクトリ")
     ap.add_argument("--fonts-dir", help="tools/make_shared_fonts.py の出力（共通フォントと Noto）")
     ap.add_argument("--kindle-bin", help="kindle/build.sh で作った micropython（Kindle 用）")
+    ap.add_argument("--kindle-fonts", help="tools/make_kindle_fonts.py の出力（Kindle 用の字体）")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--mpy-cross", default="mpy-cross", help="mpy-cross のコマンド")
     ap.add_argument("--no-mpy", action="store_true", help=".mpy を作らず .py だけを配る")
@@ -292,7 +302,8 @@ def main():
     build_device(out, args.version, mpy_cross)
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
     build_fonts(out, Path(args.fonts_dir) if args.fonts_dir else None)
-    build_kindle(out, Path(args.kindle_bin) if args.kindle_bin else None)
+    build_kindle(out, Path(args.kindle_bin) if args.kindle_bin else None,
+                 Path(args.kindle_fonts) if args.kindle_fonts else None)
 
 
 if __name__ == "__main__":

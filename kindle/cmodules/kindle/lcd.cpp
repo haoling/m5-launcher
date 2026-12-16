@@ -1,12 +1,17 @@
-// Kindle 用の MicroPython C 拡張 _lcd: M5GFX（LovyanGFX）のスプライトに描き、Kindle の画面へ拡大して出す。
+// Kindle 用の MicroPython C 拡張 _lcd: M5GFX（LovyanGFX）のスプライトに、Kindle の画面の細かさで描く。
 //
-// M5Paper の画面（縦 540x960、16 階調）と同じ大きさのスプライトに、M5.Lcd と同じ描き方で描く。
-// flush() で、描いた範囲だけを Kindle の画面に合わせて拡大し（Oasis は 1.75 倍）、FBInk で反映する。
+// アプリから見た画面は M5Paper と同じ縦 540x960（論理座標）。スプライトは Kindle の画面に合わせた大きさ
+// （Oasis は 1.75 倍の 945x1680）で持ち、描くときに座標を拡大する。線や図形は Kindle の細かさで描き、
+// 字は efont（点の字）の代わりに、拡大した大きさのなめらかな字（Noto Sans JP の VLW、
+// tools/make_kindle_fonts.py）で描く。flush() で、描いた範囲を FBInk で画面に出す。
 // Python 側の M5.py が、これを M5.Lcd の形にして見せる。
 //
 // 色は 0xRRGGBB（M5.Lcd と同じ）。スプライトは 8 ビットのグレースケールで持ち、出すときに 16 階調にする。
 
+#include <math.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <lgfx/v1/LGFXBase.hpp>
@@ -22,39 +27,125 @@ const FBInkConfig *kindle_fbcfg(void);
 
 namespace {
 
-constexpr int PW = 540;  // スプライト（M5Paper を縦にした大きさ）
+constexpr int PW = 540;  // 論理座標の画面（M5Paper を縦にした大きさ）
 constexpr int PH = 960;
 
 lgfx::LGFX_Sprite *sp = nullptr;
+float S = 1.0f;  // 拡大率（スプライト / 論理座標）
+int T = 1;       // 論理座標の 1 ドットの太さ（スプライトのドット）
 
 // 画面の更新モード（M5GFX の epd_mode と同じ番号: 1 quality / 2 text / 3 fast / 4 fastest）
 int epd_mode = 1;
 int pending_mode = 0;  // 前回の flush から後に使われたうち、いちばんきれいなモード（0 = まだ無い）
 
-// まだ画面に出していない範囲（スプライトの座標）
-int dx0 = PW, dy0 = PH, dx1 = 0, dy1 = 0;
+// スプライト（= Kindle の画面の、余白を除いた所）の大きさと、まだ画面に出していない範囲
+int SW = 0, SH = 0;
+int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
 
-// Kindle の画面
-int out_w = 0, out_h = 0, out_x = 0;  // 拡大後の大きさと、左の余白
+int out_x = 0;  // 左の余白
 int fb_w = 0, fb_h = 0;
 uint8_t *outbuf = nullptr;
 
-// 字体の番号: 12 / 16 / 24 は efont 日本語、1000 + 大きさは DejaVu（M5.Lcd.FONTS.DejaVu24 など）
-const lgfx::IFont *font_for(int id) {
-    switch (id) {
-        case 1009: return &fonts::DejaVu9;
-        case 1012: return &fonts::DejaVu12;
-        case 1018: return &fonts::DejaVu18;
-        case 1024: return &fonts::DejaVu24;
-        case 1040: return &fonts::DejaVu40;
-        case 1056: return &fonts::DejaVu56;
-        case 1072: return &fonts::DejaVu72;
-        case 12: return &fonts::efontJA_12;
-        case 16: return &fonts::efontJA_16;
-        default: return &fonts::efontJA_24;
+// --- 字体
+// 番号: 12 / 16 / 24 は efont 日本語、1000 + 大きさは DejaVu（M5.Lcd.FONTS.DejaVu24 など）。
+// 論理座標での大きさ（幅・高さ）は元の字体で測り、スプライトには拡大した大きさの字で描く。
+struct Face {
+    const lgfx::IFont *logical;  // 元の字体（論理座標での高さに使う）
+    const lgfx::IFont *hires;    // スプライトに描く字体
+    float k;                     // hires をさらに何倍にするか
+};
+
+char font_dir[256] = "";
+struct Vlw {
+    int size;
+    lgfx::VLWfont font;
+    lgfx::PointerWrapper data;
+    uint8_t *buf = nullptr;
+    bool tried = false;
+};
+Vlw vlw[3] = {{21, {}, {}}, {28, {}, {}}, {42, {}, {}}};
+
+// なめらかな字（noto-<大きさ>.vlw）を、初めて使うときに読み込む。無ければ nullptr
+const lgfx::IFont *load_vlw(int size) {
+    for (auto &v : vlw) {
+        if (v.size != size) continue;
+        if (!v.tried) {
+            v.tried = true;
+            char path[300];
+            snprintf(path, sizeof(path), "%s/noto-%d.vlw", font_dir, size);
+            FILE *f = font_dir[0] ? fopen(path, "rb") : nullptr;
+            if (f) {
+                fseek(f, 0, SEEK_END);
+                long n = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                uint8_t *b = (uint8_t *)malloc(n > 0 ? n : 1);
+                if (b && fread(b, 1, n, f) == (size_t)n) {
+                    v.data.set(b, (uint32_t)n);
+                    if (v.font.loadFont(&v.data)) {
+                        v.buf = b;
+                    } else {
+                        free(b);
+                    }
+                } else {
+                    free(b);
+                }
+                fclose(f);
+            }
+        }
+        return v.buf ? &v.font : nullptr;
+    }
+    return nullptr;
+}
+
+const lgfx::IFont *dejavu(int size) {
+    switch (size) {
+        case 9: return &fonts::DejaVu9;
+        case 12: return &fonts::DejaVu12;
+        case 18: return &fonts::DejaVu18;
+        case 24: return &fonts::DejaVu24;
+        case 40: return &fonts::DejaVu40;
+        case 56: return &fonts::DejaVu56;
+        default: return &fonts::DejaVu72;
     }
 }
+
+Face face_for(int id) {
+    if (id >= 1000) {
+        // DejaVu: 拡大した大きさにいちばん近いものを、さらに少し伸び縮みさせて使う
+        static const int sizes[] = {9, 12, 18, 24, 40, 56, 72};
+        int n = id - 1000;
+        float want = n * S;
+        int best = 72;
+        for (int s : sizes) {
+            if (s >= want - 0.5f) { best = s; break; }
+        }
+        return {dejavu(n), dejavu(best), want / best};
+    }
+    const lgfx::IFont *e = id == 12 ? (const lgfx::IFont *)&fonts::efontJA_12
+                         : id == 16 ? (const lgfx::IFont *)&fonts::efontJA_16
+                                    : (const lgfx::IFont *)&fonts::efontJA_24;
+    int px = id == 12 ? 12 : (id == 16 ? 16 : 24);
+    const lgfx::IFont *v = load_vlw((int)lroundf(px * S));
+    if (v) return {e, v, 1.0f};
+    return {e, e, S};  // なめらかな字が無いときは、点の字をそのまま拡大する
+}
+
 int cur_font = 24;
+float text_size = 1.0f;
+Face cur{nullptr, nullptr, 1.0f};
+
+void apply_font() {
+    cur = face_for(cur_font);
+    sp->setFont(cur.hires);
+    sp->setTextSize(text_size * cur.k);
+}
+
+// 論理座標での字の高さ
+int logical_font_height(const lgfx::IFont *f) {
+    lgfx::FontMetrics m;
+    f->getDefaultMetric(&m);
+    return (int)lroundf(m.height * text_size);
+}
 
 void need() {
     if (!sp) {
@@ -62,19 +153,23 @@ void need() {
     }
 }
 
-// 論理座標（回転あり）の矩形を、スプライトの座標にして「まだ出していない範囲」に足す
-void mark(int x, int y, int w, int h) {
+// 論理座標 → スプライトの座標（回転後の座標のまま）
+inline int sc(int v) { return (int)floorf(v * S + 0.5f); }
+inline float scc(int v) { return (v + 0.5f) * S - 0.5f; }  // 論理座標の 1 ドットの中心
+
+// スプライトの座標（回転あり）の矩形を、回転なしの座標にして「まだ出していない範囲」に足す
+void mark_hr(int x, int y, int w, int h) {
     if (w <= 0 || h <= 0) return;
     int r = sp->getRotation() & 3;
     int X, Y, W, H;
     switch (r) {
         case 0: X = x; Y = y; W = w; H = h; break;
-        case 1: X = PW - (y + h); Y = x; W = h; H = w; break;
-        case 2: X = PW - (x + w); Y = PH - (y + h); W = w; H = h; break;
-        default: X = y; Y = PH - (x + w); W = h; H = w; break;
+        case 1: X = SW - (y + h); Y = x; W = h; H = w; break;
+        case 2: X = SW - (x + w); Y = SH - (y + h); W = w; H = h; break;
+        default: X = y; Y = SH - (x + w); W = h; H = w; break;
     }
     int x0 = X < 0 ? 0 : X, y0 = Y < 0 ? 0 : Y;
-    int x1 = X + W > PW ? PW : X + W, y1 = Y + H > PH ? PH : Y + H;
+    int x1 = X + W > SW ? SW : X + W, y1 = Y + H > SH ? SH : Y + H;
     if (x0 >= x1 || y0 >= y1) return;
     if (x0 < dx0) dx0 = x0;
     if (y0 < dy0) dy0 = y0;
@@ -83,7 +178,14 @@ void mark(int x, int y, int w, int h) {
     if (!pending_mode || epd_mode < pending_mode) pending_mode = epd_mode;
 }
 
-void mark_all() { mark(-4096, -4096, 8192, 8192); }
+// 論理座標の矩形（少し広げて、端数と字のはみ出しを取りこぼさない）
+void mark(int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    mark_hr(sc(x) - 1, sc(y) - 1, sc(x + w) - sc(x) + 2, sc(y + h) - sc(y) + 2);
+}
+
+void mark_all() { mark_hr(-1 << 20, -1 << 20, 1 << 21, 1 << 21); }
+void clear_dirty() { dx0 = SW; dy0 = SH; dx1 = 0; dy1 = 0; pending_mode = 0; }
 
 uint32_t color(mp_obj_t o) { return (uint32_t)mp_obj_get_int_truncated(o); }
 int I(mp_obj_t o) { return mp_obj_get_int(o); }
@@ -97,42 +199,70 @@ uint8_t wfm_for(int mode) {
     }
 }
 
+// 論理座標の矩形をスプライトで塗る（隣り合う矩形のあいだに隙間ができないよう、両端を別々に丸める）
+void fill_l(int x, int y, int w, int h, uint32_t c) {
+    if (w <= 0 || h <= 0) return;
+    sp->fillRect(sc(x), sc(y), sc(x + w) - sc(x), sc(y + h) - sc(y), c);
+}
+
 }  // namespace
 
 extern "C" {
 
-// init(fb_w, fb_h): スプライトを作り、Kindle の画面の大きさから拡大率を決める
+// init(fb_w, fb_h) -> (out_x, out_w, out_h): Kindle の画面の大きさから拡大率を決め、スプライトを作る
 static mp_obj_t l_init(mp_obj_t w_in, mp_obj_t h_in) {
     fb_w = I(w_in);
     fb_h = I(h_in);
-    if (!sp) {
+    // 縦横比を保って画面に収める（Oasis 1264x1680 なら高さで決まり 945x1680、左右に 159 の余白）
+    int ow, oh;
+    if ((long)fb_w * PH >= (long)fb_h * PW) {
+        oh = fb_h;
+        ow = (int)((long)PW * fb_h / PH);
+    } else {
+        ow = fb_w;
+        oh = (int)((long)PH * fb_w / PW);
+    }
+    if (!sp || ow != SW || oh != SH) {
+        delete sp;
         sp = new lgfx::LGFX_Sprite();
         sp->setColorDepth(lgfx::grayscale_8bit);
-        if (!sp->createSprite(PW, PH)) {
+        if (!sp->createSprite(ow, oh)) {
             mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("createSprite"));
         }
+        SW = ow;
+        SH = oh;
+        S = (float)oh / PH;
+        T = (int)lroundf(S);
+        if (T < 1) T = 1;
         sp->fillScreen(0xFFFFFFu);
-        sp->setFont(font_for(24));
         sp->setTextColor(0x000000u);
+        sp->setTextWrap(false);
+        apply_font();
     }
-    // 縦横比を保って画面に収める（Oasis 1264x1680 なら高さで決まり 945x1680、左右に 159 の余白）
-    if ((long)fb_w * PH >= (long)fb_h * PW) {
-        out_h = fb_h;
-        out_w = (int)((long)PW * fb_h / PH);
-    } else {
-        out_w = fb_w;
-        out_h = (int)((long)PH * fb_w / PW);
-    }
-    out_x = (fb_w - out_w) / 2;
+    out_x = (fb_w - SW) / 2;
     delete[] outbuf;
-    outbuf = new uint8_t[(size_t)out_w * out_h];
+    outbuf = new uint8_t[(size_t)SW * SH];
+    clear_dirty();
     mark_all();
-    mp_obj_t t[3] = {mp_obj_new_int(out_x), mp_obj_new_int(out_w), mp_obj_new_int(out_h)};
+    mp_obj_t t[3] = {mp_obj_new_int(out_x), mp_obj_new_int(SW), mp_obj_new_int(SH)};
     return mp_obj_new_tuple(3, t);
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(l_init_obj, l_init);
 
-// flush(flash=False): まだ出していない範囲を拡大して画面に出す。出したら True
+// set_font_dir(path): なめらかな字（noto-<大きさ>.vlw）の置き場
+static mp_obj_t l_set_font_dir(mp_obj_t p) {
+    const char *s = mp_obj_str_get_str(p);
+    strncpy(font_dir, s, sizeof(font_dir) - 1);
+    font_dir[sizeof(font_dir) - 1] = 0;
+    for (auto &v : vlw) {
+        if (!v.buf) v.tried = false;
+    }
+    if (sp) apply_font();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(l_set_font_dir_obj, l_set_font_dir);
+
+// flush(flash=False): まだ出していない範囲を画面に出す。出したら True
 static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
     need();
     bool flash = n_args > 0 && mp_obj_is_true(args[0]);
@@ -143,26 +273,20 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
     if (fd < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("kindle.fb_open() first"));
     }
-    // 出す側の範囲（1 画素ぶん広げて、拡大の端数で取りこぼさないようにする）
-    int ox0 = (int)((long)dx0 * out_w / PW), oy0 = (int)((long)dy0 * out_h / PH);
-    int ox1 = (int)(((long)dx1 * out_w + PW - 1) / PW), oy1 = (int)(((long)dy1 * out_h + PH - 1) / PH);
-    if (ox1 > out_w) ox1 = out_w;
-    if (oy1 > out_h) oy1 = out_h;
-    int ow = ox1 - ox0, oh = oy1 - oy0;
+    int ow = dx1 - dx0, oh = dy1 - dy0;
     const uint8_t *src = (const uint8_t *)sp->getBuffer();
     // fast / fastest は DU / A2（白黒だけの速い書き換え）で出す。ただし、出す範囲に灰色が
-    // 1 画素でもあれば、灰色の背景が白に化けないよう GL16（灰色も出せる、ちらつかない）にする。
+    // 1 画素でもあれば、灰色が白に化けないよう GL16（灰色も出せる、ちらつかない）にする。
     int mode = flash ? 1 : pending_mode;
     bool gray = false;
-    for (int oy = 0; oy < oh; oy++) {
-        int sy = (int)((long)(oy0 + oy) * PH / out_h);
-        const uint8_t *row = src + (size_t)sy * PW;
-        uint8_t *dst = outbuf + (size_t)oy * ow;
-        for (int ox = 0; ox < ow; ox++) {
-            uint8_t v = row[(long)(ox0 + ox) * PW / out_w];
-            v = (uint8_t)((v & 0xF0) | (v >> 4));  // 16 階調にそろえる（M5Paper と同じ見え方）
+    for (int y = 0; y < oh; y++) {
+        const uint8_t *row = src + (size_t)(dy0 + y) * SW + dx0;
+        uint8_t *dst = outbuf + (size_t)y * ow;
+        for (int x = 0; x < ow; x++) {
+            uint8_t v = row[x];
+            v = (uint8_t)((v & 0xF0) | (v >> 4));  // 16 階調にそろえる
             gray |= v != 0x00 && v != 0xFF;
-            dst[ox] = v;
+            dst[x] = v;
         }
     }
     if ((mode == 3 || mode == 4) && gray) {
@@ -171,19 +295,18 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
     FBInkConfig c = *kindle_fbcfg();
     c.no_refresh = true;
     c.ignore_alpha = true;
-    int rc = fbink_print_raw_data(fd, outbuf, ow, oh, (size_t)ow * oh, (short)(out_x + ox0), (short)oy0, &c);
+    int rc = fbink_print_raw_data(fd, outbuf, ow, oh, (size_t)ow * oh, (short)(out_x + dx0), (short)dy0, &c);
     if (rc < 0) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_print_raw_data failed (%d)"), rc);
     }
     c.no_refresh = false;
     c.wfm_mode = wfm_for(mode);
     c.is_flashing = flash;
-    rc = fbink_refresh(fd, (uint32_t)oy0, (uint32_t)(out_x + ox0), (uint32_t)ow, (uint32_t)oh, &c);
+    rc = fbink_refresh(fd, (uint32_t)dy0, (uint32_t)(out_x + dx0), (uint32_t)ow, (uint32_t)oh, &c);
     if (rc < 0) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_refresh failed (%d)"), rc);
     }
-    dx0 = PW; dy0 = PH; dx1 = 0; dy1 = 0;
-    pending_mode = 0;
+    clear_dirty();
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_flush_obj, 0, 1, l_flush);
@@ -192,8 +315,8 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_flush_obj, 0, 1, l_flush);
 static mp_obj_t l_touch_xy(mp_obj_t fx_in, mp_obj_t fy_in) {
     need();
     int fx = I(fx_in) - out_x, fy = I(fy_in);
-    if (fx < 0 || fx >= out_w || fy < 0 || fy >= out_h) return mp_const_none;
-    int X = (int)((long)fx * PW / out_w), Y = (int)((long)fy * PH / out_h);
+    if (fx < 0 || fx >= SW || fy < 0 || fy >= SH) return mp_const_none;
+    int X = (int)((long)fx * PW / SW), Y = (int)((long)fy * PH / SH);
     int x, y;
     switch (sp->getRotation() & 3) {
         case 0: x = X; y = Y; break;
@@ -213,9 +336,9 @@ static mp_obj_t l_set_epd_mode(mp_obj_t m) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(l_set_epd_mode_obj, l_set_epd_mode);
 
-static mp_obj_t l_width(void) { need(); return mp_obj_new_int(sp->width()); }
+static mp_obj_t l_width(void) { need(); return mp_obj_new_int(sp->getRotation() & 1 ? PH : PW); }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_width_obj, l_width);
-static mp_obj_t l_height(void) { need(); return mp_obj_new_int(sp->height()); }
+static mp_obj_t l_height(void) { need(); return mp_obj_new_int(sp->getRotation() & 1 ? PW : PH); }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_height_obj, l_height);
 static mp_obj_t l_get_rotation(void) { need(); return mp_obj_new_int(sp->getRotation()); }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_get_rotation_obj, l_get_rotation);
@@ -225,12 +348,17 @@ static MP_DEFINE_CONST_FUN_OBJ_1(l_set_rotation_obj, l_set_rotation);
 static mp_obj_t l_set_font(mp_obj_t id) {
     need();
     cur_font = I(id);
-    sp->setFont(font_for(cur_font));
+    apply_font();
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(l_set_font_obj, l_set_font);
 
-static mp_obj_t l_set_text_size(mp_obj_t s) { need(); sp->setTextSize((float)mp_obj_get_float(s)); return mp_const_none; }
+static mp_obj_t l_set_text_size(mp_obj_t s) {
+    need();
+    text_size = (float)mp_obj_get_float(s);
+    sp->setTextSize(text_size * cur.k);
+    return mp_const_none;
+}
 static MP_DEFINE_CONST_FUN_OBJ_1(l_set_text_size_obj, l_set_text_size);
 
 static mp_obj_t l_set_text_color(size_t n_args, const mp_obj_t *args) {
@@ -244,16 +372,21 @@ static mp_obj_t l_set_text_color(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_set_text_color_obj, 1, 2, l_set_text_color);
 
+// font_height([id]): 論理座標での字の高さ（元の字体で測る）
 static mp_obj_t l_font_height(size_t n_args, const mp_obj_t *args) {
     need();
     if (n_args > 0 && args[0] != mp_const_none) {
-        return mp_obj_new_int(sp->fontHeight(font_for(I(args[0]))));
+        return mp_obj_new_int(logical_font_height(face_for(I(args[0])).logical));
     }
-    return mp_obj_new_int(sp->fontHeight());
+    return mp_obj_new_int(logical_font_height(cur.logical));
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_font_height_obj, 0, 1, l_font_height);
 
-static mp_obj_t l_text_width(mp_obj_t s) { need(); return mp_obj_new_int(sp->textWidth(mp_obj_str_get_str(s))); }
+// text_width(s): 論理座標での幅（拡大した字で測って戻す）
+static mp_obj_t l_text_width(mp_obj_t s) {
+    need();
+    return mp_obj_new_int((int)lroundf(sp->textWidth(mp_obj_str_get_str(s)) / S));
+}
 static MP_DEFINE_CONST_FUN_OBJ_1(l_text_width_obj, l_text_width);
 
 // draw_string(s, x, y, align): align 0 左 / 1 中央 / 2 右
@@ -262,9 +395,16 @@ static mp_obj_t l_draw_string(size_t n_args, const mp_obj_t *args) {
     const char *s = mp_obj_str_get_str(args[0]);
     int x = I(args[1]), y = I(args[2]), align = I(args[3]);
     int w = sp->textWidth(s);
-    int left = align == 1 ? x - w / 2 : (align == 2 ? x - w : x);
-    sp->drawString(s, left, y);
-    mark(left - 2, y - 2, w + 4, sp->fontHeight() + 4);
+    int X = sc(x);
+    int left = align == 1 ? X - w / 2 : (align == 2 ? X - w : X);
+    // 元の字体の高さの枠の中で、上下の真ん中にそろえる
+    int lh = logical_font_height(cur.logical);
+    int hh = sp->fontHeight();
+    int top = sc(y) + (sc(y + lh) - sc(y) - hh) / 2;
+    sp->drawString(s, left, top);
+    int lx0 = (int)floorf(left / S), lx1 = (int)ceilf((left + w) / S);
+    mark(lx0 - 2, y - 2, lx1 - lx0 + 4, lh + 4);
+    mark_hr(left - 2, top - 2, w + 4, hh + 4);
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_string_obj, 4, 4, l_draw_string);
@@ -278,11 +418,25 @@ static mp_obj_t l_rect(size_t n_args, const mp_obj_t *args) {
     int k = I(args[0]), x = I(args[1]), y = I(args[2]), w = I(args[3]), h = I(args[4]);
     uint32_t c = color(args[5]);
     int r = n_args > 6 ? I(args[6]) : 0;
+    if (w < 0) { x += w; w = -w; }
+    if (h < 0) { y += h; h = -h; }
+    int X = sc(x), Y = sc(y), W = sc(x + w) - X, H = sc(y + h) - Y;
     switch (k) {
-        case 0: sp->fillRect(x, y, w, h, c); break;
-        case 1: sp->drawRect(x, y, w, h, c); break;
-        case 2: sp->fillRoundRect(x, y, w, h, r, c); break;
-        default: sp->drawRoundRect(x, y, w, h, r, c); break;
+        case 0: sp->fillRect(X, Y, W, H, c); break;
+        case 1:
+            // 枠は論理座標の 1 ドットの太さ（スプライトでは T ドット）で描く
+            fill_l(x, y, w, 1, c);
+            fill_l(x, y + h - 1, w, 1, c);
+            fill_l(x, y, 1, h, c);
+            fill_l(x + w - 1, y, 1, h, c);
+            break;
+        case 2: sp->fillRoundRect(X, Y, W, H, sc(r), c); break;
+        default:
+            for (int i = 0; i < T && 2 * i < W && 2 * i < H; i++) {
+                int R = sc(r) - i;
+                sp->drawRoundRect(X + i, Y + i, W - 2 * i, H - 2 * i, R < 0 ? 0 : R, c);
+            }
+            break;
     }
     mark(x, y, w, h);
     return mp_const_none;
@@ -292,9 +446,15 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_rect_obj, 6, 7, l_rect);
 static mp_obj_t l_draw_line(size_t n_args, const mp_obj_t *args) {
     need();
     int x0 = I(args[0]), y0 = I(args[1]), x1 = I(args[2]), y1 = I(args[3]);
-    sp->drawLine(x0, y0, x1, y1, color(args[4]));
+    uint32_t c = color(args[4]);
     int lx = x0 < x1 ? x0 : x1, ly = y0 < y1 ? y0 : y1;
-    mark(lx, ly, (x0 > x1 ? x0 - x1 : x1 - x0) + 1, (y0 > y1 ? y0 - y1 : y1 - y0) + 1);
+    int lw = (x0 > x1 ? x0 - x1 : x1 - x0) + 1, lh = (y0 > y1 ? y0 - y1 : y1 - y0) + 1;
+    if (x0 == x1 || y0 == y1) {
+        fill_l(lx, ly, lw, lh, c);  // 縦・横の線は、論理座標の 1 ドットの太さの矩形
+    } else {
+        sp->drawWideLine((int)lroundf(scc(x0)), (int)lroundf(scc(y0)), (int)lroundf(scc(x1)), (int)lroundf(scc(y1)), S / 2, c);
+    }
+    mark(lx, ly, lw, lh);
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_line_obj, 5, 5, l_draw_line);
@@ -302,7 +462,12 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_line_obj, 5, 5, l_draw_line);
 static mp_obj_t l_fill_triangle(size_t n_args, const mp_obj_t *args) {
     need();
     int x[3] = {I(args[0]), I(args[2]), I(args[4])}, y[3] = {I(args[1]), I(args[3]), I(args[5])};
-    sp->fillTriangle(x[0], y[0], x[1], y[1], x[2], y[2], color(args[6]));
+    int X[3], Y[3];
+    for (int i = 0; i < 3; i++) {
+        X[i] = (int)lroundf(scc(x[i]));
+        Y[i] = (int)lroundf(scc(y[i]));
+    }
+    sp->fillTriangle(X[0], Y[0], X[1], Y[1], X[2], Y[2], color(args[6]));
     int lx = x[0], hx = x[0], ly = y[0], hy = y[0];
     for (int i = 1; i < 3; i++) {
         if (x[i] < lx) lx = x[i];
@@ -319,10 +484,13 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_fill_triangle_obj, 7, 7, l_fill_tri
 static mp_obj_t l_circle(size_t n_args, const mp_obj_t *args) {
     need();
     int x = I(args[1]), y = I(args[2]), r = I(args[3]);
+    uint32_t c = color(args[4]);
+    int X = (int)lroundf(scc(x)), Y = (int)lroundf(scc(y)), R = (int)lroundf((r + 0.5f) * S - 0.5f);
     if (mp_obj_is_true(args[0])) {
-        sp->fillCircle(x, y, r, color(args[4]));
+        sp->fillCircle(X, Y, R, c);
     } else {
-        sp->drawCircle(x, y, r, color(args[4]));
+        int r0 = R - T + 1;
+        sp->fillArc(X, Y, r0 < 0 ? 0 : r0, R, 0.0f, 360.0f, c);
     }
     mark(x - r, y - r, 2 * r + 1, 2 * r + 1);
     return mp_const_none;
@@ -336,14 +504,16 @@ static mp_obj_t l_draw_image(size_t n_args, const mp_obj_t *args) {
     mp_get_buffer_raise(args[0], &b, MP_BUFFER_READ);
     const uint8_t *d = (const uint8_t *)b.buf;
     int x = I(args[1]), y = I(args[2]), mw = I(args[3]), mh = I(args[4]), offx = I(args[5]), offy = I(args[6]);
-    float sx = (float)mp_obj_get_float(args[7]), sy = (float)mp_obj_get_float(args[8]);
+    float sx = (float)mp_obj_get_float(args[7]) * S, sy = (float)mp_obj_get_float(args[8]) * S;
+    int X = sc(x), Y = sc(y), MW = mw > 0 ? sc(x + mw) - X : 0, MH = mh > 0 ? sc(y + mh) - Y : 0;
+    int OX = sc(offx), OY = sc(offy);
     bool ok = false;
     if (b.len >= 2 && d[0] == 0xFF && d[1] == 0xD8) {
-        ok = sp->drawJpg(d, b.len, x, y, mw, mh, offx, offy, sx, sy);
+        ok = sp->drawJpg(d, b.len, X, Y, MW, MH, OX, OY, sx, sy);
     } else if (b.len >= 4 && d[0] == 0x89 && d[1] == 'P') {
-        ok = sp->drawPng(d, b.len, x, y, mw, mh, offx, offy, sx, sy);
+        ok = sp->drawPng(d, b.len, X, Y, MW, MH, OX, OY, sx, sy);
     } else if (b.len >= 2 && d[0] == 'B' && d[1] == 'M') {
-        ok = sp->drawBmp(d, b.len, x, y, mw, mh, offx, offy, sx, sy);
+        ok = sp->drawBmp(d, b.len, X, Y, MW, MH, OX, OY, sx, sy);
     }
     // 大きさが分からないので、指定があればその範囲、無ければ右下まで全部を出し直す
     mark(x, y, mw > 0 ? mw : 4096, mh > 0 ? mh : 4096);
@@ -351,17 +521,29 @@ static mp_obj_t l_draw_image(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_image_obj, 9, 9, l_draw_image);
 
-// snapshot() -> bytes: スプライトの中身（540x960、8 ビット）。試験で画面を PNG にするのに使う
+// draw_qr(text, x, y, w): QR コード（M5.Lcd.drawQR）
+static mp_obj_t l_draw_qr(size_t n_args, const mp_obj_t *args) {
+    need();
+    const char *t = mp_obj_str_get_str(args[0]);
+    int x = I(args[1]), y = I(args[2]), w = I(args[3]);
+    sp->qrcode(t, sc(x), sc(y), sc(x + w) - sc(x), 1);
+    mark(x, y, w, w);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_qr_obj, 4, 4, l_draw_qr);
+
+// snapshot() -> (w, h, bytes): スプライトの中身（回転なし、8 ビット）。試験で画面を画像にするのに使う
 static mp_obj_t l_snapshot(void) {
     need();
-    return mp_obj_new_bytes((const byte *)sp->getBuffer(), (size_t)PW * PH);
+    mp_obj_t t[3] = {mp_obj_new_int(SW), mp_obj_new_int(SH),
+                     mp_obj_new_bytes((const byte *)sp->getBuffer(), (size_t)SW * SH)};
+    return mp_obj_new_tuple(3, t);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_snapshot_obj, l_snapshot);
 
 // clear_dirty(): まだ出していない範囲を空にする（画面の無い試験用）
 static mp_obj_t l_clear_dirty(void) {
-    dx0 = PW; dy0 = PH; dx1 = 0; dy1 = 0;
-    pending_mode = 0;
+    clear_dirty();
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_clear_dirty_obj, l_clear_dirty);
@@ -370,6 +552,7 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__lcd)},
     {MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&l_init_obj)},
     {MP_ROM_QSTR(MP_QSTR_flush), MP_ROM_PTR(&l_flush_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_font_dir), MP_ROM_PTR(&l_set_font_dir_obj)},
     {MP_ROM_QSTR(MP_QSTR_touch_xy), MP_ROM_PTR(&l_touch_xy_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_epd_mode), MP_ROM_PTR(&l_set_epd_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_width), MP_ROM_PTR(&l_width_obj)},
@@ -388,6 +571,7 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_fill_triangle), MP_ROM_PTR(&l_fill_triangle_obj)},
     {MP_ROM_QSTR(MP_QSTR_circle), MP_ROM_PTR(&l_circle_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_image), MP_ROM_PTR(&l_draw_image_obj)},
+    {MP_ROM_QSTR(MP_QSTR_draw_qr), MP_ROM_PTR(&l_draw_qr_obj)},
     {MP_ROM_QSTR(MP_QSTR_snapshot), MP_ROM_PTR(&l_snapshot_obj)},
     {MP_ROM_QSTR(MP_QSTR_clear_dirty), MP_ROM_PTR(&l_clear_dirty_obj)},
 };
