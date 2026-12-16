@@ -16,8 +16,11 @@
 
 import time
 
-import esp32
-import machine
+try:
+    import esp32
+    import machine
+except ImportError:  # Kindle（設定画面の部品が log・feed だけ使う。clock_kindle.py）
+    esp32 = machine = None
 
 POWER_HOLD_PIN = 2
 I2C_PORT = 1  # UIFlow2 は本体内部の I2C（SDA 21 / SCL 22）を 1 番に置く

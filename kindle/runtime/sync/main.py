@@ -227,8 +227,11 @@ def sync_apps(repo):
         icon = base + "/icon.png" if "icon.png" in paths else None
         kbook = a.get("kindle") or {}
         if kbook.get("run") == "clocksaver":
-            # 時計は、アプリとしては起動せず、スリープ画面の時計（時計セイバー）のオン・オフにする
+            # 時計は、アプリとしては起動せず、スリープ画面の時計（時計セイバー）のオン・オフにする。
+            # 設定画面はもう 1 冊（アプリの main.py が Kindle では設定画面になる）
             command = "exec sh %s/clocksaver.sh toggle" % ROOT
+            put_book(PREFIX + aid + "_settings.sh", scriptlet(kbook.get("settings") or a.get("name", aid),
+                                                              "exec sh %s/run.sh %s" % (ROOT, aid), icon))
         else:
             command = "exec sh %s/run.sh %s" % (ROOT, aid)
         book = put_book(PREFIX + aid + ".sh", scriptlet(kbook.get("name") or a.get("name", aid), command, icon))
@@ -240,10 +243,11 @@ def sync_apps(repo):
         if aid in keep:
             continue
         remove_tree(ROOT + "/apps/" + aid)
-        try:
-            os.remove(DOCS + "/" + PREFIX + aid + ".sh")
-        except OSError:
-            pass
+        for suffix in (".sh", "_settings.sh"):
+            try:
+                os.remove(DOCS + "/" + PREFIX + aid + suffix)
+            except OSError:
+                pass
         log.print("消しました: " + aid)
         del state[aid]
         write_text(STATE, json.dumps(state))

@@ -19,6 +19,7 @@ SIM = os.getenv("M5K_SIM") == "1"
 # （M5K_LOGICAL=720x960）。M5K_NOINPUT=1 なら入力を開かず、画面も消さない（Kindle の画面の上に描くだけ）
 LOGICAL = tuple(int(v) for v in (os.getenv("M5K_LOGICAL") or "540x960").split("x"))
 NOINPUT = os.getenv("M5K_NOINPUT") == "1"
+KINDLE = True  # アプリが Kindle で動いているか見分ける（apps/clock/main.py）
 # loadFont で読む VLW が、論理座標の 1 ドットを何ドットとして作ってあるか（Kindle の細かさで作った時計の字体は 1.75）
 FONT_SCALE = 1.0
 
@@ -392,8 +393,21 @@ def _open_input(path):
         raise
 
 
+_begun = False
+
+
+def set_logical(w, h):
+    """アプリから見た画面の大きさ（縦向き）を変える。begin() の後なら、スプライトを作り直す（中身は白）。"""
+    global LOGICAL
+    LOGICAL = (w, h)
+    if _begun:
+        fw, fh = (1264, 1680) if SIM else kindle.fb_open()
+        _lcd.init(fw, fh, w, h)
+
+
 def begin():
-    global _touch_fd, _keys_fd, _scale, _sim_taps
+    global _touch_fd, _keys_fd, _scale, _sim_taps, _begun
+    _begun = True
     if SIM:
         w, h = 1264, 1680
     else:
