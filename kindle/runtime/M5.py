@@ -328,10 +328,12 @@ def _check_orientation():
 
 
 def _key(c):
-    """ページ送りボタンの番号を BtnA（前）/ BtnC（次）にする（さかさまなら入れ替える）"""
-    if c == KEY_PAGEUP:
-        return BtnC if _flip else BtnA
+    """ページ送りボタンの番号を BtnA（前）/ BtnC（次）にする（さかさまなら入れ替える）。
+    Oasis は、立てて持ったときに上にあるボタンが KEY_PAGEDOWN（Kindle では「次」）、下が KEY_PAGEUP。
+    M5Paper のダイヤル（上 = 前）に合わせて、上にあるボタンを BtnA（前）にする。"""
     if c == KEY_PAGEDOWN:
+        return BtnC if _flip else BtnA
+    if c == KEY_PAGEUP:
         return BtnA if _flip else BtnC
     return None
 
