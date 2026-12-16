@@ -20,13 +20,11 @@ import sys
 # 同じ場所の os.py（/sd/... を読み替える）を組み込みの os より先に読ませるので、os より前に path を足す。
 # このファイルは絶対パスで起動すること（clocksaver.sh）
 HERE = __file__.rsplit("/", 1)[0]
-ROOT = HERE.rsplit("/", 1)[0]
 APP = sys.argv[1].rstrip("/")
 sys.path.insert(0, HERE)
 sys.path.insert(1, APP)
 
 import builtins  # noqa: E402
-import json  # noqa: E402
 import os  # noqa: E402
 import time  # noqa: E402
 
@@ -61,19 +59,9 @@ launcher._app_dir = APP
 import clock_conf as C  # noqa: E402
 import clock_layouts as L  # noqa: E402
 import clock_face as face  # noqa: E402
+import clock_kindle  # noqa: E402
 
-L.set_screen(M5.LOGICAL[0], M5.LOGICAL[1])
-
-# Kindle の細かさで作った時計の字体
-FONTS = ROOT + "/fonts/clock"
-try:
-    with _open(FONTS + "/fonts.json") as f:
-        scale = float(json.load(f).get("scale", 1))
-    face.FONT_DIR = FONTS
-    face.FONT_SCALE = scale
-    M5.FONT_SCALE = scale
-except (OSError, ValueError) as e:
-    print("clocksaver: no Kindle fonts, use the app's:", e)
+clock_kindle.setup()  # 画面 720x960、Kindle の細かさで作った字体
 
 for d in (SD, SD + "/config", SD + "/clock"):
     try:
@@ -190,6 +178,7 @@ class Saver:
         f = face.Frame(cfg, start, end, False)
         key = (repr(sorted(cfg.items())), f.sig)  # dict の並びは毎回同じとは限らないので並べて比べる
         prev = self.prev
+        full = full or cfg.get("refresh") == "full"  # 設定の「毎回きれいに」
         if full or prev is None or key != self.key or f.day != prev.day:
             face.render(cfg, start, end, image, False, "quality", frame=f)
             clear_margins()

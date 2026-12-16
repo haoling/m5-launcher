@@ -1,4 +1,4 @@
-# 時計: 設定画面の部品（M5Paper、縦 540x960）
+# 時計: 設定画面の部品（M5Paper は縦 540x960。Kindle は 720x960 なので、幅は画面から取る）
 
 import time
 
@@ -22,8 +22,11 @@ GAP = 10
 # そのときは出さない
 CAN_CLEAN = hasattr(launcher, "clean_screen") and hasattr(gfx, "clean_button")
 CLEAN_W = getattr(gfx, "CLEAN_W", 64)
-# 設定画面では、見出しの右端に置く（見出しの文字は真ん中なので重ならない）
-CLEAN_RECT = (540 - 16 - CLEAN_W, 8, CLEAN_W, HEADER_H - 3 - 16)
+
+
+def _clean_rect():
+    """設定画面では、見出しの右端に置く（見出しの文字は真ん中なので重ならない）。"""
+    return (M5.Lcd.width() - 16 - CLEAN_W, 8, CLEAN_W, HEADER_H - 3 - 16)
 
 
 def _touch():
@@ -119,11 +122,12 @@ def flash(rect, label, arrow=None):
 def menu_rects(n, top):
     """ボタンを縦に並べる。多いときは画面に収まるよう低くする。"""
     gap = GAP
-    bh = min(BTN_H, (960 - 12 - top) // max(1, n) - gap)
+    W, H = M5.Lcd.width(), M5.Lcd.height()
+    bh = min(BTN_H, (H - 12 - top) // max(1, n) - gap)
     rects = []
     y = top
     for _ in range(n):
-        rects.append((MARGIN, y, 540 - MARGIN * 2, bh))
+        rects.append((MARGIN, y, W - MARGIN * 2, bh))
         y += bh + gap
     return rects
 
@@ -167,14 +171,15 @@ def menu(title, status, items, timeout_ms, clean=False):
             lcd.fillScreen(WHITE)
             lcd.setFont(f)
             lcd.setTextColor(BLACK, WHITE)
-            lcd.drawCenterString(title, 270, (HEADER_H - 3 - gfx.font_h(f)) // 2)
+            W = lcd.width()
+            lcd.drawCenterString(title, W // 2, (HEADER_H - 3 - gfx.font_h(f)) // 2)
             if CAN_CLEAN:
-                gfx.clean_button(*CLEAN_RECT)
-            lcd.fillRect(0, HEADER_H - 3, 540, 3, BLACK)
+                gfx.clean_button(*_clean_rect())
+            lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
             y = HEADER_H + 14
             lcd.setTextColor(SUB, WHITE)
             for line in status:
-                lcd.drawString(gfx.fit(line, 540 - MARGIN * 2), MARGIN, y)
+                lcd.drawString(gfx.fit(line, W - MARGIN * 2), MARGIN, y)
                 y += gfx.font_h(f) + 8
             for rect, label in zip(rects, items):
                 button(rect, label)
@@ -190,7 +195,7 @@ def menu(title, status, items, timeout_ms, clean=False):
             return -1
         if ev[0] != "tap":
             continue
-        if CAN_CLEAN and hit(ev[1], ev[2], CLEAN_RECT):
+        if CAN_CLEAN and hit(ev[1], ev[2], _clean_rect()):
             launcher.clean_screen(draw)
             continue
         for i, rect in enumerate(rects):

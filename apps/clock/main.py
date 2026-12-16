@@ -696,6 +696,12 @@ def settings(cfg):
 
 
 def main():
+    if getattr(M5, "KINDLE", False):
+        # Kindle では時計セイバー（スリープ画面の時計）の設定画面にする（描くのは kindle/runtime/clocksaver.py）
+        import clock_kindle
+
+        clock_kindle.main()
+        return
     if launcher.device() != "paper":
         con = Console(title="時計")
         con.print("このアプリは M5Paper 用です")

@@ -2,7 +2,7 @@
 # Kindle の時計セイバー: スリープ画面に時計を出し、1 分ごと（時計の設定の間隔ごと）に描き直す。
 #
 #   sh clocksaver.sh toggle   オンとオフを切り替える（本棚の「時計セイバー」がこれを呼ぶ）
-#   sh clocksaver.sh start | stop | status
+#   sh clocksaver.sh start | stop | status   （CLOCKSAVER_QUIET=1 なら「オン」「オフ」の知らせを出さない。設定画面から）
 #   ログ: <ROOT>/clocksaver.log
 #
 # 仕組み（kindle/experiments/sleepclock-probe.sh の METHOD=self で確かめたやり方）:
@@ -111,7 +111,7 @@ run() {
   mkfifo "$CMD" "$REPLY" "$RUN/events"
   RPID=
   log "=== start"
-  ask "toast 時計セイバー: オン"
+  [ -z "$CLOCKSAVER_QUIET" ] && ask "toast 時計セイバー: オン"
   IN_SS=0
   [ "$(state)" = screenSaver ] && IN_SS=1
   lipc-wait-event -m com.lab126.powerd goingToScreenSaver,outOfScreenSaver,readyToSuspend,wakeupFromSuspend \
@@ -153,7 +153,7 @@ running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
 stop() {
   if running && [ -p "$CMD" ] && [ -f "$PID.renderer" ] && kill -0 "$(cat "$PID.renderer")" 2>/dev/null; then
     RPID=$(cat "$PID.renderer")
-    ask "toast 時計セイバー: オフ"
+    [ -z "$CLOCKSAVER_QUIET" ] && ask "toast 時計セイバー: オフ"
     echo quit >"$CMD"
     read -r _ <"$REPLY"
   fi
