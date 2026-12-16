@@ -43,6 +43,7 @@ int SW = 0, SH = 0;
 int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
 
 int out_x = 0;  // 左の余白
+bool flip = false;  // Kindle をさかさまに持っている（画面に出すときに 180 度回す）
 int fb_w = 0, fb_h = 0;
 uint8_t *outbuf = nullptr;
 
@@ -286,28 +287,32 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
     bool gray = false;
     for (int y = 0; y < oh; y++) {
         const uint8_t *row = src + (size_t)(dy0 + y) * SW + dx0;
-        uint8_t *dst = outbuf + (size_t)y * ow;
+        // さかさまのときは、上下も左右も逆に並べる
+        uint8_t *dst = outbuf + (size_t)(flip ? oh - 1 - y : y) * ow;
         for (int x = 0; x < ow; x++) {
             uint8_t v = row[x];
             v = (uint8_t)((v & 0xF0) | (v >> 4));  // 16 階調にそろえる
             gray |= v != 0x00 && v != 0xFF;
-            dst[x] = v;
+            dst[flip ? ow - 1 - x : x] = v;
         }
     }
+    // 画面の上の位置（さかさまなら、画面全体で 180 度回した所）
+    int px = flip ? fb_w - (out_x + dx1) : out_x + dx0;
+    int py = flip ? fb_h - dy1 : dy0;
     if ((mode == 3 || mode == 4) && gray) {
         mode = 2;
     }
     FBInkConfig c = *kindle_fbcfg();
     c.no_refresh = true;
     c.ignore_alpha = true;
-    int rc = fbink_print_raw_data(fd, outbuf, ow, oh, (size_t)ow * oh, (short)(out_x + dx0), (short)dy0, &c);
+    int rc = fbink_print_raw_data(fd, outbuf, ow, oh, (size_t)ow * oh, (short)px, (short)py, &c);
     if (rc < 0) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_print_raw_data failed (%d)"), rc);
     }
     c.no_refresh = false;
     c.wfm_mode = wfm_for(mode);
     c.is_flashing = flash;
-    rc = fbink_refresh(fd, (uint32_t)dy0, (uint32_t)(out_x + dx0), (uint32_t)ow, (uint32_t)oh, &c);
+    rc = fbink_refresh(fd, (uint32_t)py, (uint32_t)px, (uint32_t)ow, (uint32_t)oh, &c);
     if (rc < 0) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_refresh failed (%d)"), rc);
     }
@@ -319,7 +324,12 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_flush_obj, 0, 1, l_flush);
 // touch_xy(fx, fy) -> (x, y) か None: Kindle の画面の座標を、今の回転での論理座標にする
 static mp_obj_t l_touch_xy(mp_obj_t fx_in, mp_obj_t fy_in) {
     need();
-    int fx = I(fx_in) - out_x, fy = I(fy_in);
+    int fx = I(fx_in), fy = I(fy_in);
+    if (flip) {
+        fx = fb_w - 1 - fx;
+        fy = fb_h - 1 - fy;
+    }
+    fx -= out_x;
     if (fx < 0 || fx >= SW || fy < 0 || fy >= SH) return mp_const_none;
     int X = (int)((long)fx * PW / SW), Y = (int)((long)fy * PH / SH);
     int x, y;
@@ -333,6 +343,18 @@ static mp_obj_t l_touch_xy(mp_obj_t fx_in, mp_obj_t fy_in) {
     return mp_obj_new_tuple(2, t);
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(l_touch_xy_obj, l_touch_xy);
+
+// set_flip(bool): Kindle をさかさまに持っているか。変わったら画面全体を出し直す（次の flush で）
+static mp_obj_t l_set_flip(mp_obj_t f) {
+    need();
+    bool v = mp_obj_is_true(f);
+    if (v != flip) {
+        flip = v;
+        mark_all();
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(l_set_flip_obj, l_set_flip);
 
 static mp_obj_t l_set_epd_mode(mp_obj_t m) {
     epd_mode = I(m);
@@ -560,6 +582,7 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_set_font_dir), MP_ROM_PTR(&l_set_font_dir_obj)},
     {MP_ROM_QSTR(MP_QSTR_touch_xy), MP_ROM_PTR(&l_touch_xy_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_epd_mode), MP_ROM_PTR(&l_set_epd_mode_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_flip), MP_ROM_PTR(&l_set_flip_obj)},
     {MP_ROM_QSTR(MP_QSTR_width), MP_ROM_PTR(&l_width_obj)},
     {MP_ROM_QSTR(MP_QSTR_height), MP_ROM_PTR(&l_height_obj)},
     {MP_ROM_QSTR(MP_QSTR_get_rotation), MP_ROM_PTR(&l_get_rotation_obj)},

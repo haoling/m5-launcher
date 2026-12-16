@@ -4,6 +4,7 @@
 #   startWrite〜endWrite の外で描いたものは、次の M5.update()（入力待ちの度に呼ばれる）で出す。
 #   M5Paper は描くたびに出すが、Kindle では 1 回にまとめた方が速くちらつかない。
 # 入力: タッチ（M5.Touch）と、ページ送りボタン（BtnA = 前 / BtnC = 次。BtnB は無い）。
+# さかさまに持つと（傾きセンサー）、画面を 180 度回し、ボタンとタッチも合わせる（_check_orientation）。
 #
 # 環境変数 M5K_SIM=1 で、画面と入力の無い PC（qemu）でも動く（試験用。M5K_TAPS="x,y;w5;x,y" で順に触り（w<秒> はその間触らない）、
 # M5K_SHOTS=<ディレクトリ> なら触る前の画面を shotNN.pgm に書く）。
@@ -296,6 +297,45 @@ def _set_touch():
     Touch.down = False
 
 
+# 向き: 傾きセンサー（bma2x2）の値を sysfs から読み、さかさまに持ったら画面を 180 度回して、
+# ページ送りボタンも入れ替える（上にあるボタンが「前」）。awesome を止めているので Kindle 本体の向きは使えない。
+ACCEL = "/sys/class/input/input7/value"  # "x y z"（mg）。立てると y が +1000、さかさまで -1000 くらい
+_flip = False
+_accel_t = 0
+
+
+def _check_orientation():
+    global _flip, _accel_t
+    now = time.ticks_ms()
+    if time.ticks_diff(now, _accel_t) < 500:
+        return
+    _accel_t = now
+    try:
+        with open(ACCEL) as f:
+            y = int(f.read().split()[1])
+    except (OSError, ValueError, IndexError):
+        return
+    flip = _flip
+    if y < -600:
+        flip = True
+    elif y > 600:
+        flip = False
+    if flip != _flip:
+        _flip = flip
+        _lcd.set_flip(flip)
+        if Lcd._depth == 0:
+            _lcd.flush(True)
+
+
+def _key(c):
+    """ページ送りボタンの番号を BtnA（前）/ BtnC（次）にする（さかさまなら入れ替える）"""
+    if c == KEY_PAGEUP:
+        return BtnC if _flip else BtnA
+    if c == KEY_PAGEDOWN:
+        return BtnA if _flip else BtnC
+    return None
+
+
 def update():
     """入力を読む（溜まっている分を全部）。描いたまま出していないものがあれば、先に画面に出す。"""
     global _raw_x, _raw_y, _raw_down
@@ -333,16 +373,14 @@ def update():
         else:
             raise SystemExit("M5K_SIM: no more taps")
         return
+    _check_orientation()
     while True:
         ev = kindle.ev_read(_keys_fd, 0)
         if ev is None:
             break
         t, c, v = ev
-        if t == EV_KEY and v == 1:
-            if c == KEY_PAGEUP:
-                BtnA._pressed = True
-            elif c == KEY_PAGEDOWN:
-                BtnC._pressed = True
+        if t == EV_KEY and v == 1 and _key(c) is not None:
+            _key(c)._pressed = True
     while True:
         ev = kindle.ev_read(_touch_fd, 0)
         if ev is None:
@@ -368,6 +406,7 @@ def wait_input(ms):
     # タッチを待つ間にボタンも見るため、短く区切って両方を見る
     end_t = time.ticks_add(time.ticks_ms(), ms)
     while time.ticks_diff(end_t, time.ticks_ms()) > 0:
+        _check_orientation()  # 待っている間にさかさまにされても、すぐ回す
         ev = kindle.ev_read(_touch_fd, 10)
         if ev is not None:
             _push_back(_touch_fd, ev)
@@ -383,11 +422,8 @@ def _push_back(fd, ev):
     global _raw_x, _raw_y, _raw_down
     t, c, v = ev
     if fd == _keys_fd:
-        if t == EV_KEY and v == 1:
-            if c == KEY_PAGEUP:
-                BtnA._pending = True
-            elif c == KEY_PAGEDOWN:
-                BtnC._pending = True
+        if t == EV_KEY and v == 1 and _key(c) is not None:
+            _key(c)._pending = True
         return
     if t == EV_ABS and c == ABS_MT_POSITION_X:
         _raw_x = v
