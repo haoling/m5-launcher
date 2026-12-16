@@ -26,3 +26,24 @@ ssh root@<Kindle の IP> sh /mnt/us/m5kindle/run.sh
 ## C 拡張 `kindle`
 
 `cmodules/kindle/modkindle.c` の先頭のコメントを参照。Oasis（第 10 世代）の入力は、タッチが `/dev/input/event9`（cyttsp5_mt）、ページ送りが `/dev/input/event4`（gpio-keys、KEY_PAGEUP 104 / KEY_PAGEDOWN 109）。
+
+## M5Paper 用のアプリを動かす
+
+`runtime/` が、アプリから見える `M5` と `launcher` の代わりです。アプリの `main.py` は書き換えずに動きます（今は橋かけ・不等号パズルで確認）。
+
+- `M5.Lcd`: C 拡張 `_lcd`（`cmodules/kindle/lcd.cpp`）が、M5GFX のスプライト（縦 540x960）に M5Paper と同じ描き方・同じ字体（efont 日本語・DejaVu）で描き、Kindle の画面に合わせて拡大して FBInk で出す（Oasis は 1.75 倍、左右に 159 ドットの余白）
+  - startWrite〜endWrite の外で描いたものは、次の `M5.update()` でまとめて出す
+  - `gfx.epd_mode` の quality / text / fast / fastest は、FBInk の GC16 / GL16 / DU / A2 になる
+- 入力: タッチ（event9）と、ページ送りボタン（前 = BtnA、次 = BtnC）。BtnB（ダイヤルの押し込み）は無い
+- `launcher.gfx` は M5Paper と同じファイル（`device/launcher/gfx.py`）をそのまま入れる。`home()`・`power_off()` は「アプリを終えて Kindle に戻る」
+- `/sd/...` は `/mnt/us/m5kindle/sd/...` に読み替える（`runtime/os.py` と `run_app.py`）
+
+```sh
+kindle/build.sh
+kindle/package.sh m5kindle.tar.gz hashi futoshiki
+# Kindle で: cd /mnt/us && tar xzf m5kindle.tar.gz && sh m5kindle/run.sh hashi
+```
+
+PC（qemu-arm）でも、画面と入力の無い試験用の動き方で動かせる（`M5K_SIM=1`、`M5K_TAPS="x,y;x,y"` で触り、`M5K_SHOTS=<dir>` に画面を PGM で書く。`runtime/M5.py` の先頭を参照）。
+
+注意: jobman（脱獄のジョブ管理）が動いていると、タッチを専有できず（EBUSY）、触っても届かない。

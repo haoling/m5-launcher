@@ -10,6 +10,7 @@
 //   kindle.fb_wait()                           直前の反映が終わるまで待つ
 //   kindle.ev_open(path, grab=True) -> fd      入力デバイスを開く（grab なら Kindle 本体に渡さない）
 //   kindle.ev_read(fd, timeout_ms) -> (type, code, value) か None
+//   kindle.ev_absinfo(fd, code) -> (最小, 最大)   タッチの座標の範囲など
 //   kindle.ev_close(fd)
 //
 // mode は "auto" "gc16" "gl16" "du" "a2" "reagl" "init"（FBInk の WFM_*）。
@@ -30,6 +31,10 @@
 static int fbfd = -1;
 static FBInkConfig cfg;
 static uint32_t last_marker = 0;
+
+// lcd.cpp（_lcd）から使う
+int kindle_fbfd(void) { return fbfd; }
+const FBInkConfig *kindle_fbcfg(void) { return &cfg; }
 
 static void check_open(void) {
     if (fbfd < 0) {
@@ -184,6 +189,17 @@ static mp_obj_t k_ev_read(mp_obj_t fd_in, mp_obj_t timeout_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(k_ev_read_obj, k_ev_read);
 
+// ev_absinfo(fd, code) -> (最小, 最大)
+static mp_obj_t k_ev_absinfo(mp_obj_t fd_in, mp_obj_t code_in) {
+    struct input_absinfo a;
+    if (ioctl(mp_obj_get_int(fd_in), EVIOCGABS(mp_obj_get_int(code_in)), &a) < 0) {
+        mp_raise_OSError(errno);
+    }
+    mp_obj_t t[2] = {mp_obj_new_int(a.minimum), mp_obj_new_int(a.maximum)};
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(k_ev_absinfo_obj, k_ev_absinfo);
+
 static mp_obj_t k_ev_close(mp_obj_t fd_in) {
     int fd = mp_obj_get_int(fd_in);
     ioctl(fd, EVIOCGRAB, 0);
@@ -203,6 +219,7 @@ static const mp_rom_map_elem_t kindle_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_fb_wait), MP_ROM_PTR(&k_fb_wait_obj)},
     {MP_ROM_QSTR(MP_QSTR_ev_open), MP_ROM_PTR(&k_ev_open_obj)},
     {MP_ROM_QSTR(MP_QSTR_ev_read), MP_ROM_PTR(&k_ev_read_obj)},
+    {MP_ROM_QSTR(MP_QSTR_ev_absinfo), MP_ROM_PTR(&k_ev_absinfo_obj)},
     {MP_ROM_QSTR(MP_QSTR_ev_close), MP_ROM_PTR(&k_ev_close_obj)},
 };
 static MP_DEFINE_CONST_DICT(kindle_globals, kindle_globals_table);
