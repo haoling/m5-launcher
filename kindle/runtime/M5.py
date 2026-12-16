@@ -1,0 +1,384 @@
+# Kindle 用の M5 モジュール（M5Paper の UIFlow2 の M5 と同じ形の、アプリが使う分だけ）。
+#
+# 画面: _lcd（M5GFX のスプライト 540x960）に描き、まとめて Kindle の画面へ拡大して出す。
+#   startWrite〜endWrite の外で描いたものは、次の M5.update()（入力待ちの度に呼ばれる）で出す。
+#   M5Paper は描くたびに出すが、Kindle では 1 回にまとめた方が速くちらつかない。
+# 入力: タッチ（M5.Touch）と、ページ送りボタン（BtnA = 前 / BtnC = 次。BtnB は無い）。
+#
+# 環境変数 M5K_SIM=1 で、画面と入力の無い PC（qemu）でも動く（試験用。M5K_TAPS="x,y;x,y" で順に触り、
+# M5K_SHOTS=<ディレクトリ> なら触る前の画面を shotNN.pgm に書く）。
+import os
+import time
+
+import _lcd
+import kindle
+
+SIM = os.getenv("M5K_SIM") == "1"
+
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 47, 53, 54, 57
+BTN_TOUCH = 330
+KEY_PAGEUP, KEY_PAGEDOWN = 104, 109
+TOUCH_DEV = os.getenv("M5K_TOUCH") or "/dev/input/event9"
+KEYS_DEV = os.getenv("M5K_KEYS") or "/dev/input/event4"
+
+
+class _Fonts:
+    EFontJA12 = 12
+    EFontJA16 = 16
+    EFontJA24 = 24
+    DejaVu9 = 1009
+    DejaVu12 = 1012
+    DejaVu18 = 1018
+    DejaVu24 = 1024
+    DejaVu40 = 1040
+    DejaVu56 = 1056
+    DejaVu72 = 1072
+
+
+class _EPDMode:
+    EPD_QUALITY = 1
+    EPD_TEXT = 2
+    EPD_FAST = 3
+    EPD_FASTEST = 4
+
+
+class _Lcd:
+    FONTS = _Fonts
+    EPDMode = _EPDMode
+
+    def __init__(self):
+        self._depth = 0
+        self._font = 24
+
+    # 画面の出し入れ
+    def _show(self, flash=False):
+        if SIM:
+            _lcd.clear_dirty()
+            return False
+        return _lcd.flush(flash)
+
+    def startWrite(self):
+        self._depth += 1
+
+    def endWrite(self):
+        if self._depth > 0:
+            self._depth -= 1
+        if self._depth == 0:
+            self._show()
+
+    def display(self):
+        self._show()
+
+    def isEPD(self):
+        return True
+
+    def setEpdMode(self, m):
+        _lcd.set_epd_mode(int(m))
+
+    def width(self):
+        return _lcd.width()
+
+    def height(self):
+        return _lcd.height()
+
+    def getRotation(self):
+        return _lcd.get_rotation()
+
+    def setRotation(self, r):
+        _lcd.set_rotation(r)
+
+    # 字
+    def setFont(self, f):
+        self._font = int(f) if isinstance(f, int) else 24
+        _lcd.set_font(self._font)
+
+    def setTextSize(self, s, sy=None):
+        _lcd.set_text_size(s)
+
+    def setTextColor(self, fg, bg=None):
+        _lcd.set_text_color(fg, bg)
+
+    def fontHeight(self, f=None):
+        return _lcd.font_height(f if isinstance(f, int) else None)
+
+    def textWidth(self, s):
+        return _lcd.text_width(s)
+
+    def drawString(self, s, x, y, *_):
+        _lcd.draw_string(s, x, y, 0)
+
+    def drawCenterString(self, s, x, y, *_):
+        _lcd.draw_string(s, x, y, 1)
+
+    def drawRightString(self, s, x, y, *_):
+        _lcd.draw_string(s, x, y, 2)
+
+    # 図形
+    def fillScreen(self, c):
+        _lcd.fill_screen(c)
+
+    def fillRect(self, x, y, w, h, c):
+        _lcd.rect(0, x, y, w, h, c)
+
+    def drawRect(self, x, y, w, h, c):
+        _lcd.rect(1, x, y, w, h, c)
+
+    def fillRoundRect(self, x, y, w, h, r, c):
+        _lcd.rect(2, x, y, w, h, c, r)
+
+    def drawRoundRect(self, x, y, w, h, r, c):
+        _lcd.rect(3, x, y, w, h, c, r)
+
+    def drawLine(self, x0, y0, x1, y1, c):
+        _lcd.draw_line(x0, y0, x1, y1, c)
+
+    def fillTriangle(self, x0, y0, x1, y1, x2, y2, c):
+        _lcd.fill_triangle(x0, y0, x1, y1, x2, y2, c)
+
+    def fillCircle(self, x, y, r, c):
+        _lcd.circle(True, x, y, r, c)
+
+    def drawCircle(self, x, y, r, c):
+        _lcd.circle(False, x, y, r, c)
+
+    def drawImage(self, img, x=0, y=0, max_w=0, max_h=0, off_x=0, off_y=0, sx=1.0, sy=None):
+        if isinstance(img, str):
+            with open(img, "rb") as f:
+                img = f.read()
+        if sy is None:
+            sy = sx
+        return _lcd.draw_image(img, x, y, max_w, max_h, off_x, off_y, float(sx), float(sy))
+
+    def drawPng(self, img, x=0, y=0, *a):
+        return self.drawImage(img, x, y, *a)
+
+    drawJpg = drawPng
+    drawBmp = drawPng
+
+
+class _Btn:
+    def __init__(self):
+        self._pending = False
+        self._pressed = False
+
+    def wasPressed(self):
+        return self._pressed
+
+    def isPressed(self):
+        return self._pressed
+
+    def wasReleased(self):
+        return False
+
+
+class _Touch:
+    def __init__(self):
+        self.x = self.y = 0
+        self.down = False
+
+    def getCount(self):
+        return 1 if self.down else 0
+
+    def getX(self):
+        return self.x
+
+    def getY(self):
+        return self.y
+
+    def getDetail(self, i=0):
+        return (self.x, self.y, self.down)
+
+
+class _Power:
+    def getBatteryLevel(self):
+        for p in ("/sys/class/power_supply/max77796-battery/capacity", "/sys/class/power_supply/bd71827_bat/capacity"):
+            try:
+                with open(p) as f:
+                    return int(f.read())
+            except OSError:
+                pass
+        try:
+            return int(os.popen("lipc-get-prop com.lab126.powerd battLevel").read())
+        except Exception:  # noqa: BLE001
+            return 100
+
+    def isCharging(self):
+        return False
+
+
+Lcd = _Lcd()
+Display = Lcd
+BtnA = _Btn()
+BtnB = _Btn()
+BtnC = _Btn()
+Touch = _Touch()
+Power = _Power()
+
+_touch_fd = _keys_fd = None
+_raw_x = _raw_y = 0
+_raw_down = False
+_scale = None  # タッチの座標 → 画面の座標
+_sim_taps = []
+_shot_n = 0
+_sim_idle = 0
+
+
+def _open_input(path):
+    try:
+        return kindle.ev_open(path, True)
+    except OSError as e:
+        if e.args and e.args[0] == 16:  # EBUSY: ほかのプロセス（jobman など）が専有している
+            print("M5: %s is grabbed by another process; reading without grab" % path)
+            return kindle.ev_open(path, False)
+        raise
+
+
+def begin():
+    global _touch_fd, _keys_fd, _scale, _sim_taps
+    if SIM:
+        w, h = 1264, 1680
+    else:
+        w, h = kindle.fb_open()
+    _lcd.init(w, h)
+    if not SIM:
+        kindle.fb_clear(True)  # 余白（左右）に残っている Kindle の画面を消す
+    if SIM:
+        for p in (os.getenv("M5K_TAPS") or "").split(";"):
+            if p:
+                x, y = p.split(",")
+                _sim_taps.append((int(x), int(y)))
+        return
+    _touch_fd = _open_input(TOUCH_DEV)
+    _keys_fd = _open_input(KEYS_DEV)
+    try:
+        xmin, xmax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_X)
+        ymin, ymax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_Y)
+        _scale = (xmin, xmax - xmin + 1, ymin, ymax - ymin + 1, w, h)
+    except OSError:
+        _scale = (0, w, 0, h, w, h)
+
+
+def end():
+    global _touch_fd, _keys_fd
+    for fd in (_touch_fd, _keys_fd):
+        if fd is not None:
+            kindle.ev_close(fd)
+    _touch_fd = _keys_fd = None
+    if not SIM:
+        kindle.fb_close()
+
+
+def _set_touch():
+    if _raw_down:
+        xmin, xr, ymin, yr, w, h = _scale
+        p = _lcd.touch_xy((_raw_x - xmin) * w // xr, (_raw_y - ymin) * h // yr)
+        if p is not None:
+            Touch.x, Touch.y = p
+            Touch.down = True
+            return
+    Touch.down = False
+
+
+def update():
+    """入力を読む（溜まっている分を全部）。描いたまま出していないものがあれば、先に画面に出す。"""
+    global _raw_x, _raw_y, _raw_down
+    if Lcd._depth == 0:
+        Lcd._show()
+    for b in (BtnA, BtnB, BtnC):
+        b._pressed = b._pending
+        b._pending = False
+    if SIM:
+        global _sim_idle
+        if Touch.down:
+            Touch.down = False
+            _sim_idle = 0
+            return
+        # 指を離してから何度か update されるまでは触らない（離すのを待つ処理に次のタップを食われないように）
+        _sim_idle += 1
+        if _sim_idle < 3:
+            return
+        shots = os.getenv("M5K_SHOTS")
+        if shots:
+            global _shot_n
+            _shot_n += 1
+            snapshot("%s/shot%02d.pgm" % (shots, _shot_n))
+        if _sim_taps:
+            Touch.x, Touch.y = _sim_taps.pop(0)
+            Touch.down = True
+        else:
+            raise SystemExit("M5K_SIM: no more taps")
+        return
+    while True:
+        ev = kindle.ev_read(_keys_fd, 0)
+        if ev is None:
+            break
+        t, c, v = ev
+        if t == EV_KEY and v == 1:
+            if c == KEY_PAGEUP:
+                BtnA._pressed = True
+            elif c == KEY_PAGEDOWN:
+                BtnC._pressed = True
+    while True:
+        ev = kindle.ev_read(_touch_fd, 0)
+        if ev is None:
+            break
+        t, c, v = ev
+        if t == EV_ABS and c == ABS_MT_POSITION_X:
+            _raw_x = v
+        elif t == EV_ABS and c == ABS_MT_POSITION_Y:
+            _raw_y = v
+        elif t == EV_ABS and c == ABS_MT_TRACKING_ID:
+            _raw_down = v >= 0
+        elif t == EV_KEY and c == BTN_TOUCH:
+            _raw_down = v == 1
+        elif t == EV_SYN:
+            _set_touch()
+
+
+def wait_input(ms):
+    """ms まで、入力が来るのを待つ（来たらすぐ戻る）。nap から使う。"""
+    if SIM or _touch_fd is None:
+        time.sleep_ms(ms)
+        return
+    # タッチを待つ間にボタンも見るため、短く区切って両方を見る
+    end_t = time.ticks_add(time.ticks_ms(), ms)
+    while time.ticks_diff(end_t, time.ticks_ms()) > 0:
+        ev = kindle.ev_read(_touch_fd, 10)
+        if ev is not None:
+            _push_back(_touch_fd, ev)
+            return
+        ev = kindle.ev_read(_keys_fd, 0)
+        if ev is not None:
+            _push_back(_keys_fd, ev)
+            return
+
+
+def _push_back(fd, ev):
+    # 読んでしまった 1 件を処理する（update と同じ扱い）
+    global _raw_x, _raw_y, _raw_down
+    t, c, v = ev
+    if fd == _keys_fd:
+        if t == EV_KEY and v == 1:
+            if c == KEY_PAGEUP:
+                BtnA._pending = True
+            elif c == KEY_PAGEDOWN:
+                BtnC._pending = True
+        return
+    if t == EV_ABS and c == ABS_MT_POSITION_X:
+        _raw_x = v
+    elif t == EV_ABS and c == ABS_MT_POSITION_Y:
+        _raw_y = v
+    elif t == EV_ABS and c == ABS_MT_TRACKING_ID:
+        _raw_down = v >= 0
+    elif t == EV_KEY and c == BTN_TOUCH:
+        _raw_down = v == 1
+    elif t == EV_SYN:
+        _set_touch()
+
+
+def snapshot(path):
+    """今のスプライトを PGM で書く（試験用）。"""
+    with open(path, "wb") as f:
+        f.write(b"P5 540 960 255\n")
+        f.write(_lcd.snapshot())
