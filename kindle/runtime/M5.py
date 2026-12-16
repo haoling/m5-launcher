@@ -241,6 +241,8 @@ def begin():
     else:
         w, h = kindle.fb_open()
     _lcd.init(w, h)
+    if not SIM:
+        kindle.fb_clear(True)  # 余白（左右）に残っている Kindle の画面を消す
     if SIM:
         for p in (os.getenv("M5K_TAPS") or "").split(";"):
             if p:

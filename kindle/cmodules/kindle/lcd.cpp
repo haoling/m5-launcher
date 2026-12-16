@@ -150,13 +150,23 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
     if (oy1 > out_h) oy1 = out_h;
     int ow = ox1 - ox0, oh = oy1 - oy0;
     const uint8_t *src = (const uint8_t *)sp->getBuffer();
+    // fast / fastest（DU / A2）は白黒しか出せないので、M5Paper（M5GFX の IT8951）と同じく
+    // 4x4 のディザで白黒にする。灰色の背景がまるごと白や黒に化けないように。
+    int mode = flash ? 1 : pending_mode;
+    bool bw = mode == 3 || mode == 4;
+    static const int8_t bayer[16] = {-120, 8, -88, 40, 72, -56, 104, -24, -72, 56, -104, 24, 120, -8, 88, -40};
     for (int oy = 0; oy < oh; oy++) {
         int sy = (int)((long)(oy0 + oy) * PH / out_h);
         const uint8_t *row = src + (size_t)sy * PW;
         uint8_t *dst = outbuf + (size_t)oy * ow;
+        const int8_t *bt = &bayer[((oy0 + oy) & 3) << 2];
         for (int ox = 0; ox < ow; ox++) {
             uint8_t v = row[(long)(ox0 + ox) * PW / out_w];
-            dst[ox] = (uint8_t)((v & 0xF0) | (v >> 4));  // 16 階調にそろえる（M5Paper と同じ見え方）
+            if (bw) {
+                dst[ox] = (v + bt[(out_x + ox0 + ox) & 3] / 2 < 128) ? 0x00 : 0xFF;
+            } else {
+                dst[ox] = (uint8_t)((v & 0xF0) | (v >> 4));  // 16 階調にそろえる（M5Paper と同じ見え方）
+            }
         }
     }
     FBInkConfig c = *kindle_fbcfg();
@@ -167,7 +177,7 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_print_raw_data failed (%d)"), rc);
     }
     c.no_refresh = false;
-    c.wfm_mode = wfm_for(flash ? 1 : pending_mode);
+    c.wfm_mode = wfm_for(mode);
     c.is_flashing = flash;
     rc = fbink_refresh(fd, (uint32_t)oy0, (uint32_t)(out_x + ox0), (uint32_t)ow, (uint32_t)oh, &c);
     if (rc < 0) {
