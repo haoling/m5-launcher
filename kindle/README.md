@@ -34,7 +34,7 @@ ssh root@<Kindle の IP> sh /mnt/us/m5kindle/run.sh
 - `M5.Lcd`: C 拡張 `_lcd`（`cmodules/kindle/lcd.cpp`）が、M5GFX のスプライトに Kindle の画面の細かさで描き、FBInk で出す（Oasis は 1.75 倍、左右に 159 ドットの余白。下の「画面の細かさと字体」）
   - startWrite〜endWrite の外で描いたものは、次の `M5.update()` でまとめて出す
   - `gfx.epd_mode` の quality / text / fast / fastest は、FBInk の GC16 / GL16 / DU / A2 になる
-- 入力: タッチ（event9）と、ページ送りボタン（前 = BtnA、次 = BtnC）。BtnB（ダイヤルの押し込み）は無い
+- 入力: タッチ（event9）と、ページ送りボタン（上にある方 = BtnA = 前、下 = BtnC = 次。Oasis は上が KEY_PAGEDOWN）。BtnB（ダイヤルの押し込み）は無い
 - `launcher.gfx` は M5Paper と同じファイル（`device/launcher/gfx.py`）をそのまま入れる。`home()`・`power_off()` は「アプリを終えて Kindle に戻る」
 - `/sd/...` は `/mnt/us/m5kindle/sd/...` に読み替える（`runtime/os.py` と `run_app.py`）
 
