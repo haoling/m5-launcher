@@ -150,24 +150,23 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
     if (oy1 > out_h) oy1 = out_h;
     int ow = ox1 - ox0, oh = oy1 - oy0;
     const uint8_t *src = (const uint8_t *)sp->getBuffer();
-    // fast / fastest（DU / A2）は白黒しか出せないので、M5Paper（M5GFX の IT8951）と同じく
-    // 4x4 のディザで白黒にする。灰色の背景がまるごと白や黒に化けないように。
+    // fast / fastest は DU / A2（白黒だけの速い書き換え）で出す。ただし、出す範囲に灰色が
+    // 1 画素でもあれば、灰色の背景が白に化けないよう GL16（灰色も出せる、ちらつかない）にする。
     int mode = flash ? 1 : pending_mode;
-    bool bw = mode == 3 || mode == 4;
-    static const int8_t bayer[16] = {-120, 8, -88, 40, 72, -56, 104, -24, -72, 56, -104, 24, 120, -8, 88, -40};
+    bool gray = false;
     for (int oy = 0; oy < oh; oy++) {
         int sy = (int)((long)(oy0 + oy) * PH / out_h);
         const uint8_t *row = src + (size_t)sy * PW;
         uint8_t *dst = outbuf + (size_t)oy * ow;
-        const int8_t *bt = &bayer[((oy0 + oy) & 3) << 2];
         for (int ox = 0; ox < ow; ox++) {
             uint8_t v = row[(long)(ox0 + ox) * PW / out_w];
-            if (bw) {
-                dst[ox] = (v + bt[(out_x + ox0 + ox) & 3] / 2 < 128) ? 0x00 : 0xFF;
-            } else {
-                dst[ox] = (uint8_t)((v & 0xF0) | (v >> 4));  // 16 階調にそろえる（M5Paper と同じ見え方）
-            }
+            v = (uint8_t)((v & 0xF0) | (v >> 4));  // 16 階調にそろえる（M5Paper と同じ見え方）
+            gray |= v != 0x00 && v != 0xFF;
+            dst[ox] = v;
         }
+    }
+    if ((mode == 3 || mode == 4) && gray) {
+        mode = 2;
     }
     FBInkConfig c = *kindle_fbcfg();
     c.no_refresh = true;
