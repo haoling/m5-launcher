@@ -5,7 +5,7 @@
 #   M5Paper は描くたびに出すが、Kindle では 1 回にまとめた方が速くちらつかない。
 # 入力: タッチ（M5.Touch）と、ページ送りボタン（BtnA = 前 / BtnC = 次。BtnB は無い）。
 #
-# 環境変数 M5K_SIM=1 で、画面と入力の無い PC（qemu）でも動く（試験用。M5K_TAPS="x,y;x,y" で順に触り、
+# 環境変数 M5K_SIM=1 で、画面と入力の無い PC（qemu）でも動く（試験用。M5K_TAPS="x,y;w5;x,y" で順に触り（w<秒> はその間触らない）、
 # M5K_SHOTS=<ディレクトリ> なら触る前の画面を shotNN.pgm に書く）。
 import os
 import time
@@ -225,6 +225,7 @@ _scale = None  # タッチの座標 → 画面の座標
 _sim_taps = []
 _shot_n = 0
 _sim_idle = 0
+_sim_until = None
 
 
 def _open_input(path):
@@ -243,14 +244,24 @@ def begin():
         w, h = 1264, 1680
     else:
         w, h = kindle.fb_open()
-    _lcd.init(w, h)
+    out_h = _lcd.init(w, h)[2]
     # なめらかな字（noto-<大きさ>.vlw）は runtime/ の隣の fonts/ に置く（同期アプリが取ってくる）
-    _lcd.set_font_dir(os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts"))
+    fdir = os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts")
+    _lcd.set_font_dir(fdir)
+    # 縦書き用の字（noto-<大きさ>v.vlw）があれば、M5.Lcd.FONTS.VerticalJA12 / 16 / 24 として見せる（リーダーの縦書き）
+    for px in (12, 16, 24):
+        try:
+            os.stat("%s/noto-%dv.vlw" % (fdir, (px * out_h * 2 + 960) // 1920))
+            setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
+        except OSError:
+            pass
     if not SIM:
         kindle.fb_clear(True)  # 余白（左右）に残っている Kindle の画面を消す
     if SIM:
         for p in (os.getenv("M5K_TAPS") or "").split(";"):
-            if p:
+            if p.startswith("w"):  # w<秒>: その間は触らない（サーバーの試験など）
+                _sim_taps.append(float(p[1:]))
+            elif p:
                 x, y = p.split(",")
                 _sim_taps.append((int(x), int(y)))
         return
@@ -308,6 +319,14 @@ def update():
             global _shot_n
             _shot_n += 1
             snapshot("%s/shot%02d.pgm" % (shots, _shot_n))
+        if _sim_taps and not isinstance(_sim_taps[0], tuple):
+            global _sim_until
+            if _sim_until is None:
+                _sim_until = time.time() + _sim_taps[0]
+            if time.time() < _sim_until:
+                return
+            _sim_taps.pop(0)
+            _sim_until = None
         if _sim_taps:
             Touch.x, Touch.y = _sim_taps.pop(0)
             Touch.down = True

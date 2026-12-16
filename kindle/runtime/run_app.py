@@ -81,6 +81,11 @@ if APP_ID == "inbox":
     # 送信ページに出す名前（無ければ M5Paper になってしまう）
     _json_file(SD + "/config/inbox.json", lambda d: "name" not in d and d.update(name="Kindle") is None)
 
+# ファイルサーバーは、Kindle の防火壁（iptables）で 80 番を開けておき、終わったら閉じる
+FIREWALL = "iptables %s INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null"
+if APP_ID == "fileserver":
+    os.system(FIREWALL % "-I")
+
 M5.begin()
 code = 0
 try:
@@ -107,6 +112,8 @@ finally:
     except Exception as e:  # noqa: BLE001
         print("flush:", e)
     M5.end()
+    if APP_ID == "fileserver":
+        os.system(FIREWALL % "-D")
     try:
         import kbooks
 

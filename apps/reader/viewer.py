@@ -163,10 +163,12 @@ class Reader:
         self.font = None
         self.rfont = None  # ふりがなのフォント（ふりがなを描けなければ None）
         self.ruby = bool(getattr(book, "ruby", False))  # 本文にふりがながあるか
-        # 縦書きかは本で決まる（変換するときに選ぶ）。縦書き用のフォントを同梱した .m5b だけ
-        self.vertical = getattr(book, "writing", "") == "vertical" and any(
+        # 縦書きかは本で決まる（変換するときに選ぶ）。縦書き用のフォントを同梱した .m5b だけ。
+        # Kindle 版は、縦書き用の内蔵フォント（fonts.BuiltinVertical）を選ぶと縦書きになる（_setup）
+        self.book_vertical = getattr(book, "writing", "") == "vertical" and any(
             isinstance(f, fonts.Vlw) for f in self.opts
         )
+        self.vertical = self.book_vertical
         self.bold = bool(state.get("bold"))
         self.full = True  # 次のページは画面全体をきれいに描き直す（電子ペーパー）
         self.clean = False  # 次のページは画面全体を黒→白で塗り直してから描く（「画面をきれいにする」ボタン）
@@ -195,7 +197,7 @@ class Reader:
                 # 共通フォントが無いときは、わけを出す
                 ui.message(first.error + ["", "内蔵フォントで開きます"])
                 time.sleep(3)
-            self.vertical = False
+            self.book_vertical = False
             self.opts = [fonts.Builtin(size) for size in fonts.BUILTIN_SIZES]
             self._try_font(fonts.pick(self.opts, "builtin:16", 16))
         sec, off = state.position(path)
@@ -212,6 +214,12 @@ class Reader:
 
     def _setup(self):
         s = self.s
+        if isinstance(self.font, fonts.BuiltinVertical):
+            self.vertical = True
+        elif isinstance(self.font, fonts.Builtin):
+            self.vertical = False
+        else:
+            self.vertical = self.book_vertical
         fh = self.font.height()
         gap = max(2, fh * 45 // 100)
         self._setup_ruby()

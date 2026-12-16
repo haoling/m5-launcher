@@ -63,6 +63,35 @@ class Builtin:
         pass
 
 
+class BuiltinVertical(Builtin):
+    """縦書き用の内蔵フォント（Kindle 版だけにある。M5.Lcd.FONTS.VerticalJA12 / 16 / 24）。
+    漢字などを左に 90 度回した字形で、同梱の縦書き用フォントと同じように使う。"""
+
+    def __init__(self, size):
+        super().__init__(size)
+        self.key = "builtinv:%d" % size
+        self.family = "縦書き"
+        self.label = "縦書き %d" % size
+
+    def use(self):
+        global _active
+        if _active is not self:
+            _g().setFont(getattr(gfx_fonts(), "VerticalJA%d" % self.size))
+            _active = self
+
+
+def gfx_fonts():
+    import M5
+
+    return M5.Lcd.FONTS
+
+
+def vertical_builtin_sizes():
+    """縦書き用の内蔵フォントがある大きさ（Kindle 版だけ。ほかは空）"""
+    f = gfx_fonts()
+    return [size for size in BUILTIN_SIZES if getattr(f, "VerticalJA%d" % size, None) is not None]
+
+
 class Vlw:
     def __init__(self, book, index, info):
         self.book = book
@@ -470,6 +499,9 @@ def options(book):
     if not (out and getattr(book, "writing", "") == "vertical"):
         for size in BUILTIN_SIZES:
             out.append(Builtin(size))
+        # 縦書き用の内蔵フォントがあれば（Kindle 版）、それを選ぶと縦書きになる
+        for size in vertical_builtin_sizes():
+            out.append(BuiltinVertical(size))
     return out
 
 
@@ -508,6 +540,12 @@ def pick(opts, key, default_size):
     family = None
     if key and key.startswith("vlw:"):
         family = key.split(":")[1]
+    elif key and key.startswith("builtinv:"):
+        family = "縦書き"
+        try:
+            default_size = int(key.split(":")[1])
+        except ValueError:
+            pass
     elif key and key.startswith("builtin:"):
         family = "内蔵"
         try:
@@ -517,7 +555,7 @@ def pick(opts, key, default_size):
     same = [f for f in opts if f.family == family]
     if not same:
         # 同梱フォントがあればそれを、無ければ内蔵を使う
-        same = [f for f in opts if f.family != "内蔵"] or opts
+        same = [f for f in opts if not isinstance(f, Builtin)] or [f for f in opts if f.family == "内蔵"] or opts
         if same[0].family != "内蔵":
             same = [f for f in same if f.family == same[0].family]
     return min(same, key=lambda f: abs(f.size - default_size))
