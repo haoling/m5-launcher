@@ -41,6 +41,22 @@ import os
 
 PATH = "/sd/config/clock_layouts.json"
 
+# 画面の大きさ（縦向きの幅, 高さ）。M5Paper は 540x960。Kindle の時計セイバーは Oasis の比率に合わせて 720x960 にする
+# （kindle/runtime/clocksaver.py が set_screen で変える）。内蔵の配置は 540x960 で書いてあり、書き出すときに合わせる
+SCREEN = (540, 960)
+
+
+def set_screen(w, h):
+    global SCREEN
+    SCREEN = (w, h)
+    forget()
+
+
+def screen(land):
+    """(幅, 高さ)。land なら横向き。"""
+    w, h = SCREEN
+    return (h, w) if land else (w, h)
+
 # 表示の種類（設定画面の「表示」）と、ファイル名の頭
 STYLES = (("analog", "アナログ"), ("digital", "デジタル"), ("words", "言葉"))
 
@@ -210,8 +226,77 @@ def _str(v):
     return json.dumps(v)
 
 
+def _fit(b):
+    """内蔵の配置（540x960 で書いたもの）を、今の画面（SCREEN）に合わせる。短い辺の向きだけ伸ばす
+    （縦向きなら x と幅、横向きなら y と高さ）。円の半径・字の大きさはそのまま。"""
+    k = SCREEN[0] / 540
+    if k == 1:
+        return b
+    land = b.get("land")
+
+    def p(v):  # 短い辺の向きの位置・長さ
+        return int(v * k + 0.5)
+
+    def at(x, y):
+        return (x, p(y)) if land else (p(x), y)
+
+    out = dict(b)
+    for key in ("dial",):
+        if key in b:
+            x, y, r = b[key]
+            out[key] = at(x, y) + (r,)
+    if "band" in b:
+        x, y, w, h = b["band"]
+        out["band"] = at(x, y) + ((w, p(h)) if land else (p(w), h))
+    if "date" in b:
+        st, x, y, a = b["date"]
+        out["date"] = (st,) + at(x, y) + (a,)
+    if "bat" in b:
+        x, y, a = b["bat"]
+        out["bat"] = at(x, y) + (a,)
+    if "hour" in b:
+        x, y, h, a = b["hour"]
+        out["hour"] = at(x, y) + (h, a)
+    if "ruler" in b:
+        x, y, w, h = b["ruler"]
+        out["ruler"] = at(x, y) + ((w, p(h)) if land else (p(w), h))
+    if "words" in b:
+        x, y, w, h, a, s = b["words"]
+        out["words"] = at(x, y) + ((w, p(h)) if land else (p(w), h)) + (a, s)
+    if isinstance(b.get("wx"), tuple):
+        wx = b["wx"]
+        out["wx"] = at(wx[0], wx[1]) + tuple(wx[2:])
+    return out
+
+
+# Kindle（Oasis）の 720x960 では、伸ばすだけだと余白が広く残る配置の、文字盤を大きくした置き方（_fit の後に上書きする）
+WIDE = {
+    (720, 960): {
+        "center": {"dial": (360, 400, 300), "date": ("big", 360, 740, "c"), "bat": (700, 920, "r")},
+        "date_top": {"dial": (360, 590, 300), "date": ("big", 360, 40, "c"), "bat": (700, 920, "r")},
+        "big": {"dial": (360, 470, 345), "wx": (360, 850, "c")},
+        "landscape": {"dial": (320, 360, 300), "date": ("big", 790, 220, "c"), "bat": (940, 680, "r")},
+        "land_left": {"dial": (640, 360, 300), "date": ("big", 170, 220, "c"), "bat": (20, 680, "l")},
+        "land_big": {"dial": (480, 360, 340)},
+    },
+}
+
+
+def builtin():
+    """今の画面に合わせた内蔵の配置。"""
+    wide = WIDE.get(SCREEN, {})
+    out = []
+    for b in BUILTIN:
+        b = _fit(b)
+        if b["id"] in wide:
+            b = dict(b)
+            b.update(wide[b["id"]])
+        out.append(b)
+    return out
+
+
 def dumps_builtin():
-    return '{"layouts": [\n' + ",\n".join(_dumps_one(_builtin_pairs(b)) for b in BUILTIN) + "\n]}\n"
+    return '{"layouts": [\n' + ",\n".join(_dumps_one(_builtin_pairs(b)) for b in builtin()) + "\n]}\n"
 
 
 def export_builtin(log=None):
@@ -481,7 +566,7 @@ def normalize(raw, kind):
     land = raw.get("land", False)
     if not isinstance(land, bool):
         raise LayoutError("land が true か false ではありません")
-    W, H = (960, 540) if land else (540, 960)
+    W, H = screen(land)
     lay = {"kind": kind, "land": land, "band": None}
     if raw.get("band") is not None:
         p = _Part(raw, "band")

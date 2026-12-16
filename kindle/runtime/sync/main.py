@@ -225,7 +225,13 @@ def sync_apps(repo):
                     pass
         keep[aid] = {"version": a.get("version"), "files": paths}
         icon = base + "/icon.png" if "icon.png" in paths else None
-        book = put_book(PREFIX + aid + ".sh", scriptlet(a.get("name", aid), "exec sh %s/run.sh %s" % (ROOT, aid), icon))
+        kbook = a.get("kindle") or {}
+        if kbook.get("run") == "clocksaver":
+            # 時計は、アプリとしては起動せず、スリープ画面の時計（時計セイバー）のオン・オフにする
+            command = "exec sh %s/clocksaver.sh toggle" % ROOT
+        else:
+            command = "exec sh %s/run.sh %s" % (ROOT, aid)
+        book = put_book(PREFIX + aid + ".sh", scriptlet(kbook.get("name") or a.get("name", aid), command, icon))
         if n or book or aid not in state:
             log.print(("入れました: " if aid not in state else "新しくしました: ") + a.get("name", aid))
         state[aid] = keep[aid]

@@ -664,7 +664,7 @@ def _band(lay, look, x, y, w, h, ox=0, oy=0, g=None):
         _fill_clipped(bx, by, bw, bh, band["color"], *clip)
         if by > 0:
             _fill_clipped(bx, by, bw, 3, line, *clip)  # 下の帯なら上の縁に線
-        elif by + bh < (540 if lay["land"] else 960):
+        elif by + bh < L.screen(lay["land"])[1]:
             _fill_clipped(bx, by + bh - 3, bw, 3, line, *clip)  # 上の帯なら下の縁に線
         if bx > 0:
             _fill_clipped(bx, by, 3, bh, line, *clip)  # 右の帯なら左の縁に線
@@ -872,6 +872,17 @@ _app_dir = None  # ランチャーの中で呼ばれたとき（preload）のア
 _font_bufs = {}  # VLW のパス -> 中身（_font_data）
 _font_paths = {}  # (id, 大きさ) -> VLW のパス（load_fonts で、あるものだけ入れる）
 _canvas = None  # 言葉の欄のキャンバス（使い回す）
+# 字体（fonts.json と VLW）の置き場。None ならアプリの fonts/。Kindle の時計セイバーは、Kindle の細かさで作った
+# 字体の置き場にする（kindle/runtime/clocksaver.py）
+FONT_DIR = None
+FONT_SCALE = 1  # その字体が論理座標の 1 ドットを何ドットとして作ってあるか（Kindle 用は 1.75）
+
+
+def _fonts_dir():
+    if FONT_DIR:
+        return FONT_DIR
+    base = _base_dir()
+    return base + "/fonts" if base else "fonts"
 
 
 def font_list_builtin():
@@ -886,8 +897,7 @@ def font_list():
 
         _font_list = font_list_builtin()
         try:
-            base = _base_dir()
-            with open(base + "/fonts/fonts.json" if base else "fonts/fonts.json") as fp:
+            with open(_fonts_dir() + "/fonts.json") as fp:
                 for it in json.load(fp)["fonts"]:
                     _font_list.append((it["id"], it["name"], it["sizes"]))
                     for size, px in zip(it["sizes"], it.get("halo") or ()):
@@ -924,7 +934,7 @@ def load_fonts(cfg):
         return
     # M5GFX はパスに "flash" があれば内蔵フラッシュ、"sd" があれば microSD として開くので、
     # 相対パスではなく、アプリのフォルダからのパスにする
-    base = (_base_dir() or "/sd/apps/clock") + "/fonts/"
+    base = (FONT_DIR or (_base_dir() or "/sd/apps/clock") + "/fonts") + "/"
     for size in _font_sizes(fid):
         path = "%s%s-%d.vlw" % (base, fid, size)
         try:
@@ -1016,8 +1026,10 @@ def _halo_dx(hbuf, line, px):
     """
     if not line or hbuf is None:
         return 0
+    k = FONT_SCALE  # VLW の中の数はそのドット数なので、論理座標に戻す
+    pxh = round(px * k)
     dh = _vlw_dx(hbuf, ord(line[0]))
-    return max(0, -(dh + px)) - max(0, -dh)
+    return round((max(0, -(dh + pxh)) - max(0, -dh)) / k)
 
 
 def _warm_get(path):
@@ -1310,7 +1322,7 @@ def prepare_quick_bg(f, look):
     path, scale = _quick_source(look.image, f.lay["land"])
     if path is None:
         return
-    w, h = (960, 540) if f.lay["land"] else (540, 960)
+    w, h = L.screen(f.lay["land"])
     w //= QUICK_BG_DIV
     h //= QUICK_BG_DIV
     g = None
@@ -1346,7 +1358,7 @@ def prepare_quick_screen(f, look):
     path, scale = _quick_source(look.image, f.lay["land"])
     if path is None:
         return False
-    W, H = (960, 540) if f.lay["land"] else (540, 960)
+    W, H = L.screen(f.lay["land"])
     w, h = W // QUICK_BG_DIV, H // QUICK_BG_DIV
     g = b = None
     try:

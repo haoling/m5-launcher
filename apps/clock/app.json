@@ -1,9 +1,14 @@
 {
   "name": "時計",
   "description": "アナログ時計（5 分ごとに描き直して電源を切る）",
-  "version": 11,
+  "version": 12,
   "devices": [
-    "paper"
+    "paper",
+    "kindle"
   ],
-  "order": 20
+  "order": 20,
+  "kindle": {
+    "name": "時計セイバー（オン・オフ）",
+    "run": "clocksaver"
+  }
 }
