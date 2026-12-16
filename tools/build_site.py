@@ -14,6 +14,8 @@
   device/files.json         ランチャー（/flash に入るファイル）の一覧（端末の初回起動・アプリ同期・
                             書き込みページの「ランチャーを更新」が使う）
   device/...                ランチャーと内蔵アプリのファイル（/flash からの相対パス。.py と .mpy の両方）
+  kindle/files.txt          Kindle の実行環境（/mnt/us/m5kindle/）の一覧。1 行に「sha256 大きさ パス」
+  kindle/...                その中身（--kindle-bin の micropython、run.sh、runtime/）と install.sh（初回用）
 
 使い方:
   python3 tools/build_site.py --firmware-dir build/firmware --fonts-dir build/shared-fonts --out _site
@@ -42,6 +44,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DEVICES = {
     "core2": {"label": "M5Core2", "chip": "ESP32"},
     "paper": {"label": "M5Paper", "chip": "ESP32"},
+    # 脱獄した Kindle（kindle/）。ファームは無く、実行環境は kindle/ に置く（build_kindle）
+    "kindle": {"label": "Kindle", "chip": None, "firmware": False},
 }
 # 端末側でそのまま URL やパスに使うので、ファイル名は ASCII に限る
 SAFE_PATH = re.compile(r"^[A-Za-z0-9._\-/]+$")
@@ -214,6 +218,8 @@ def build_device(out, version, mpy_cross):
 def build_firmware(out, fw_dir, version):
     info = {"version": version, "devices": {}}
     for dev, d in DEVICES.items():
+        if d.get("firmware") is False:
+            continue
         src = fw_dir / f"{dev}.bin" if fw_dir else None
         if not src or not src.exists():
             print(f"firmware: {dev} なし")
@@ -226,6 +232,32 @@ def build_firmware(out, fw_dir, version):
         print(f"firmware: {dev} {src.stat().st_size} bytes")
     (out / "firmware").mkdir(parents=True, exist_ok=True)
     (out / "firmware" / "info.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
+
+
+def build_kindle(out, kindle_bin):
+    """Kindle の実行環境（kindle/ 以下）を並べる。アプリは apps/ のもの（devices に kindle）を同期アプリが入れる。"""
+    if not kindle_bin or not kindle_bin.exists():
+        print("kindle: なし（kindle/build.sh で micropython を作って --kindle-bin に渡す）")
+        return
+    k = ROOT / "kindle"
+    files = [("micropython", kindle_bin), ("run.sh", k / "runtime" / "run.sh")]
+    for p in sorted((k / "runtime").rglob("*")):
+        if p.is_file() and p.suffix == ".py" and not any(part in SKIP for part in p.parts):
+            files.append(("runtime/" + p.relative_to(k / "runtime").as_posix(), p))
+    # 描画の小物は M5Paper と同じもの。同期アプリの本の表紙は M5 の同期アプリと同じ絵
+    files.append(("runtime/launcher/gfx.py", ROOT / "device" / "launcher" / "gfx.py"))
+    files.append(("runtime/sync/icon.png", ROOT / "apps" / "sync" / "icon.png"))
+    dest = out / "kindle"
+    lines = []
+    for rel, src in files:
+        if not SAFE_PATH.match(rel):
+            fail(f"ファイル名は ASCII にしてください: {rel}")
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest / rel)
+        lines.append(f"{sha256(src)} {src.stat().st_size} {rel}")
+    (dest / "files.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    shutil.copy2(k / "install.sh", dest / "install.sh")
+    print(f"kindle: {len(lines)} files")
 
 
 def build_fonts(out, fonts_dir):
@@ -242,6 +274,7 @@ def main():
     ap.add_argument("--out", default="_site")
     ap.add_argument("--firmware-dir", help="core2.bin / paper.bin を置いたディレクトリ")
     ap.add_argument("--fonts-dir", help="tools/make_shared_fonts.py の出力（共通フォントと Noto）")
+    ap.add_argument("--kindle-bin", help="kindle/build.sh で作った micropython（Kindle 用）")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--mpy-cross", default="mpy-cross", help="mpy-cross のコマンド")
     ap.add_argument("--no-mpy", action="store_true", help=".mpy を作らず .py だけを配る")
@@ -259,6 +292,7 @@ def main():
     build_device(out, args.version, mpy_cross)
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
     build_fonts(out, Path(args.fonts_dir) if args.fonts_dir else None)
+    build_kindle(out, Path(args.kindle_bin) if args.kindle_bin else None)
 
 
 if __name__ == "__main__":
