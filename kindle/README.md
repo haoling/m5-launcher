@@ -29,7 +29,7 @@ ssh root@<Kindle の IP> sh /mnt/us/m5kindle/run.sh
 
 ## M5Paper 用のアプリを動かす
 
-`runtime/` が、アプリから見える `M5` と `launcher` の代わりです。アプリの `main.py` は書き換えずに動きます（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャックで確認）。
+`runtime/` が、アプリから見える `M5` と `launcher` の代わりです。アプリの `main.py` は書き換えずに動きます（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く）で確認）。
 
 - `M5.Lcd`: C 拡張 `_lcd`（`cmodules/kindle/lcd.cpp`）が、M5GFX のスプライトに Kindle の画面の細かさで描き、FBInk で出す（Oasis は 1.75 倍、左右に 159 ドットの余白。下の「画面の細かさと字体」）
   - startWrite〜endWrite の外で描いたものは、次の `M5.update()` でまとめて出す
@@ -52,7 +52,7 @@ PC（qemu-arm）でも、画面と入力の無い試験用の動き方で動か�
 
 Kindle では独自のランチャーを持たず、Kindle の本棚をランチャーにします。アプリ 1 本ごとに「本」（スクリプトレット `/mnt/us/documents/m5k_<id>.sh`）を置き、開くとそのアプリが起動します。
 
-- 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック）
+- 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く））
 - 実行環境は Pages の `kindle/` に載せる（CI の `kindle` ジョブが `build.sh` で micropython を作り、`tools/build_site.py --kindle-bin` が `kindle/files.txt` と中身を並べる）
 - 同期アプリは `runtime/sync/main.py`（`sh run.sh sync`、本棚では「M5 アプリの同期」）。実行環境を新しくし、アプリを入れ替え、本を並べる。消えたアプリはファイルと本を消す（進み具合 `sd/` は残す）。取ってくるのは Kindle の `curl`（静的リンクの micropython は HTTPS と名前解決ができないため）
 - 配信元は `sd/config/kindle.json` の `{"repo": "https://<user>.github.io/<repo>/"}` で変えられる
