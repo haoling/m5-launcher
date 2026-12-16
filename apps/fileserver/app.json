@@ -2,6 +2,6 @@
   "name": "ファイルサーバー",
   "description": "Wi-Fi で microSD のファイルを出し入れ",
   "version": 4,
-  "devices": ["core2", "paper"],
+  "devices": ["core2", "paper", "kindle"],
   "order": 30
 }

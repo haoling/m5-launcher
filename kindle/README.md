@@ -75,3 +75,8 @@ DejaVu は近い大きさのものを伸び縮みさせて使う。
 
 - 受け取り箱（`apps/inbox`）も Kindle で動く。通信は `runtime/requests.py`（Kindle の curl に頼む）、Wi-Fi は Kindle 本体に任せる（`runtime/network.py`）。送信ページに出す名前は「Kindle」
 - `sd/books/` にある本（EPUB・テキスト・.m5b）は、アプリを終えるたびに `runtime/kbooks.py` が本棚に 1 冊ずつ並べる（`/mnt/us/documents/m5kb_<目印>.sh`）。開くと `sh run.sh reader /sd/books/…` でリーダーがその本を開く。無くなった本は本棚からも消す
+
+## ファイルサーバー
+
+`apps/fileserver` も Kindle で動く。開いている間だけ Kindle の防火壁（iptables）で 80 番を開け、終わったら閉じる（`run_app.py`）。
+画面に出る IP は `wlan0` から読む（`runtime/network.py`）。読み書きできるのは `m5kindle/sd/` の中（本は `/books` に置く）。

@@ -53,7 +53,9 @@ def chdir(p):
 
 getcwd = _os.getcwd
 getenv = _os.getenv
-statvfs = getattr(_os, "statvfs", None)
+def statvfs(p):
+    return _os.statvfs(_sd(p))
+
 sync = getattr(_os, "sync", lambda: None)
 urandom = _os.urandom
 system = getattr(_os, "system", None)
