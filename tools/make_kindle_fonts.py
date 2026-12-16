@@ -9,7 +9,10 @@ efont（日本語の点の字、12 / 16 / 24 ドット）を選んだとき、�
 
 - 書体と作り方はリーダーの共通フォントと同じ（tools/make_shared_fonts.py の static_font、
   tools/m5book-convert.py の make_vlw）
-- 入れる字: ASCII と JIS X 0208 の全部（第2水準の漢字まで）と、CP932 の NEC 特殊文字（①など）
+- 入れる字: ASCII と JIS X 0208 の全部（第2水準の漢字まで）と、CP932 の NEC 特殊文字（①など）、
+  それに EPUB によく出る字（いろいろな空白・ラテン文字の記号・矢印・囲み数字・半角カナなど。EXTRA）のうち
+  Noto Sans JP にあるもの。Noto に無い空白（細い空白・幅の無い空白など。BLANKS）は何も描かない字として足す。
+  字体に無い字は M5GFX が四角い枠で描いてしまうため
 
 出力: noto-<大きさ>.vlw と縦書き用の noto-<大きさ>v.vlw（漢字などを左に 90 度回した字形。リーダーの縦書き。tools/build_site.py --kindle-fonts で Pages の kindle/fonts/ に入れ、
 Kindle の同期アプリが /mnt/us/m5kindle/fonts/ に取ってくる）と OFL.txt
@@ -17,10 +20,41 @@ Kindle の同期アプリが /mnt/us/m5kindle/fonts/ に取ってくる）と OF
 
 import argparse
 import importlib.util
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SIZES = (21, 28, 42)  # efont 12 / 16 / 24 の 1.75 倍
+EXTRA = (
+    (0x00A0, 0x024F),  # ノーブレークスペース・ラテン文字（é など）
+    (0x2000, 0x206F),  # いろいろな空白（全角の半分・細い空白・幅の無い空白）・ダッシュ・引用符
+    (0x2100, 0x21FF),  # 文字のような記号・数字の形・矢印
+    (0x2460, 0x24FF),  # 囲み数字
+    (0x2500, 0x27BF),  # 罫線・図形・記号
+    (0x3000, 0x303F),  # 和文の記号
+    (0xFE30, 0xFE4F),  # 縦書きの記号
+    (0xFF00, 0xFFEF),  # 全角・半角（半角カナ）
+    (0xFEFF, 0xFEFF),  # 幅の無いノーブレークスペース
+)
+# Noto Sans JP に無い空白（細い空白 U+2009、幅の無い空白 U+200B など）。何も描かない字として足す。
+# 値は送り幅（字の大きさに対する割合）
+BLANKS = {
+    0x2000: 1 / 2, 0x2001: 1, 0x2002: 1 / 2, 0x2003: 1, 0x2004: 1 / 3, 0x2005: 1 / 4,
+    0x2006: 1 / 6, 0x2007: 1 / 2, 0x2008: 1 / 4, 0x2009: 1 / 5, 0x200A: 1 / 10,
+    0x200B: 0, 0x200C: 0, 0x200D: 0, 0x200E: 0, 0x200F: 0, 0x2028: 0, 0x2029: 0,
+    0x202F: 1 / 5, 0x205F: 2 / 9, 0x2060: 0, 0xFEFF: 0,
+}
+
+
+def add_blanks(data, size, codes):
+    """VLW に何も描かない字を足す（M5GFX は字コードの順に探すので並べ直す）"""
+    n = struct.unpack(">i", data[:4])[0]
+    rows = [data[24 + 28 * i:52 + 28 * i] for i in range(n)]
+    for code in codes:
+        rows.append(struct.pack(">7i", code, 0, 0, round(size * BLANKS[code]), 0, 0, 0))
+    # 大きさ 0 の字は字形の並びに何も足さないので、表だけ並べ直せばよい
+    rows.sort(key=lambda r: struct.unpack(">i", r[:4])[0])
+    return struct.pack(">i", len(rows)) + data[4:24] + b"".join(rows) + data[24 + 28 * n:]
 
 
 def load(name, file):
@@ -54,13 +88,18 @@ def main():
     shared = load("make_shared_fonts", "make_shared_fonts.py")
     conv = shared.convert_module()
     ttf, _ = shared.static_font("notosansjp/NotoSansJP[wght].ttf", "NotoSansJP")
-    codes = sorted(jis_codes())
+    from fontTools.ttLib import TTFont
+
+    have = set(TTFont(str(ttf)).getBestCmap())
+    extra = {c for a, b in EXTRA for c in range(a, b + 1) if c in have}
+    codes = sorted(jis_codes() | extra)
+    blanks = sorted(set(BLANKS) - set(codes))
     for size in SIZES:
         for vertical in (False, True):
-            data = conv.make_vlw(codes, [str(ttf)], size, vertical)
+            data = add_blanks(conv.make_vlw(codes, [str(ttf)], size, vertical), size, blanks)
             name = f"noto-{size}{'v' if vertical else ''}.vlw"
             (args.out / name).write_bytes(data)
-            print(f"{name}: {len(codes)} 字 {len(data) // 1024} KB", flush=True)
+            print(f"{name}: {len(codes) + len(blanks)} 字 {len(data) // 1024} KB", flush=True)
     (args.out / "OFL.txt").write_bytes(shared.fetch(shared.LICENSE).read_bytes())
 
 
