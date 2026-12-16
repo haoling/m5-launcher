@@ -1,17 +1,21 @@
 # Kindle で M5Paper 用のアプリ（apps/<id>/main.py）を動かす。
 #
-#   micropython run_app.py <アプリのディレクトリ> [<データの置き場>]
+#   micropython run_app.py <アプリのディレクトリ> [<データの置き場> [<開くもの>]]
 #
 # - アプリのディレクトリに移って main.py を実行する（M5Paper と同じく、相対パスはアプリのディレクトリ）
 # - /sd/... は <データの置き場>（既定は /mnt/us/m5kindle/sd）に読み替える（進み具合の保存など）
-# - 終わったら（例外でも）入力と画面を手放す
+# - <開くもの> を渡すと、アプリにそれを開かせる（今はリーダーだけ: 本のパス /sd/books/…）
+# - 終わったら（例外でも）入力と画面を手放し、本棚の本（kbooks）を並べ直す
 import builtins
 import os
 import sys
 
 APP = sys.argv[1].rstrip("/")
 SD = (sys.argv[2] if len(sys.argv) > 2 else "/mnt/us/m5kindle/sd").rstrip("/")
+OPEN = sys.argv[3] if len(sys.argv) > 3 else None
 HERE = __file__.rsplit("/", 1)[0] if "/" in __file__ else "."
+if not HERE.startswith("/"):
+    HERE = (os.getcwd() + "/" + HERE).replace("/./", "/").rstrip("/.")
 
 
 def sd(path):
@@ -48,6 +52,35 @@ try:
 except OSError:
     pass
 
+APP_ID = APP.rsplit("/", 1)[-1]
+
+
+def _json_file(path, update):
+    import json
+
+    try:
+        with _open(path) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    if update(d):
+        with _open(path + ".new", "w") as f:
+            json.dump(d, f)
+        os.rename(path + ".new", path)
+
+
+if OPEN and APP_ID == "reader":
+    # リーダーは、前に開いていた本（reader.json の last）を続きから開く
+    def _reader(d):
+        d["open"] = True
+        d["last"] = OPEN
+        return True
+
+    _json_file(SD + "/config/reader.json", _reader)
+if APP_ID == "inbox":
+    # 送信ページに出す名前（無ければ M5Paper になってしまう）
+    _json_file(SD + "/config/inbox.json", lambda d: "name" not in d and d.update(name="Kindle") is None)
+
 M5.begin()
 code = 0
 try:
@@ -74,4 +107,10 @@ finally:
     except Exception as e:  # noqa: BLE001
         print("flush:", e)
     M5.end()
+    try:
+        import kbooks
+
+        kbooks.update(HERE.rsplit("/", 1)[0] if "/" in HERE else "..", SD)
+    except Exception as e:  # noqa: BLE001
+        print("kbooks:", e)
 sys.exit(code)

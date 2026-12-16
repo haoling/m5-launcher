@@ -521,6 +521,17 @@ static mp_obj_t l_draw_image(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_image_obj, 9, 9, l_draw_image);
 
+// draw_qr(text, x, y, w): QR コード（M5.Lcd.drawQR）
+static mp_obj_t l_draw_qr(size_t n_args, const mp_obj_t *args) {
+    need();
+    const char *t = mp_obj_str_get_str(args[0]);
+    int x = I(args[1]), y = I(args[2]), w = I(args[3]);
+    sp->qrcode(t, sc(x), sc(y), sc(x + w) - sc(x), 1);
+    mark(x, y, w, w);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_qr_obj, 4, 4, l_draw_qr);
+
 // snapshot() -> (w, h, bytes): スプライトの中身（回転なし、8 ビット）。試験で画面を画像にするのに使う
 static mp_obj_t l_snapshot(void) {
     need();
@@ -560,6 +571,7 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_fill_triangle), MP_ROM_PTR(&l_fill_triangle_obj)},
     {MP_ROM_QSTR(MP_QSTR_circle), MP_ROM_PTR(&l_circle_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_image), MP_ROM_PTR(&l_draw_image_obj)},
+    {MP_ROM_QSTR(MP_QSTR_draw_qr), MP_ROM_PTR(&l_draw_qr_obj)},
     {MP_ROM_QSTR(MP_QSTR_snapshot), MP_ROM_PTR(&l_snapshot_obj)},
     {MP_ROM_QSTR(MP_QSTR_clear_dirty), MP_ROM_PTR(&l_clear_dirty_obj)},
 };

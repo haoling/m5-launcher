@@ -70,3 +70,8 @@ curl -fsSL -o /tmp/install.sh https://haoling.github.io/m5-launcher/kindle/insta
 線・枠は論理座標の 1 ドットの太さ（2 ドット）、字は efont の代わりに Noto Sans JP のなめらかな字（`fonts/noto-21|28|42.vlw`、
 `tools/make_kindle_fonts.py` で作る、JIS X 0208 の全部）で描く。字の幅・高さは論理座標で返す。字体が無ければ efont を拡大して描く。
 DejaVu は近い大きさのものを伸び縮みさせて使う。
+
+## 受け取り箱と本棚の本
+
+- 受け取り箱（`apps/inbox`）も Kindle で動く。通信は `runtime/requests.py`（Kindle の curl に頼む）、Wi-Fi は Kindle 本体に任せる（`runtime/network.py`）。送信ページに出す名前は「Kindle」
+- `sd/books/` にある本（EPUB・テキスト・.m5b）は、アプリを終えるたびに `runtime/kbooks.py` が本棚に 1 冊ずつ並べる（`/mnt/us/documents/m5kb_<目印>.sh`）。開くと `sh run.sh reader /sd/books/…` でリーダーがその本を開く。無くなった本は本棚からも消す

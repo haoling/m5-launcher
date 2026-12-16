@@ -245,8 +245,9 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
     for p in sorted((k / "runtime").rglob("*")):
         if p.is_file() and p.suffix == ".py" and not any(part in SKIP for part in p.parts):
             files.append(("runtime/" + p.relative_to(k / "runtime").as_posix(), p))
-    # 描画の小物は M5Paper と同じもの。同期アプリの本の表紙は M5 の同期アプリと同じ絵
+    # 描画の小物と文字を順に出す画面は M5Paper と同じもの。同期アプリの本の表紙は M5 の同期アプリと同じ絵
     files.append(("runtime/launcher/gfx.py", ROOT / "device" / "launcher" / "gfx.py"))
+    files.append(("runtime/launcher/console.py", ROOT / "device" / "launcher" / "console.py"))
     files.append(("runtime/sync/icon.png", ROOT / "apps" / "sync" / "icon.png"))
     # なめらかな字（tools/make_kindle_fonts.py）。無ければ Kindle は点の字を拡大して描く
     if kindle_fonts and kindle_fonts.is_dir():

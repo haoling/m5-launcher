@@ -150,6 +150,9 @@ class _Lcd:
             sy = sx
         return _lcd.draw_image(img, x, y, max_w, max_h, off_x, off_y, float(sx), float(sy))
 
+    def drawQR(self, text, x=0, y=0, w=0, *_):
+        _lcd.draw_qr(text, x, y, w or min(self.width(), self.height()))
+
     def drawPng(self, img, x=0, y=0, *a):
         return self.drawImage(img, x, y, *a)
 
