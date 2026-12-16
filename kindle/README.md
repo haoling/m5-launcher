@@ -47,3 +47,18 @@ kindle/package.sh m5kindle.tar.gz hashi futoshiki
 PC（qemu-arm）でも、画面と入力の無い試験用の動き方で動かせる（`M5K_SIM=1`、`M5K_TAPS="x,y;x,y"` で触り、`M5K_SHOTS=<dir>` に画面を PGM で書く。`runtime/M5.py` の先頭を参照）。
 
 注意: jobman（脱獄のジョブ管理）が動いていると、タッチを専有できず（EBUSY）、触っても届かない。
+
+## 配り方と同期（本棚から起動する）
+
+Kindle では独自のランチャーを持たず、Kindle の本棚をランチャーにします。アプリ 1 本ごとに「本」（スクリプトレット `/mnt/us/documents/m5k_<id>.sh`）を置き、開くとそのアプリが起動します。
+
+- 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル）
+- 実行環境は Pages の `kindle/` に載せる（CI の `kindle` ジョブが `build.sh` で micropython を作り、`tools/build_site.py --kindle-bin` が `kindle/files.txt` と中身を並べる）
+- 同期アプリは `runtime/sync/main.py`（`sh run.sh sync`、本棚では「M5 アプリの同期」）。実行環境を新しくし、アプリを入れ替え、本を並べる。消えたアプリはファイルと本を消す（進み具合 `sd/` は残す）。取ってくるのは Kindle の `curl`（静的リンクの micropython は HTTPS と名前解決ができないため）
+- 配信元は `sd/config/kindle.json` の `{"repo": "https://<user>.github.io/<repo>/"}` で変えられる
+
+初回だけ、SSH で次を実行します（実行環境を `/mnt/us/m5kindle/` に入れて、同期アプリを起動する）。
+
+```sh
+curl -fsSL https://haoling.github.io/m5-launcher/kindle/install.sh | sh
+```

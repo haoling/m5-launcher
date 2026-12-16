@@ -96,8 +96,34 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # Kindle の実行環境（MicroPython unix 版＋M5GFX＋FBInk、armhf 静的リンク）。kindle/ が変わったときだけ作り直す
+  kindle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache micropython
+        id: kindle-cache
+        uses: actions/cache@v4
+        with:
+          path: kindle/.build/out/micropython
+          key: kindle-mp-${{ hashFiles('kindle/build.sh', 'kindle/cmodules/**') }}
+
+      - name: Build micropython
+        if: steps.kindle-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
+          kindle/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kindle-micropython
+          path: kindle/.build/out/micropython
+          if-no-files-found: error
+
   site:
-    needs: firmware
+    needs: [firmware, kindle]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -135,11 +161,17 @@ jobs:
           path: build/firmware
           merge-multiple: true
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: kindle-micropython
+          path: build/kindle
+
       - name: Build site
         run: |
           python3 tools/build_site.py \
             --firmware-dir build/firmware \
             --fonts-dir build/shared-fonts \
+            --kindle-bin build/kindle/micropython \
             --version "uiflow-$(cat firmware/uiflow-version.txt)+$(git rev-parse --short HEAD)" \
             --out _site
 
@@ -152,6 +184,7 @@ jobs:
           path: |
             _site/apps
             _site/device
+            _site/kindle
           retention-days: 14
           if-no-files-found: error
 

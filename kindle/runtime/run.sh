@@ -1,9 +1,13 @@
 #!/bin/sh
 # Kindle 本体の画面を一時停止して M5Paper 用のアプリを動かし、終わったら（異常終了でも）元に戻す。
 #   sh /mnt/us/m5kindle/run.sh hashi
+#   sh /mnt/us/m5kindle/run.sh sync    （同期アプリ: runtime/sync）
 # KOReader の platform/kindle/koreader.sh の既定（本体を止めない方式）と同じやり方。
 DIR=$(cd "$(dirname "$0")" && pwd)
 APP=${1:?usage: run.sh <app id>}
+APPDIR=$DIR/apps/$APP
+[ "$APP" = sync ] && APPDIR=$DIR/runtime/sync   # 同期アプリは実行環境に入っている
+[ -f "$APPDIR/main.py" ] || { echo "no app: $APP" >&2; exit 1; }
 
 DUMP=/var/tmp/m5kindle-fb.dump
 
@@ -27,4 +31,4 @@ killall -STOP awesome
 usleep 250000
 
 cd "$DIR" || exit 1
-"$DIR/micropython" -X heapsize=32M "$DIR/runtime/run_app.py" "$DIR/apps/$APP" "$DIR/sd" 2>&1 | tee "$DIR/last.log"
+"$DIR/micropython" -X heapsize=32M "$DIR/runtime/run_app.py" "$APPDIR" "$DIR/sd" 2>&1 | tee "$DIR/last.log"
