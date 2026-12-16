@@ -244,9 +244,17 @@ def begin():
         w, h = 1264, 1680
     else:
         w, h = kindle.fb_open()
-    _lcd.init(w, h)
+    out_h = _lcd.init(w, h)[2]
     # なめらかな字（noto-<大きさ>.vlw）は runtime/ の隣の fonts/ に置く（同期アプリが取ってくる）
-    _lcd.set_font_dir(os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts"))
+    fdir = os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts")
+    _lcd.set_font_dir(fdir)
+    # 縦書き用の字（noto-<大きさ>v.vlw）があれば、M5.Lcd.FONTS.VerticalJA12 / 16 / 24 として見せる（リーダーの縦書き）
+    for px in (12, 16, 24):
+        try:
+            os.stat("%s/noto-%dv.vlw" % (fdir, (px * out_h * 2 + 960) // 1920))
+            setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
+        except OSError:
+            pass
     if not SIM:
         kindle.fb_clear(True)  # 余白（左右）に残っている Kindle の画面を消す
     if SIM:

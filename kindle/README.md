@@ -68,7 +68,7 @@ curl -fsSL -o /tmp/install.sh https://haoling.github.io/m5-launcher/kindle/insta
 
 スプライトは Kindle の画面に合わせた大きさ（Oasis は 945x1680）で持ち、アプリの座標（540x960）を中で 1.75 倍して描く。
 線・枠は論理座標の 1 ドットの太さ（2 ドット）、字は efont の代わりに Noto Sans JP のなめらかな字（`fonts/noto-21|28|42.vlw`、
-`tools/make_kindle_fonts.py` で作る、JIS X 0208 の全部）で描く。字の幅・高さは論理座標で返す。字体が無ければ efont を拡大して描く。
+`tools/make_kindle_fonts.py` で作る、JIS X 0208 の全部）で描く。縦書き用の `noto-<大きさ>v.vlw` があれば `M5.Lcd.FONTS.VerticalJA12/16/24`（番号 2000 + 大きさ）として見せ、リーダーは「縦書き」のフォントを選ぶと縦書きになる。字の幅・高さは論理座標で返す。字体が無ければ efont を拡大して描く。
 DejaVu は近い大きさのものを伸び縮みさせて使う。
 
 ## 受け取り箱と本棚の本

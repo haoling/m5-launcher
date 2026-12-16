@@ -47,7 +47,8 @@ int fb_w = 0, fb_h = 0;
 uint8_t *outbuf = nullptr;
 
 // --- 字体
-// 番号: 12 / 16 / 24 は efont 日本語、1000 + 大きさは DejaVu（M5.Lcd.FONTS.DejaVu24 など）。
+// 番号: 12 / 16 / 24 は efont 日本語、1000 + 大きさは DejaVu（M5.Lcd.FONTS.DejaVu24 など）、
+// 2000 + 大きさは縦書き用（M5.Lcd.FONTS.VerticalJA24 など。漢字などを左に 90 度回した字形。リーダーが使う）。
 // 論理座標での大きさ（幅・高さ）は元の字体で測り、スプライトには拡大した大きさの字で描く。
 struct Face {
     const lgfx::IFont *logical;  // 元の字体（論理座標での高さに使う）
@@ -58,21 +59,23 @@ struct Face {
 char font_dir[256] = "";
 struct Vlw {
     int size;
+    bool vertical;
     lgfx::VLWfont font;
     lgfx::PointerWrapper data;
     uint8_t *buf = nullptr;
     bool tried = false;
 };
-Vlw vlw[3] = {{21, {}, {}}, {28, {}, {}}, {42, {}, {}}};
+Vlw vlw[6] = {{21, false, {}, {}}, {28, false, {}, {}}, {42, false, {}, {}},
+              {21, true, {}, {}}, {28, true, {}, {}}, {42, true, {}, {}}};
 
 // なめらかな字（noto-<大きさ>.vlw）を、初めて使うときに読み込む。無ければ nullptr
-const lgfx::IFont *load_vlw(int size) {
+const lgfx::IFont *load_vlw(int size, bool vertical = false) {
     for (auto &v : vlw) {
-        if (v.size != size) continue;
+        if (v.size != size || v.vertical != vertical) continue;
         if (!v.tried) {
             v.tried = true;
             char path[300];
-            snprintf(path, sizeof(path), "%s/noto-%d.vlw", font_dir, size);
+            snprintf(path, sizeof(path), "%s/noto-%d%s.vlw", font_dir, size, vertical ? "v" : "");
             FILE *f = font_dir[0] ? fopen(path, "rb") : nullptr;
             if (f) {
                 fseek(f, 0, SEEK_END);
@@ -110,6 +113,8 @@ const lgfx::IFont *dejavu(int size) {
 }
 
 Face face_for(int id) {
+    bool vertical = id >= 2000;
+    if (vertical) id -= 2000;
     if (id >= 1000) {
         // DejaVu: 拡大した大きさにいちばん近いものを、さらに少し伸び縮みさせて使う
         static const int sizes[] = {9, 12, 18, 24, 40, 56, 72};
@@ -125,7 +130,7 @@ Face face_for(int id) {
                          : id == 16 ? (const lgfx::IFont *)&fonts::efontJA_16
                                     : (const lgfx::IFont *)&fonts::efontJA_24;
     int px = id == 12 ? 12 : (id == 16 ? 16 : 24);
-    const lgfx::IFont *v = load_vlw((int)lroundf(px * S));
+    const lgfx::IFont *v = load_vlw((int)lroundf(px * S), vertical);
     if (v) return {e, v, 1.0f};
     return {e, e, S};  // なめらかな字が無いときは、点の字をそのまま拡大する
 }
