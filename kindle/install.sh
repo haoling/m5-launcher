@@ -1,6 +1,7 @@
 #!/bin/sh
 # Kindle に M5 アプリの実行環境を入れる（初回だけ。2 回目からは本棚の「M5 アプリの同期」を開く）。
-#   curl -fsSL https://haoling.github.io/m5-launcher/kindle/install.sh | sh
+#   curl -fsSL -o /tmp/install.sh https://haoling.github.io/m5-launcher/kindle/install.sh && sh /tmp/install.sh
+#   （curl … | sh とパイプで渡すと、Kindle では止まる）
 # 実行環境を /mnt/us/m5kindle/ に入れてから同期アプリを起動し、Kindle 向けのアプリを本棚に並べる。
 # 配信元を変えるときは M5K_REPO=https://<user>.github.io/<repo>/ を付ける。
 set -eu
