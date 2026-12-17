@@ -482,7 +482,8 @@ _accel_t = 0
 # スリープ（スクリーンセーバー）から戻ったら、画面全体を出し直す。Kindle の絵（スクリーンセーバーや時計セイバー）が
 # 上に残っているため。run.sh が powerd の outOfScreenSaver を待ち、来るたびにこのファイルに時刻を書く
 WAKE = "/var/tmp/m5k-wake"
-WAKE_DELAY = 1000  # 起きてから描き直すまで（ms）。Kindle が起きたときに描くものより後にする
+WAKE_DELAY = 300  # 起きてから描き直すまで（ms）。Kindle が起きたときに描くものより後にする
+WAKE_LOG = "/var/tmp/m5k-wake.log"  # 起きてから描き直すまでの時間を測る（/proc/uptime の秒。run.sh も書く）
 _wake_seen = None
 _wake_at = None
 
@@ -500,9 +501,21 @@ def _check_wake(now):
     elif t and t != _wake_seen:
         _wake_seen = t
         _wake_at = time.ticks_add(now, WAKE_DELAY)
+        _wake_log("seen")
     if _wake_at is not None and time.ticks_diff(now, _wake_at) >= 0:
         _wake_at = None
         redraw()
+        _wake_log("drawn")
+
+
+def _wake_log(what):
+    try:
+        with open("/proc/uptime") as f:
+            up = f.read().split()[0]
+        with open(WAKE_LOG, "a") as f:
+            f.write("%s launcher %s\n" % (up, what))
+    except OSError:
+        pass
 
 
 SAVER = "/var/tmp/m5k-saver"  # スリープ（スクリーンセーバー）の間だけ run.sh が置く
@@ -533,10 +546,10 @@ def redraw():
 def _check_orientation():
     global _flip, _accel_t
     now = time.ticks_ms()
+    _check_wake(now)  # 起きたかどうかは毎回見る（stat 1 回なので軽い）
     if time.ticks_diff(now, _accel_t) < 500:
         return
     _accel_t = now
-    _check_wake(now)
     try:
         with open(ACCEL) as f:
             y = int(f.read().split()[1])
