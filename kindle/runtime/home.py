@@ -4,7 +4,7 @@
 #   （run.sh が、Kindle のホームを止めてから起動する。終えると run.sh が Kindle のホームに戻す）
 #
 #   ┌──────────────────────────────────────┐
-#   │ M5 Launcher        87%  [Kindle に戻る] │ ← ヘッダー
+#   │ 16:05 Wi-Fi ▂▄▆  87%   [Kindle に戻る] │ ← ヘッダー（時刻・通信とアンテナ・電池。1 分ごとに描き直す）
 #   ├──────────────────────────────────────┤
 #   │ ┌────┐ ┌────┐ ┌────┐ ┌────┐          │
 #   │ │icon│ │icon│ │icon│ │icon│          │ ← 4 x 4 のタイル。触ると起動
@@ -33,6 +33,7 @@ import json  # noqa: E402
 import os  # noqa: E402
 import time  # noqa: E402
 
+import netstat  # noqa: E402
 import run_app  # noqa: E402
 
 ROOT = sys.argv[1].rstrip("/")
@@ -44,7 +45,7 @@ from launcher import gfx  # noqa: E402
 
 W, H = 720, 960
 APP_W, APP_H = 540, 960
-BLACK, WHITE, GRAY = 0x000000, 0xFFFFFF, 0x888888
+BLACK, WHITE, GRAY, LIGHT = 0x000000, 0xFFFFFF, 0x888888, 0xCCCCCC
 
 HEADER_H = 80
 COLS, ROWS = 4, 4
@@ -126,11 +127,42 @@ def item_state(it):
 # ---------------------------------------------------------------- 描く
 
 
+def now_local():
+    """今の時刻（その土地の時刻。時差は時計と同じ /sd/config/launcher.json の utc_offset、省略時は日本の 9 時間）。"""
+    try:
+        with open("/sd/config/launcher.json") as f:
+            off = int(float(json.load(f).get("utc_offset", 9)) * 3600)
+    except (OSError, ValueError, TypeError, AttributeError):
+        off = 9 * 3600
+    return time.gmtime(time.time() + off)
+
+
+def draw_net(x, y, fh, st):
+    """通信の種類（Wi-Fi / LTE / 圏外）とアンテナの本数を (x, y) から描き、右端の x を返す。"""
+    lcd = M5.Lcd
+    kind, n, m = st
+    lcd.setFont(gfx.font(gfx.LARGE))
+    lcd.setTextColor(BLACK, WHITE)
+    label = {"wifi": "Wi-Fi", "lte": "LTE"}.get(kind, "圏外")
+    lcd.drawString(label, x, y)
+    x += lcd.textWidth(label) + 10
+    # アンテナ: 5 本（最大が 5 でなければ 5 本に直す）。立っている分を黒、残りを薄い灰色で塗る
+    bars = 5
+    lit = 0 if kind is None or not m else (n * bars + m - 1) // m
+    bw, gap = 8, 4
+    bottom = y + fh - 2
+    for i in range(bars):
+        h = 8 + i * 6
+        lcd.fillRect(x + i * (bw + gap), bottom - h, bw, h, BLACK if i < lit else LIGHT)
+    return x + bars * (bw + gap) - gap
+
+
 class Home:
     def __init__(self):
         self.items = load_items()
         self.page = 0
         self.icons = {}  # パス → 中身（何度も読まない）
+        self.minute = None  # ヘッダーに出している時刻の「分」（変わったら描き直す）
 
     def pages(self):
         return max(1, (len(self.items) + PER_PAGE - 1) // PER_PAGE)
@@ -155,22 +187,48 @@ class Home:
                 self.icons[path] = None
         return self.icons[path]
 
-    def draw_header(self):
+    def draw_header(self, pressed=False):
+        """ヘッダー: 左から時刻・通信（Wi-Fi / LTE とアンテナ）・電池、右端に「Kindle に戻る」。"""
         lcd = M5.Lcd
-        lcd.fillRect(0, 0, W, HEADER_H, WHITE)
+        lcd.fillRect(0, 0, W, HEADER_H - 3, WHITE)
         f = gfx.font(gfx.LARGE)
         lcd.setFont(f)
         lcd.setTextColor(BLACK, WHITE)
-        y = (HEADER_H - gfx.font_h(f)) // 2
-        lcd.drawString("M5 Launcher", 20, y)
-        bx, by, bw, bh = self.back_rect()
+        fh = gfx.font_h(f)
+        y = (HEADER_H - 3 - fh) // 2
+        t = now_local()
+        self.minute = t[4]
+        lcd.drawString("%d:%02d" % (t[3], t[4]), 20, y)
+        x = 20 + lcd.textWidth("00:00") + 28
+        x = draw_net(x, y, fh, netstat.status())
         bat = gfx.battery()
         if bat is not None:
-            lcd.drawRightString("%d%%" % bat, bx - 20, y)
+            lcd.setFont(f)
+            lcd.setTextColor(BLACK, WHITE)
+            lcd.drawString("%d%%" % bat, x + 24, y)
+        self.draw_back(pressed)
+        lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
+
+    def draw_back(self, pressed=False):
+        lcd = M5.Lcd
+        bx, by, bw, bh = self.back_rect()
+        fg, bg = (WHITE, BLACK) if pressed else (BLACK, WHITE)
+        lcd.fillRoundRect(bx, by, bw, bh, 10, bg)
         lcd.drawRoundRect(bx, by, bw, bh, 10, BLACK)
         lcd.drawRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 9, BLACK)
+        f = gfx.font(gfx.LARGE)
+        lcd.setFont(f)
+        lcd.setTextColor(fg, bg)
         lcd.drawCenterString("Kindle に戻る", bx + bw // 2, by + (bh - gfx.font_h(f)) // 2)
-        lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
+
+    def redraw_header(self, pressed=False):
+        lcd = M5.Lcd
+        gfx.epd_mode("fast")
+        lcd.startWrite()
+        try:
+            self.draw_header(pressed)
+        finally:
+            lcd.endWrite()
 
     def draw_tile(self, slot, it, inverted=False):
         lcd = M5.Lcd
@@ -364,10 +422,16 @@ def main():
             continue
         if not M5.Touch.getCount():
             M5.wait_input(1000, 250)  # 放っておかれている間は、CPU を休ませる
+            if now_local()[4] != home.minute:
+                home.redraw_header()  # 1 分ごとに時刻・通信・電池を描き直す
             continue
         kind, arg = home.hit(M5.Touch.getX(), M5.Touch.getY())
         wait_release()
         if kind == "back":
+            # 押したことが分かるようボタンを反転し、Kindle のホームが出るまで知らせを出しておく
+            # （run.sh が裏方を戻してホームを出すまで数秒かかる）
+            home.redraw_header(True)
+            gfx.modal("Kindle に戻っています…")
             finish(0)
         elif kind == "page":
             home.turn(arg)
