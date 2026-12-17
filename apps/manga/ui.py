@@ -9,6 +9,10 @@ from launcher import gfx
 
 LONG_MS = 600
 
+
+class ExitApp(Exception):
+    """どこからでもアプリを終わる（一覧の「戻る」の長押し、読む画面のメニュー）。main が受ける。"""
+
 FG = 0x000000
 BG = 0xFFFFFF
 SUB = 0x555555

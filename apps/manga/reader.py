@@ -8,6 +8,8 @@
 # 画面の下に見開き全体のサムネイルを出す。サムネイルを触ると、横向きの全画面で見開きを出す。
 # 見開きは幅 1264 だと半分が粗いので、裏で幅 2528 に取り直す（先読みの後）。
 # 裏の取得は 1 本の curl に数枚まとめて順に（接続を使い回す）。かかった時間は /tmp/m5manga/timing.log。
+# ページは /tmp（メモリ）に置く。/mnt/us は読むだけで 1 枚 0.3〜3.5 秒かかった。見開きの高解像度は NNNN.hi.jpg に別に置き、
+# サムネイルは軽い元の幅のほうから描く。まだ届いていないページへめくったときは待たずに「読み込み中」の白い紙を出し、届いたら描く。
 #
 # 位置は (ページ, 側)。側は 0 = 1 枚全体、1 = 見開きの右半分、2 = 左半分。
 
@@ -26,6 +28,59 @@ PW, PH = 1264, 1680  # 画面のドット
 K = PW / W  # 論理座標 1 = 画面 2 ドット
 THUMB_W = 420  # 見開きのサムネイルの幅（画面のドット）
 SAVE_AFTER_MS = 10000  # ページを移ってからこれだけ止まったら、しおりをサーバへ送る
+
+
+PAGES = ub.TMP + "/pages"  # ページ画像の置き場（/tmp はメモリなので速い）
+PAGES_MAX = 16 * 1024 * 1024  # /tmp に置くページの合計の上限
+
+
+def _mkdirs(p):
+    import os
+
+    path = ""
+    for part in p.strip("/").split("/"):
+        path += "/" + part
+        try:
+            os.mkdir(path)
+        except OSError:
+            pass
+
+
+def _trim_pages(d, near=0):
+    """/tmp のページが増えすぎたら、今のページから遠いものから消す。ほかの巻のページは先に消す。"""
+    import os
+
+    files = []
+    total = 0
+    try:
+        for bd in os.listdir(PAGES):
+            full = PAGES + "/" + bd
+            for name in os.listdir(full):
+                try:
+                    size = os.stat(full + "/" + name)[6]
+                except OSError:
+                    continue
+                total += size
+                if full != d:
+                    dist = 1 << 30
+                elif name[:4].isdigit():
+                    dist = abs(int(name[:4]) - near)
+                else:
+                    dist = 0
+                files.append((dist, full + "/" + name, size))
+    except OSError:
+        return
+    if total <= PAGES_MAX:
+        return
+    files.sort(reverse=True)
+    for dist, path, size in files:
+        if total <= PAGES_MAX or dist <= 3:
+            break
+        try:
+            os.remove(path)
+            total -= size
+        except OSError:
+            pass
 
 
 _logf = None
@@ -99,12 +154,23 @@ class Reader:
         self.moved_at = None  # しおりを送っていない移動の時刻
         self.put_done = None  # 裏で送ったしおりの結果のファイル
         self.thumb = None  # サムネイルの矩形（論理座標）
-        store.book_dir(bid)
+        self.waiting = False  # 今のページが届くのを待っている（白い紙を出している）
+        self.came_back = False  # 前へめくって来た（見開きなら左半分から出す）
+        self.urgent = None  # 今のページだけを急いで取っている curl のファイル
+        self.dir = PAGES + "/" + bid
+        _mkdirs(self.dir)
+        _trim_pages(self.dir)
 
     # ------------------------------------------------------------ ページの用意
 
     def _path(self, n):
-        return store.page_path(self.bid, n)
+        return "%s/%04d.jpg" % (self.dir, n)
+
+    def _hipath(self, n):
+        return "%s/%04d.hi.jpg" % (self.dir, n)
+
+    def have(self, n):
+        return store.exists(self._path(n))
 
     def _load(self, n):
         """ページ n の中身。無ければ取ってくるまで待つ（裏で取っている途中なら、それを待つ）。"""
@@ -114,11 +180,11 @@ class Reader:
                 raise OSError("このページはまだ取ってきていません（オフライン）")
             self._loading(n)
             t0 = time.ticks_ms()
-            if self._in_batch(p):
+            while (self._in_batch(p) or self.urgent == p) and time.ticks_diff(time.ticks_ms(), t0) < 90000:
                 # 二重に落とすと両方遅くなるので、裏の curl が持ってくるのを待つ
-                while self._in_batch(p) and time.ticks_diff(time.ticks_ms(), t0) < 90000:
-                    time.sleep_ms(100)
-                    self._poll_batch()
+                time.sleep_ms(100)
+                self._poll_batch()
+                self._poll_urgent()
             if not store.exists(p):
                 self.queue = [q for q in self.queue if q[2] != p]
                 ub.fetch_page(self.bid, n, p)
@@ -151,6 +217,10 @@ class Reader:
     def _split(self, n):
         return store.setting("split") and self.is_spread(n)
 
+    def _split_known(self, n):
+        """届いているページなら見開きか、届いていなければ False（待たない）。"""
+        return self.have(n) and self._split(n)
+
     def _loading(self, n):
         """取ってくる間、上に「読み込み中」を出す。"""
         lcd = M5.Lcd
@@ -164,6 +234,44 @@ class Reader:
         lcd.setTextColor(0xFFFFFF, 0x000000)
         lcd.drawCenterString(text, W // 2, 12 + (th - gfx.font_h(f)) // 2)
         lcd.display()
+
+    def _placeholder(self):
+        """まだ届いていないページの代わりの白い紙。"""
+        lcd = M5.Lcd
+        gfx.epd_mode("fast")
+        lcd.startWrite()
+        lcd.fillScreen(0xFFFFFF)
+        f = ui.font(24)
+        lcd.setTextColor(0x000000, 0xFFFFFF)
+        lcd.drawCenterString("読み込み中", W // 2, H // 2 - gfx.font_h(f) - 8)
+        lcd.drawCenterString("%d / %d" % (self.page + 1, self.n), W // 2, H // 2 + 8)
+        lcd._depth = 0
+        lcd._show(False)
+        self.thumb = None
+
+    def _want_now(self, n):
+        """ページ n を急いで取る（裏の curl に入っていなければ、別にもう 1 本走らせる）。"""
+        p = self._path(n)
+        if store.exists(p) or self._in_batch(p) or self.urgent == p or not self.online:
+            return
+        self.queue = [q for q in self.queue if q[2] != p]
+        try:
+            ub.fetch_page_bg(self.bid, n, p)
+            self.urgent = p
+        except OSError as e:
+            print("manga: urgent", e)
+
+    def _poll_urgent(self):
+        import os
+
+        p = self.urgent
+        if p is None:
+            return
+        if store.exists(p):
+            self.urgent = None
+        elif store.exists(p + ".err"):
+            os.remove(p + ".err")
+            self.urgent = None
 
     # 裏の取得は 1 本の curl に数枚ずつまとめる（同時に何本も走らせると、TLS のやり取りで CPU も回線も取り合う）
 
@@ -222,13 +330,10 @@ class Reader:
             bt["seen"] += 1
             ok = r[0] == "200" and len(r) > 1 and r[1].lower().startswith("image/jpeg")
             if ok:
-                final = p[:-3] if p.endswith(".hi") else p
-                os.rename(p + ".tmp", final)
+                os.rename(p + ".tmp", p)
                 log("got p%d w%d" % (n + 1, width))
-                if p.endswith(".hi"):
-                    self.dims.pop(n, None)
-                    if n == self.page:
-                        redraw = True
+                if p.endswith(".hi.jpg") and n == self.page and self.side:
+                    redraw = True
             else:
                 try:
                     os.remove(p + ".tmp")
@@ -252,25 +357,29 @@ class Reader:
         """今のページの先（と 1 つ前）を、近い順に裏で取る。見開きの高い解像度は後回し。"""
         if not self.online:
             return
-        hi = [q for q in self.queue if q[2].endswith(".hi")]
+        hi = [q for q in self.queue if q[2].endswith(".hi.jpg")]
         self.queue = []
         for k in (self.page + 1, self.page + 2, self.page + 3, self.page + 4, self.page + 5, self.page - 1):
             if 0 <= k < self.n:
                 self._fetch_bg(k)
         self.queue += [q for q in hi if abs(q[0] - self.page) <= 2]
         self._pump()
+        _trim_pages(self.dir, self.page)
 
     def _want_hi(self, n):
         """見開きを幅 2528 で取り直す（まだなら。先読みの後）。"""
         w, h = self.dims.get(n, (0, 0))
         if self.online and w > h > 0 and w < ub.WIDTH * 2 - 8 and n not in self.hi_asked:
             self.hi_asked.add(n)  # 元の幅が 2528 より小さいと、取り直しても幅は増えない。1 回だけ
-            self._fetch_bg(n, ub.WIDTH * 2, self._path(n) + ".hi")
+            self._fetch_bg(n, ub.WIDTH * 2, self._hipath(n))
             self._pump()
 
     def poll(self):
         """裏の取得・しおりの送信を見る。今のページが取り直せたら True。"""
         redraw = self._poll_batch()
+        self._poll_urgent()
+        if self.waiting and self.have(self.page):
+            redraw = True
         if self.unsaved is not None and time.ticks_diff(time.ticks_ms(), self.unsaved) > 3000:
             self.save_now()
         if self.put_done and store.exists(self.put_done):
@@ -294,28 +403,49 @@ class Reader:
         M5.Lcd.drawImage(data, int(x / K), int(y / K), int(w / K) + 1, int(h / K) + 1, int(off_x / K), 0, sc / K, sc / K)
 
     def draw(self, flash=False):
+        """今のページを描く。まだ届いていなければ白い紙を出して戻る（届いたら poll が知らせる）。"""
         lcd = M5.Lcd
+        if not self.have(self.page) and self.online:
+            if not self.waiting:
+                self._placeholder()
+                self.waiting = True
+            self._want_now(self.page)
+            return
+        if self.waiting:
+            self.waiting = False
+            # 届いてみたら見開きだった: 右（前へめくって来たなら左）から。見開きでなかったら 1 枚
+            if self.side == 0 and self._split(self.page):
+                self.side = 2 if self.came_back else 1
+            elif self.side and not self._split(self.page):
+                self.side = 0
         t0 = time.ticks_ms()
-        data = self._load(self.page)
-        t1 = time.ticks_ms()
+        low = self._load(self.page)
         iw, ih = self.dims[self.page]
+        data, dw0 = low, iw
+        if self.side and store.exists(self._hipath(self.page)):
+            with open(self._hipath(self.page), "rb") as f:
+                data = f.read()
+            dw0 = jpeg_size(data)[0] or iw
+        t1 = time.ticks_ms()
         gfx.epd_mode("quality")
         lcd.startWrite()
         lcd.fillScreen(0xFFFFFF)
         self.thumb = None
         if iw <= 0 or ih <= 0:
-            lcd.drawImage(data, 0, 0, W, H, 0, 0, 0.0, 0.0)
+            lcd.drawImage(low, 0, 0, W, H, 0, 0, 0.0, 0.0)
         elif self.side == 0:
             sc = min(PW / iw, PH / ih)
             dw, dh = iw * sc, ih * sc
-            self._img(data, (PW - dw) / 2, (PH - dh) / 2, dw, dh, 0, sc)
+            self._img(low, (PW - dw) / 2, (PH - dh) / 2, dw, dh, 0, sc)
         else:
+            k = dw0 / iw  # 高解像度なら 2
             hw = iw / 2
             sc = min(PW / hw, PH / ih)
             dw, dh = hw * sc, ih * sc
             off = dw if self.side == 1 else 0  # 右半分は、画像の右側から描く
-            self._img(data, (PW - dw) / 2, (PH - dh) / 2, dw, dh, off, sc)
-            self._draw_thumb(data, iw, ih)
+            self._img(data, (PW - dw) / 2, (PH - dh) / 2, dw, dh, off, sc / k)
+        if self.side:
+            self._draw_thumb(low, iw, ih)  # サムネイルは軽い元の幅のほうから
         lcd._depth = 0
         t2 = time.ticks_ms()
         lcd._show(flash)
@@ -365,12 +495,15 @@ class Reader:
 
     # ------------------------------------------------------------ 動かす
 
+    # 届いていないページは見開きか分からないので 1 枚として進め、届いたときに draw が側を直す
+
     def _first_side(self, n):
-        return 1 if self._split(n) else 0
+        return 1 if self._split_known(n) else 0
 
     def forward(self):
         """次へ。最後を過ぎたら False。"""
-        if self.side == 1 and self._split(self.page):
+        self.came_back = False
+        if self.side == 1 and self._split_known(self.page):
             self.side = 2
             return True
         if self.page + 1 >= self.n:
@@ -380,13 +513,14 @@ class Reader:
         return True
 
     def backward(self):
+        self.came_back = True
         if self.side == 2:
             self.side = 1
             return True
         if self.page <= 0:
             return False
         self.page -= 1
-        self.side = 2 if self._split(self.page) else 0
+        self.side = 2 if self._split_known(self.page) else 0
         return True
 
     def goto(self, n):
@@ -444,7 +578,7 @@ class Reader:
     def _menu(self):
         items = ["続きを読む", "ページを選ぶ"]
         acts = ["back", "jump"]
-        if self.is_spread(self.page):
+        if self.have(self.page) and self.is_spread(self.page):
             items.append("見開きを横向きで見る")
             acts.append("land")
         items.append("画面をきれいにする")
@@ -452,8 +586,8 @@ class Reader:
         if self.b.get("fx"):
             items.append("このページをしおりにする")
             acts.append("fix")
-        items += ["巻の画面へ", "閉じる（一覧へ）"]
-        acts += ["volume", "close"]
+        items += ["巻の画面へ", "閉じる（一覧へ）", "マンガを終わる"]
+        acts += ["volume", "close", "exit"]
         title = "%s  %d / %d" % (self.b.get("t", ""), self.page + 1, self.n)
         i = ui.menu(title, items)
         return acts[i] if i is not None else "back"
@@ -514,10 +648,11 @@ class Reader:
         """読む。戻り値は "close"（一覧へ）、"volume"（巻の画面へ）、"finished"（最後まで読んだ）。"""
         enter()
         try:
-            if self.side and not self._split(self.page):
-                self.side = 0
-            elif self.side == 0 and self._split(self.page):
-                self.side = 1
+            if self.have(self.page) or not self.online:
+                if self.side and not self._split(self.page):
+                    self.side = 0
+                elif self.side == 0 and self._split(self.page):
+                    self.side = 1
             self.draw(True)
             self.prefetch()
             while True:
@@ -558,6 +693,8 @@ class Reader:
                         store.save()
                     elif act in ("volume", "close"):
                         return act
+                    elif act == "exit":
+                        raise ui.ExitApp()
                     self.draw(True)
                     continue
                 log("turn %d" % step)

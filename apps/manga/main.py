@@ -320,6 +320,8 @@ def list_screen(title, items, idle=None, mark=None):
             x, y = ev[1], ev[2]
             if ui.hit(hdr[0], x, y):
                 ui.press(hdr[0], "戻る")
+                if k == "long":
+                    raise ui.ExitApp()  # 長押しはアプリを終わる（フォルダを一番上まで戻らなくてよい）
                 return None
             if ui.hit(hdr[1], x, y):
                 ui.press(hdr[1], "リスト" if st["grid"] else "表紙")
@@ -622,6 +624,8 @@ def volume_menu(bid, b, items, partial=False):
         if ev[0] in ("tap", "long"):
             if ui.hit(back, ev[1], ev[2]):
                 ui.press(back, "戻る")
+                if ev[0] == "long":
+                    raise ui.ExitApp()
                 return None
             for i, r in enumerate(rects):
                 if ui.hit(r, ev[1], ev[2]):
@@ -767,6 +771,13 @@ def opened_from_shelf():
 
 
 def main():
+    try:
+        _main()
+    except ui.ExitApp:
+        pass
+
+
+def _main():
     store.load()
     ui.screen()
     if ub.conf() is None:
