@@ -404,6 +404,15 @@ def wait_release():
         M5.wait_input(50)
 
 
+def awake():
+    """Kindle が起きていて画面に描いてよいか。スリープ（スクリーンセーバー・時計セイバー）の間は描かない。
+    run.sh の印（M5.in_saver）に加え、取りこぼしても大丈夫なよう powerd の状態も直接見る。"""
+    if M5.in_saver():
+        return False
+    st = netstat._get("com.lab126.powerd", "state")
+    return st is None or st == "active"
+
+
 def finish(code):
     if code == 75:
         with open(RC, "w") as f:
@@ -432,7 +441,7 @@ def main():
             continue
         if not M5.Touch.getCount():
             M5.wait_input(1000, 100)  # 放っておかれている間は、CPU を休ませる（スリープから戻ったのに気づくのは最大 0.1 秒遅れ）
-            if now_local()[4] != home.minute and not M5.in_saver():
+            if now_local()[4] != home.minute and awake():
                 home.redraw_header()  # 1 分ごとに時刻・通信・電池を描き直す（スリープの間は描かない）
             continue
         kind, arg = home.hit(M5.Touch.getX(), M5.Touch.getY())
