@@ -38,7 +38,9 @@ say() {
   log "$1"
   echo "$1"
   [ -n "$REMOTE_QUIET" ] && return   # M5 ランチャーから（ランチャーが自分で出す）
-  M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$ROOT/micropython" "$ROOT/runtime/toast.py" "$1" "${2:-2.5}" >>"$LOG" 2>&1
+  MP=$ROOT/micropython
+  [ -f "$ROOT/runtime/mp.sh" ] && . "$ROOT/runtime/mp.sh" && m5k_mp "$ROOT"
+  M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$MP" "$ROOT/runtime/toast.py" "$1" "${2:-2.5}" >>"$LOG" 2>&1
 }
 
 # setsid が fork すると $! は cloudflared ではなくなるので、名前で探す（Kindle で cloudflared を使うのはこれだけ）

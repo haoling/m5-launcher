@@ -75,6 +75,7 @@ M5 ランチャー（`runtime/home.py`）が画面を占有します。「Kindle
 - 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く））
 - 実行環境は Pages の `kindle/` に載せる（CI の `kindle` ジョブが `build.sh` で micropython を作り、`tools/build_site.py --kindle-bin` が `kindle/files.txt` と中身を並べる）
 - 同期アプリは `runtime/sync/main.py`（`sh run.sh sync`、ランチャーでは「アプリの同期」）。実行環境を新しくし、アプリを入れ替え、名前・並び順を `installed.json` に書く。実行環境が変わったら、ランチャーが自分を読み直す。消えたアプリはファイルを消す（進み具合 `sd/` は残す）。取ってくるのは Kindle の `curl`（静的リンクの micropython は HTTPS と名前解決ができないため）
+- `micropython` とシェルスクリプト（`run.sh`・常駐する `clocksaver.sh`）は、`/var/tmp`（tmpfs）に写してから動かす（`runtime/mp.sh`）。`/mnt/us` は vfat に Kindle の FUSE を重ねたもので、動いている実行ファイルを同期が置き換えると「Bus error」で落ちるため（KOReader も同じことをしている。koreader/koreader#4602）
 - 配信元は `sd/config/kindle.json` の `{"repo": "https://<user>.github.io/<repo>/"}` で変えられる
 
 初回だけ、SSH で次を実行します（実行環境を `/mnt/us/m5kindle/` に入れて、同期アプリを起動する）。
