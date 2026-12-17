@@ -10,7 +10,7 @@
 # 使わない裏方（KOReader の TOGGLED_SERVICES と同じもの）も止めてメモリを空け、USB の管理（volumd）を
 # SIGSTOP する（USB をつないだときに /mnt/us が外れないように）。戻すときは逆順に動かし直す。
 # 電源ボタンでスリープから戻ったら画面を出し直せるよう、powerd の outOfScreenSaver を待って
-# /var/tmp/m5k-wake に時刻を書く（M5.py が見る）。
+# /var/tmp/m5k-wake に時刻を書く（M5.py が見る）。スリープの間は /var/tmp/m5k-saver を置く（M5.in_saver）。
 DIR=$(cd "$(dirname "$0")" && pwd)
 APP=${1:-home}
 OPEN=$2
@@ -19,6 +19,7 @@ WAKE=/var/tmp/m5k-wake
 SERVICES="stored webreader kfxreader kfxview todo tmd rcm archive scanner statusbar"
 STOPPED=/var/tmp/m5k-stopped
 FIFO=/var/tmp/m5k-wake.fifo
+SAVER=/var/tmp/m5k-saver
 WPID=
 
 if [ "$APP" != home ]; then
@@ -38,7 +39,7 @@ DUMP=/var/tmp/m5kindle-fb.dump
 
 restore() {
   [ -n "$WPID" ] && kill "$WPID" 2>/dev/null
-  rm -f "$FIFO"
+  rm -f "$FIFO" "$SAVER"
   killall -CONT volumd 2>/dev/null
   # 起動前の画面の中身を戻してから Kindle の画面を再開する（KOReader と同じ）。
   # Kindle のホームは変わった所しか描き直さないので、戻さないとアプリの絵が一部残る。
@@ -60,6 +61,21 @@ restore() {
 trap restore EXIT
 trap 'exit 1' INT TERM HUP
 
+# LTE でつながっている間は、自作のアプリから通信させない（はおりんの決定）。アプリは通信をすべて curl に
+# 頼るので（静的リンクの micropython は名前解決ができない）、PATH の先頭に見張りの curl を置く
+REAL_CURL=$(command -v curl)
+if [ -n "$REAL_CURL" ] && mkdir -p /var/tmp/m5k-bin; then
+  cat >/var/tmp/m5k-bin/curl <<EOF
+#!/bin/sh
+if [ "\$(lipc-get-prop com.lab126.cmd activeInterface 2>/dev/null)" = wan ]; then
+  echo "LTE でつながっている間は通信しません（Wi-Fi につないでください）" >&2
+  exit 7
+fi
+exec $REAL_CURL "\$@"
+EOF
+  chmod 755 /var/tmp/m5k-bin/curl && PATH=/var/tmp/m5k-bin:$PATH && export PATH
+fi
+
 cat /dev/fb0 >"$DUMP"
 lipc-set-prop com.lab126.pillow disableEnablePillow disable
 killall -STOP awesome
@@ -72,11 +88,17 @@ if [ "$APP" = home ]; then
   done
   killall -STOP volumd 2>/dev/null
 fi
-rm -f "$FIFO"
+rm -f "$FIFO" "$SAVER"
 if mkfifo "$FIFO"; then
-  lipc-wait-event -m com.lab126.powerd outOfScreenSaver >"$FIFO" 2>/dev/null &
+  lipc-wait-event -m com.lab126.powerd goingToScreenSaver,outOfScreenSaver >"$FIFO" 2>/dev/null &
   WPID=$!
-  (while read -r _; do date +%s >"$WAKE"; done <"$FIFO") &
+  # スリープ（スクリーンセーバー）の間は SAVER を置く。ランチャーはその間ヘッダーを描き直さない（時計セイバーの上に出てしまう）
+  (while read -r ev _; do
+    case "$ev" in
+      goingToScreenSaver) : >"$SAVER" ;;
+      outOfScreenSaver) rm -f "$SAVER"; date +%s >"$WAKE" ;;
+    esac
+  done <"$FIFO") &
 fi
 usleep 250000
 
@@ -84,6 +106,7 @@ cd "$DIR" || exit 1
 if [ "$APP" = home ]; then
   # 75 = 同期で実行環境が新しくなったので、ランチャーを読み直す
   while :; do
+    rm -f /var/tmp/m5k-home.rc  # 前の 75 が残っていると、戻るを押してもまた起動してしまう
     "$DIR/micropython" -X heapsize=32M "$DIR/runtime/home.py" "$DIR" "$DIR/sd" 2>&1 | tee "$DIR/last.log"
     [ "$(cat /var/tmp/m5k-home.rc 2>/dev/null)" = 75 ] || break
   done

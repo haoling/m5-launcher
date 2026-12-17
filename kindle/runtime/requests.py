@@ -60,6 +60,11 @@ def request(method, url, data=None, json=None, headers=None, **_):
     global _n
     import json as _json
 
+    import netstat
+
+    if netstat.on_lte():
+        raise OSError(netstat.LTE_MESSAGE)
+
     _mkdir(TMP)
     _n += 1
     base = "%s/req%d" % (TMP, _n)

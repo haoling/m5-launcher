@@ -220,6 +220,7 @@ class _Canvas:
         self._ops = []
         self._font = 24
         self._tsize = 1
+        self._color = None
 
     def width(self):
         return self._w
@@ -254,6 +255,7 @@ class _Canvas:
         self._ops.append(("size", s))
 
     def setTextColor(self, fg, bg=None):
+        self._color = (fg, bg)
         self._ops.append(("color", fg, bg))
 
     def _measure(self, fn, *a):
@@ -276,9 +278,15 @@ class _Canvas:
         self._ops.append(("text", s, x, y))
 
     def fillScreen(self, c):
-        self._ops.append(("rect", 0, 0, 0, self._w, self._h, c, 0))
+        self.fillRect(0, 0, self._w, self._h, c)
 
     def fillRect(self, x, y, w, h, c):
+        if x <= 0 and y <= 0 and x + w >= self._w and y + h >= self._h:
+            # 全体を塗りつぶすなら、それまでに覚えた描画は見えなくなるので捨てる（字・大きさ・色の設定だけ残す）。
+            # 捨てないと、使い回すキャンバス（時計の言葉の欄）で描くたびに覚えたものが増え、push が遅くなっていく
+            self._ops = [("font", self._font), ("size", self._tsize)]
+            if self._color is not None:
+                self._ops.append(("color",) + self._color)
         self._ops.append(("rect", 0, x, y, w, h, c, 0))
 
     def fillRoundRect(self, x, y, w, h, r, c):
@@ -495,6 +503,20 @@ def _check_wake(now):
     if _wake_at is not None and time.ticks_diff(now, _wake_at) >= 0:
         _wake_at = None
         redraw()
+
+
+SAVER = "/var/tmp/m5k-saver"  # スリープ（スクリーンセーバー）の間だけ run.sh が置く
+
+
+def in_saver():
+    """Kindle がスリープ（スクリーンセーバー）の画面を出しているか。その間は画面に描かないこと。"""
+    if SIM:
+        return False
+    try:
+        os.stat(SAVER)
+        return True
+    except OSError:
+        return False
 
 
 def redraw():
