@@ -196,6 +196,7 @@ def list_screen(title, items, idle=None, mark=None):
     fy = s.h - ui.FOOTER_H + 12
     prev_r = (ui.MARGIN, fy, 150, ui.FOOTER_H - 24)
     next_r = (s.w - ui.MARGIN - 150, fy, 150, ui.FOOTER_H - 24)
+    exit_r = (s.w // 2 - 60, s.h - ui.FOOTER_H + 34, 120, ui.FOOTER_H - 44)  # 真ん中、ページ数の下
     tw = (s.w - ui.MARGIN * 2 - GRID_GAP * (GRID_COLS - 1)) // GRID_COLS
     th = body_h // GRID_ROWS
     st = {"grid": bool(store.setting("grid")), "page": 0, "first": 0}
@@ -295,9 +296,11 @@ def list_screen(title, items, idle=None, mark=None):
         lcd.fillRect(0, s.h - ui.FOOTER_H, s.w, 2, ui.FG)
         ui.button(prev_r[0], prev_r[1], prev_r[2], prev_r[3], "前へ", st["page"] > 0)
         ui.button(next_r[0], next_r[1], next_r[2], next_r[3], "次へ", st["page"] < pages() - 1)
-        f = ui.font()
+        ui.font(16)
         lcd.setTextColor(ui.FG, ui.BG)
-        lcd.drawCenterString("%d / %d" % (st["page"] + 1, pages()), s.w // 2, fy + (prev_r[3] - gfx.font_h(f)) // 2)
+        lcd.drawCenterString("%d / %d" % (st["page"] + 1, pages()), s.w // 2, s.h - ui.FOOTER_H + 8)
+        ui.button(exit_r[0], exit_r[1], exit_r[2], exit_r[3], "終了", size=16)
+        lcd.fillRect(0, s.h - ui.FOOTER_H, s.w, 2, ui.FG)  # ページ数の字の地で線が欠けるので描き直す
         ui.end()
         if st["grid"]:
             ask_covers()
@@ -373,6 +376,9 @@ def list_screen(title, items, idle=None, mark=None):
                 set_first(first)
                 draw()
                 continue
+            if ui.hit(exit_r, x, y):
+                ui.press(exit_r, "終了", size=16)
+                raise ui.ExitApp()
             if ui.hit(prev_r, x, y):
                 move = -1
             elif ui.hit(next_r, x, y):

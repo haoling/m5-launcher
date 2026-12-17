@@ -677,8 +677,8 @@ class Reader:
         if self.b.get("fx"):
             items.append("このページをしおりにする")
             acts.append("fix")
-        items += ["巻の画面へ", "閉じる（一覧へ）", "マンガを終わる"]
-        acts += ["volume", "close", "exit"]
+        items += ["巻の画面へ", "閉じる（一覧へ）"]
+        acts += ["volume", "close"]
         title = "%s  %d / %d" % (self.b.get("t", ""), self.page + 1, self.n)
         i = ui.menu(title, items)
         return acts[i] if i is not None else "back"
@@ -784,8 +784,6 @@ class Reader:
                         store.save()
                     elif act in ("volume", "close"):
                         return act
-                    elif act == "exit":
-                        raise ui.ExitApp()
                     self.draw(True)
                     continue
                 log("turn %d" % step)
