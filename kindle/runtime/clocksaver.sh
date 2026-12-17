@@ -71,7 +71,24 @@ set_alarm() {
   done
 }
 
+# 時刻まで起きたまま待つ（2 秒ごとに見る）。途中で powerd が眠らせたら（時計が 10 秒より飛んだら）
+# POWERD_SLEPT=1。スクリーンセーバーでなくなったら 1 を返す
+wait_until() {
+  prev=$(date +%s)
+  while :; do
+    now=$(date +%s)
+    [ $((now - prev)) -gt 10 ] && POWERD_SLEPT=1
+    [ "$now" -ge "$1" ] && break
+    [ "$(state)" = screenSaver ] || return 1
+    prev=$now
+    sleep 2
+  done
+  [ "$(state)" = screenSaver ]
+}
+
 # スクリーンセーバーの間、描き直しと眠りを繰り返す。人が起こしたら戻る
+# 自分で眠らせるのは、スクリーンセーバーに入ってから一度 powerd が眠らせた後だけ。入ってすぐは Kindle の
+# アプリがまだ切り替えの途中のことがあり、そこで眠らせると起きたときにホーム画面が固まる（12-17 実機）
 loop() {
   while :; do
     st=$(state)
@@ -80,12 +97,12 @@ loop() {
       return
     fi
     target=$(next_time)
-    if charging; then
-      # 充電中は眠らせない（powerd も眠らない）。時刻まで待つ
-      sleep $((target - $(date +%s)))
-      [ "$(state)" = screenSaver ] || return
+    # powerd が眠らせても、この時刻に起きる
+    set_alarm "$target"
+    if charging || [ "$POWERD_SLEPT" != 1 ]; then
+      # 充電中は眠らせない（powerd も眠らない）。powerd がまだ一度も眠らせていなければ任せる
+      wait_until "$target" || return
     else
-      set_alarm "$target"
       sync
       out=$( (echo mem >"$POWER_STATE") 2>&1)
       rc=$?
@@ -112,6 +129,7 @@ run() {
   mkfifo "$CMD" "$REPLY" "$RUN/events"
   RPID=
   TARGET=0
+  POWERD_SLEPT=0
   log "=== start"
   [ -z "$CLOCKSAVER_QUIET" ] && ask "toast 時計セイバー: オン"
   IN_SS=0
@@ -124,6 +142,7 @@ run() {
     case "$ev" in
       goingToScreenSaver)
         IN_SS=1
+        POWERD_SLEPT=0
         sleep "$DELAY"
         # 待つ間に人が起こしていたら描かない（ホーム画面の上に時計が残る）
         if [ "$(state)" = screenSaver ]; then
@@ -143,6 +162,7 @@ run() {
         now=$(date +%s)
         if [ "$IN_SS" = 1 ] && [ "${TARGET:-0}" -gt 0 ] && [ "$now" -ge $((TARGET - 1)) ] \
           && [ "$(state)" = screenSaver ]; then
+          POWERD_SLEPT=1
           ask part
           loop
         else
