@@ -1,12 +1,14 @@
 #!/bin/sh
 # Kindle に外から SSH で入れるようにする（Cloudflare Tunnel の cloudflared を使う時だけ動かす）。
 #
-#   sh remote.sh setup    初回だけ（SSH で）。cloudflared を落とし、本棚に「リモート接続」を置く
+#   sh remote.sh setup    cloudflared を落とし、本棚に「リモート接続」を置く（同期アプリも置くので、無くてもよい）
 #   sh remote.sh toggle   オンとオフを切り替える（本棚の「リモート接続」がこれを呼ぶ）
 #   sh remote.sh start | stop | status
 #   ログ: <ROOT>/remote.log
 #
-# - トンネルのトークンは <ROOT>/sd/config/remote.token に置く（自分で書く。配信物には入れない）
+# - トンネルのトークンは <ROOT>/sd/config/remote.token に置く（配信物には入れない）。SSH が無くても、
+#   「remote.token」という名前のファイルを受け取り箱で送れば（sd/books/ に届く）、オンにしたときにそこへ移す
+# - cloudflared が無ければ、オンにしたときに落とす（35 MB ほど）
 # - オンの間はスクリーンセーバーに入らないようにする（眠ると Wi-Fi が切れて外から届かない）
 # - REMOTE_HOURS 時間（既定 3、sd/config/remote.hours で変えられる）たつと自分でオフにする
 # - 会社などの Wi-Fi が QUIC（UDP）を通さなくてもつながるように、http2（TCP 443）で張る
@@ -19,6 +21,7 @@ HOURS_FILE=$ROOT/sd/config/remote.hours
 RUN=/var/tmp/m5k-remote
 PID=$RUN/pid
 TIMER=$RUN/timer
+INBOX_TOKEN=$ROOT/sd/books/remote.token
 BOOK=/mnt/us/documents/m5k_remote.sh
 URL=${CLOUDFLARED_URL:-https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm}
 
@@ -39,13 +42,17 @@ bg() {
 
 no_sleep() { lipc-set-prop com.lab126.powerd preventScreenSaver "$1" 2>/dev/null; }
 
+fetch_bin() {
+  echo "cloudflared を落とします: $URL"
+  curl -fL -o "$BIN.new" "$URL" || return 1
+  chmod 755 "$BIN.new"
+  "$BIN.new" --version || { rm -f "$BIN.new"; return 1; }
+  mv "$BIN.new" "$BIN"
+}
+
 setup() {
   set -e
-  echo "cloudflared を落とします: $URL"
-  curl -fL -o "$BIN.new" "$URL"
-  chmod 755 "$BIN.new"
-  "$BIN.new" --version
-  mv "$BIN.new" "$BIN"
+  fetch_bin
   mkdir -p "$(dirname "$TOKEN")" /mnt/us/documents
   cat >"$BOOK" <<EOF
 #!/bin/sh
@@ -60,8 +67,17 @@ EOF
 
 start() {
   running && { say "remote: already ON"; return; }
-  [ -x "$BIN" ] || { say "remote: run 'sh remote.sh setup' first"; return 1; }
+  if [ ! -s "$TOKEN" ] && [ -s "$INBOX_TOKEN" ]; then
+    mkdir -p "$(dirname "$TOKEN")"
+    tr -d ' \r\n' <"$INBOX_TOKEN" >"$TOKEN" && rm -f "$INBOX_TOKEN"
+    log "token moved from sd/books"
+  fi
   [ -s "$TOKEN" ] || { say "remote: no token (sd/config/remote.token)"; return 1; }
+  if [ ! -x "$BIN" ]; then
+    say "remote: downloading cloudflared..."
+    lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
+    fetch_bin >>"$LOG" 2>&1 || { say "remote: download failed (remote.log)"; return 1; }
+  fi
   mkdir -p "$RUN"
   lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
   no_sleep 1

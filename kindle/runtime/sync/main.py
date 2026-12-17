@@ -252,6 +252,8 @@ def sync_apps(repo):
         del state[aid]
         write_text(STATE, json.dumps(state))
     put_book(PREFIX + "sync.sh", scriptlet("M5 アプリの同期", "exec sh %s/run.sh sync" % ROOT, APP + "/icon.png"))
+    # 外から SSH で入るリモート接続（remote.sh）。トークンが無ければ開いても何もしない
+    put_book(PREFIX + "remote.sh", scriptlet("リモート接続 ON/OFF", "exec sh %s/remote.sh toggle" % ROOT))
     return len(keep)
 
 
