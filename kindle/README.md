@@ -94,3 +94,13 @@ Kindle を再起動すると止まる（システムのファイルは書き換�
 - 背景画像は `sd/clock/` に、720x960（横向きの配置なら 960x720）で置く
 - 天気（スマホの Gadgetbridge 経由）は使わない
 - 試し方: `kindle/experiments/sleepclock-probe.sh`（方式を決めたときの実験）
+
+## リモート接続（外から SSH）
+
+Kindle を家以外の Wi-Fi（会社など）につないだまま、外から SSH で入れるようにする。Kindle から Cloudflare へ外向きにトンネルを張る（`runtime/remote.sh`、cloudflared の arm 版）。
+本棚の「リモート接続 ON/OFF」を開くと切り替わり、オンの間はスクリーンセーバーに入らない（眠ると Wi-Fi が切れるため）。3 時間（`sd/config/remote.hours`）で自分でオフになる。会社の Wi-Fi が UDP を通さなくてもよいように `--protocol http2`（TCP 443）で張る。
+
+- 初回だけ SSH で `sh /mnt/us/m5kindle/remote.sh setup`（cloudflared を落として本棚に置く）。トンネルのトークンは `m5kindle/sd/config/remote.token` に自分で書く（配信物には入れない）
+- Cloudflare 側: トンネルの ingress は `ssh://localhost:22`。Access の SSH アプリで守り、無人の踏み台からは Service Token で `cloudflared access ssh` する
+- ファイルサーバーは `ssh -L 8080:localhost:80` で通す
+- ログは `m5kindle/remote.log`。再起動すれば止まる
