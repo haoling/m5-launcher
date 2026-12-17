@@ -14,8 +14,12 @@
 #   予定どおりなら描き直して、また眠らせる
 # - 充電中（USB）は眠らせず、時刻まで待って描き直す
 # - システムのファイルは書き換えない。再起動すれば止まる
-ROOT=$(cd "$(dirname "$0")" && pwd)
+ROOT=${M5K_CS_ROOT:-$(cd "$(dirname "$0")" && pwd)}
+unset M5K_CS_ROOT
 LOG=$ROOT/clocksaver.log
+# 同期で micropython やこのスクリプトが置き換えられても落ちないよう、/var/tmp の写しから動かす（runtime/mp.sh）
+MP=$ROOT/micropython
+[ -f "$ROOT/runtime/mp.sh" ] && . "$ROOT/runtime/mp.sh"
 RUN=/var/tmp/m5k-clocksaver
 PID=$RUN/pid
 CMD=$RUN/cmd
@@ -34,7 +38,8 @@ renderer_up() {
   if [ -n "$RPID" ] && kill -0 "$RPID" 2>/dev/null; then
     return 0
   fi
-  M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$ROOT/micropython" -X heapsize=32M "$ROOT/runtime/clocksaver.py" \
+  command -v m5k_mp >/dev/null 2>&1 && m5k_mp "$ROOT"  # 同期で新しくなっていれば写し直す
+  M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$MP" -X heapsize=32M "$ROOT/runtime/clocksaver.py" \
     "$ROOT/apps/clock" "$ROOT/sd" "$CMD" "$REPLY" >>"$LOG" 2>&1 &
   RPID=$!
   echo "$RPID" >"$PID.renderer"
@@ -200,10 +205,13 @@ stop() {
 
 start() {
   running && return
+  # 常駐する方は /var/tmp の写しで動かす（同期でこのスクリプトが置き換えられても続きを読めるように）
+  self=$0
+  command -v m5k_self_copy >/dev/null 2>&1 && self=$(m5k_self_copy "$0" m5k-clocksaver.sh) || self=$0
   if command -v setsid >/dev/null 2>&1; then
-    setsid sh "$0" run >/dev/null 2>&1 &
+    M5K_CS_ROOT=$ROOT setsid sh "$self" run >/dev/null 2>&1 &
   else
-    nohup sh "$0" run >/dev/null 2>&1 &
+    M5K_CS_ROOT=$ROOT nohup sh "$self" run >/dev/null 2>&1 &
   fi
 }
 
