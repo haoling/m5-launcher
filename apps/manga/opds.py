@@ -94,7 +94,7 @@ def _links(block):
 
 
 class Entry:
-    __slots__ = ("kind", "id", "title", "href", "count", "cover", "info")
+    __slots__ = ("kind", "id", "title", "href", "count", "cover", "info", "updated", "size")
 
     def __init__(self):
         self.kind = "nav"
@@ -104,6 +104,8 @@ class Entry:
         self.count = 0  # 巻ならページ数
         self.cover = None
         self.info = ""  # 「CBZ (42.7 MB)」など
+        self.updated = ""  # <updated>（ISO 8601 の文字列。巻はファイルの更新日時。フォルダは一覧を作った時刻で役に立たない）
+        self.size = 0  # バイト（info から。分からなければ 0）
 
 
 class Feed:
@@ -121,6 +123,21 @@ def _info(content):
         if "(" in p and ("MB" in p or "KB" in p or "GB" in p):
             return p
     return ""
+
+
+def _size(info):
+    """「CBZ (42.7 MB)」→ バイト。"""
+    i = info.rfind("(")
+    if i < 0:
+        return 0
+    parts = info[i + 1 :].rstrip(") ").split()
+    if len(parts) < 2:
+        return 0
+    try:
+        v = float(parts[0].replace(",", "."))
+    except ValueError:
+        return 0
+    return int(v * {"KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30}.get(parts[1].upper(), 1))
 
 
 def parse(xml):
@@ -142,6 +159,8 @@ def parse(xml):
         e.title = _text(block, "title")
         e.id = _text(block, "id")
         e.info = _info(_text(block, "content"))
+        e.size = _size(e.info)
+        e.updated = _text(block, "updated")
         for ln in _links(block):
             rel = ln.get("rel", "")
             if rel == PSE:

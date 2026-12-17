@@ -60,11 +60,12 @@ def book(bid):
     return """    <entry>
         <title>%s</title>
         <id>%s</id>
-        <content type="html">%s&lt;br/&gt;&lt;br/&gt;CBZ (12.3 MB) &lt;br/&gt;</content>
+        <updated>2026-04-%02dT10:00:00Z</updated>
+        <content type="html">%s&lt;br/&gt;&lt;br/&gt;CBZ (%d.3 MB) &lt;br/&gt;</content>
         <link type="image/jpeg" rel="http://opds-spec.org/image" href="/ubooquity/opds/comics/cover/%s/cov.jpg"/>
         <link type="image/jpeg" rel="http://vaemendis.net/opds-pse/stream" href="/ubooquity/opds/comicreader/%s?page={pageNumber}&amp;width={maxWidth}" pse:count="%d"/>
     </entry>
-""" % (title, bid, title, bid, bid, n)
+""" % (title, bid, (int(bid) * 7) % 28 + 1, title, (int(bid) * 13) % 90 + 10, bid, bid, n)
 
 
 def font(size):

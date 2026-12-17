@@ -139,8 +139,10 @@ def flush_dirty():
 class Item:
     """一覧の 1 行（グリッドなら 1 枚）。"""
 
-    def __init__(self, title, kind, key, right="", cover=None):
+    def __init__(self, title, kind, key, right="", cover=None, size=0, updated=""):
         self.title = title
+        self.size = size  # 並べ替え用（バイト）
+        self.updated = updated  # 並べ替え用（ISO 8601）
         self.kind = kind  # "nav" / "book" / "act"
         self.key = key
         self.right = right
@@ -184,7 +186,105 @@ def _draw_cover(path, x, y, w, h):
     return True
 
 
-def list_screen(title, items, idle=None, mark=None):
+# ---------------------------------------------------------------- 並び順（フォルダごと。設定 sort = {フィードの href: 並び順}）
+
+SORTS = [("name", "名前順"), ("size", "サイズの大きい順"), ("date", "更新日時の新しい順"), ("shuffle", "シャッフル")]
+_shuffled = {}  # フォルダ → {巻: 順番}（アプリを終わるまで同じ並びにする）
+
+
+def _natural(s):
+    """「第2巻」が「第10巻」より前に来るように、数字の所は数として比べる。"""
+    out = []
+    num = ""
+    txt = ""
+    for ch in s.lower():
+        if "0" <= ch <= "9":
+            if txt:
+                out.append((1, txt, 0))
+                txt = ""
+            num += ch
+        else:
+            if num:
+                out.append((0, "", int(num)))
+                num = ""
+            txt += ch
+    if num:
+        out.append((0, "", int(num)))
+    if txt:
+        out.append((1, txt, 0))
+    return out
+
+
+def sort_mode(key):
+    return (store.setting("sort") or {}).get(key, "name") if key else None
+
+
+def set_sort_mode(key, mode):
+    d = dict(store.setting("sort") or {})
+    if mode == "name":
+        d.pop(key, None)
+    else:
+        d[key] = mode
+    if mode == "shuffle":
+        _shuffled.pop(key, None)  # 選び直したら混ぜ直す
+    store.set_setting("sort", d)
+
+
+def sort_items(items, key):
+    """フォルダは名前順で先に、巻はそのフォルダの並び順で。"""
+    mode = sort_mode(key)
+    if mode is None:
+        return
+    navs = sorted([it for it in items if it.kind != "book"], key=lambda it: _natural(it.title))
+    books = [it for it in items if it.kind == "book"]
+    if mode == "size":
+        books.sort(key=lambda it: (-it.size, _natural(it.title)))
+    elif mode == "date":
+        books.sort(key=lambda it: it.updated, reverse=True)
+    elif mode == "shuffle":
+        order = _shuffled.get(key)
+        if order is None or any(it.key not in order for it in books):
+            import random
+
+            keys = [it.key for it in books]
+            for i in range(len(keys) - 1, 0, -1):
+                j = random.getrandbits(16) % (i + 1)
+                keys[i], keys[j] = keys[j], keys[i]
+            order = {k: i for i, k in enumerate(keys)}
+            _shuffled[key] = order
+        books.sort(key=lambda it: order[it.key])
+    else:
+        books.sort(key=lambda it: _natural(it.title))
+    items[:] = navs + books
+
+
+def view_menu(st, key):
+    """右上の「表示」: 表紙／リストと、並び順（フォルダの中だけ）。変えたものを "grid" / "sort" で、やめたら None。"""
+    opts = [("grid", True, "表紙で並べる"), ("grid", False, "リストで並べる")]
+    if key:
+        opts += [None] + [("sort", m, label) for m, label in SORTS]  # None は間を空ける
+    cur = sort_mode(key)
+    labels = []
+    for o in opts:
+        if o is None:
+            labels.append(None)
+            continue
+        kind, v, label = o
+        on = st["grid"] == v if kind == "grid" else cur == v
+        labels.append(("● " if on else "") + label)
+    i = ui.menu("表示", labels)
+    if i is None:
+        return None
+    kind, v, _ = opts[i]
+    if kind == "grid":
+        st["grid"] = v
+        store.set_setting("grid", v)
+    else:
+        set_sort_mode(key, v)
+    return kind
+
+
+def list_screen(title, items, idle=None, mark=None, sort_key=None):
     """一覧から選ばせる。選んだ Item か、戻るなら None。
     設定 grid なら表紙のグリッド、でなければ文字のリスト（右上のボタンで切り替え）。
     idle() が True を返したら一覧を描き直す（Item の right などを書き換えてから True を返す）。
@@ -201,6 +301,7 @@ def list_screen(title, items, idle=None, mark=None):
     th = body_h // GRID_ROWS
     st = {"grid": bool(store.setting("grid")), "page": 0, "first": 0}
     hdr = [None, None]
+    sort_items(items, sort_key)
     asked = set()  # 取りに行った表紙（この画面のあいだ）
     pending = {}  # 今のページで、表紙を待っているタイル: 番号 → パス
 
@@ -279,7 +380,7 @@ def list_screen(title, items, idle=None, mark=None):
     def draw():
         ui.begin("quality")
         lcd.fillScreen(ui.BG)
-        hdr[0], hdr[1] = ui.header(title, "戻る", "リスト" if st["grid"] else "表紙")
+        hdr[0], hdr[1] = ui.header(title, "戻る", "表示")
         n = per()
         shown = items[st["page"] * n : (st["page"] + 1) * n]
         pending.clear()
@@ -369,11 +470,15 @@ def list_screen(title, items, idle=None, mark=None):
                     raise ui.ExitApp()  # 長押しはアプリを終わる（フォルダを一番上まで戻らなくてよい）
                 return None
             if ui.hit(hdr[1], x, y):
-                ui.press(hdr[1], "リスト" if st["grid"] else "表紙")
+                ui.press(hdr[1], "表示")
                 first = st["page"] * per()
-                st["grid"] = not st["grid"]
-                store.set_setting("grid", st["grid"])
-                set_first(first)
+                changed = view_menu(st, sort_key)
+                if changed == "grid":
+                    set_first(first)  # 表紙／リストを替えただけなら、見ていた所のまま
+                elif changed == "sort":
+                    sort_items(items, sort_key)
+                    asked.clear()
+                    st["page"] = 0
                 draw()
                 continue
             if ui.hit(exit_r, x, y):
@@ -447,7 +552,7 @@ def browse(href, title=None):
             if e.kind == "nav":
                 out.append(Item(e.title, "nav", e.id))
             else:
-                out.append(Item(e.title, "book", e.id, status_text(store.book(e.id)), e.cover))
+                out.append(Item(e.title, "book", e.id, status_text(store.book(e.id)), e.cover, e.size, e.updated))
         return out
 
     items = []
@@ -495,7 +600,7 @@ def browse(href, title=None):
 
     while True:
         items = make_items()
-        it = list_screen(title, items, idle if fetching[0] else None, mark)
+        it = list_screen(title, items, idle if fetching[0] else None, mark, sort_key=href)
         if it is None:
             return
         mark = it.key
