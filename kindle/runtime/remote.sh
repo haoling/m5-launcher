@@ -80,20 +80,26 @@ sshd_up() {
   cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$2 ~ /:0016$/ && $4 == "0A" { f = 1 } END { exit !f }'
 }
 
-# dropbear を探して DB（呼び方。dropbearmulti なら「dropbearmulti dropbear」）と DB_HOME（入っている所）に入れる
+# dropbear を探して DB（呼び方。dropbearmulti なら「dropbearmulti dropbear」）と DB_HOME（入っている所）に入れる。
+# USBNetLite・USBNetwork・jobman（KPM）など入れ方で場所が違うので、/mnt/us と /var/local を広めに探す
 find_dropbear() {
   DB_HOME=
-  for d in /mnt/us/usbnetlite /mnt/us/usbnet /mnt/us/extensions/usbnetlite /mnt/us/extensions/usbnet; do
-    for b in bin/dropbear sbin/dropbear bin/dropbearmulti sbin/dropbearmulti; do
-      [ -x "$d/$b" ] || continue
-      case "$b" in *multi) DB="$d/$b dropbear" ;; *) DB=$d/$b ;; esac
-      DB_HOME=$d
-      return 0
-    done
-  done
   DB=$(command -v dropbear 2>/dev/null) && return 0
+  for f in $(find /mnt/us /var/local /opt -maxdepth 7 \( -name dropbear -o -name dropbearmulti \) -type f 2>/dev/null); do
+    [ -x "$f" ] || chmod +x "$f" 2>/dev/null
+    case "$f" in *multi) DB="$f dropbear" ;; *) DB=$f ;; esac
+    DB_HOME=$(dirname "$(dirname "$f")")
+    log "sshd: found $f"
+    return 0
+  done
   DB=$(command -v dropbearmulti 2>/dev/null) && { DB="$DB dropbear"; return 0; }
   return 1
+}
+
+# うまくいかなかったときに、本棚のリーダーで読めるように、ログの終わりを sd/books に写す
+log_to_book() {
+  mkdir -p "$ROOT/sd/books"
+  tail -n 60 "$LOG" >"$ROOT/sd/books/remote-log.txt" 2>/dev/null
 }
 
 start_sshd() {
@@ -101,11 +107,26 @@ start_sshd() {
   if [ -s "$SSHD_FILE" ]; then
     log "sshd: $(cat "$SSHD_FILE")"
     sh -c "$(cat "$SSHD_FILE")" >>"$LOG" 2>&1
+  elif [ -x /mnt/us/jobman/bin/dropbearmulti ]; then
+    # jobman（KPM）の「Enable Wifi SSH」と同じ起動の仕方（鍵の置き場・authorized_keys は jobman の dropbear に
+    # 組み込み済み: /mnt/us/jobman/ssh/etc/dropbear/）。設定は /mnt/us/jobman/ssh/etc/config.toml。
+    # 違いは 127.0.0.1:22 だけで待つこと（Wi-Fi 側の防火壁は開けない）
+    conf=/mnt/us/jobman/ssh/etc/config.toml
+    tv() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([^\"#]*\)\"\{0,1\}.*/\1/p" "$conf" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*$//'; }
+    opts="-R -H /mnt/us -p 127.0.0.1:22 -P $SSHD_PID"
+    if [ "$(tv ALLOW_PASSWORD_LOGIN)" = false ]; then
+      opts="$opts -s"
+    elif [ "$(tv PASSWORD_OVERRIDE_ENABLED)" = true ] && [ -n "$(tv PASSWORD)" ]; then
+      opts="$opts -Y $(tv PASSWORD)"
+    fi
+    log "sshd: jobman dropbear"
+    # shellcheck disable=SC2086
+    /mnt/us/jobman/bin/dropbearmulti dropbear $opts >>"$LOG" 2>&1
   else
-    find_dropbear || { log "sshd: dropbear not found"; return 1; }
+    find_dropbear || { log "sshd: dropbear not found"; SSHD_WHY="dropbear が見つかりません"; return 1; }
     # 鍵は USBNetLite のものを使う（同じ指紋になる）。無ければ自分の置き場に作る
     keys=
-    for k in "$DB_HOME"/etc/dropbear/*host_key* "$DB_HOME"/etc/*host_key*; do
+    for k in "$DB_HOME"/etc/dropbear/*host_key* "$DB_HOME"/etc/*host_key* "$DB_HOME"/*host_key*; do
       [ -n "$DB_HOME" ] && [ -f "$k" ] && keys="$keys -r $k"
     done
     if [ -z "$keys" ]; then
@@ -117,7 +138,9 @@ start_sshd() {
     $DB -p 127.0.0.1:22 -P "$SSHD_PID" $keys >>"$LOG" 2>&1
   fi
   sleep 1
-  sshd_up
+  sshd_up && return 0
+  SSHD_WHY="22 番が開きません"
+  return 1
 }
 
 stop_sshd() {
@@ -143,7 +166,8 @@ start() {
   no_sleep 1
   log "=== start"
   sshd_msg=
-  start_sshd || sshd_msg="（SSH の受け口を起動できません）"
+  SSHD_WHY=
+  start_sshd || { sshd_msg="（SSH: $SSHD_WHY）"; log_to_book; }
   # トークンは環境変数で渡す（ps に出さない）
   TUNNEL_TOKEN=$(cat "$TOKEN") bg "$BIN" tunnel --no-autoupdate --protocol http2 \
     --loglevel info --logfile "$LOG" run >/dev/null 2>&1 &
