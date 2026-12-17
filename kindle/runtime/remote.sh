@@ -143,9 +143,11 @@ start_sshd() {
 stop_sshd() {
   [ -f "$SSHD_PID" ] || return 0
   kill "$(cat "$SSHD_PID")" 2>/dev/null
+  # 接続ごとの子は KILL で止める（jobman の dropbear は TERM で終わるときに free() でつまずき、
+  # 「*** Error in ... free(): invalid pointer」をログに出すため。止まること自体は変わらない）
   for n in dropbearmulti dropbear; do
     p=$(pidof $n 2>/dev/null)
-    [ -n "$p" ] && kill $p 2>/dev/null
+    [ -n "$p" ] && kill -9 $p 2>/dev/null
   done
   rm -f "$SSHD_PID"
 }
