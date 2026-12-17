@@ -143,15 +143,21 @@ start_sshd() {
 stop_sshd() {
   [ -f "$SSHD_PID" ] || return 0
   kill "$(cat "$SSHD_PID")" 2>/dev/null
+  # 接続ごとの子は KILL で止める（jobman の dropbear は TERM で終わるときに free() でつまずき、
+  # 「*** Error in ... free(): invalid pointer」をログに出すため。止まること自体は変わらない）
   for n in dropbearmulti dropbear; do
     p=$(pidof $n 2>/dev/null)
-    [ -n "$p" ] && kill $p 2>/dev/null
+    [ -n "$p" ] && kill -9 $p 2>/dev/null
   done
   rm -f "$SSHD_PID"
 }
 
+# LTE で通信しているか（LTE の間は、自作のものからは通信しない。はおりんの決定）
+on_lte() { [ "$(lipc-get-prop com.lab126.cmd activeInterface 2>/dev/null)" = wan ]; }
+
 start() {
   running && { say "リモート接続: もうオンです"; return; }
+  on_lte && { say "リモート接続: LTE の間はオンにしません" 4; return 1; }
   if [ ! -s "$TOKEN" ] && [ -s "$INBOX_TOKEN" ]; then
     mkdir -p "$(dirname "$TOKEN")"
     tr -d ' \r\n' <"$INBOX_TOKEN" >"$TOKEN" && rm -f "$INBOX_TOKEN"
@@ -176,8 +182,11 @@ start() {
   echo $! >"$PID"
   hours=${REMOTE_HOURS:-$(cat "$HOURS_FILE" 2>/dev/null)}
   hours=${hours:-3}
-  # タイマーは自分の pid を書く（setsid が fork しても止められるように）。時間が来たら自分が stop になる
-  bg sh -c "echo \$\$ >'$TIMER'; sleep $((hours * 3600)); exec sh '$ROOT/remote.sh' stop" >/dev/null 2>&1 &
+  # タイマーは自分の pid を書く（setsid が fork しても止められるように）。時間が来たら自分が stop になる。
+  # 1 分ごとに、LTE に切り替わっていないかも見て、LTE なら止める
+  bg sh -c "echo \$\$ >'$TIMER'; i=0; while [ \$i -lt $((hours * 60)) ]; do sleep 60; i=\$((i + 1));
+    [ \"\$(lipc-get-prop com.lab126.cmd activeInterface 2>/dev/null)\" = wan ] && break; done;
+    exec sh '$ROOT/remote.sh' stop" >/dev/null 2>&1 &
   if [ -n "$sshd_msg" ]; then
     say "リモート接続: オン$sshd_msg" 4
   else
@@ -201,7 +210,9 @@ case "$1" in
   setup) setup ;;
   start) start ;;
   stop) stop ;;
-  toggle) if running; then stop; else start; fi ;;
+  # 本棚から呼ばれるときは、うまくいかなくても 0 で終わる（知らせは toast で出している。0 以外で終わると、
+  # 本棚のスクリプトレットの仕組みが別に「ログを見て」と出してしまう）
+  toggle) if running; then stop; else start; fi; exit 0 ;;
   status) if running; then echo on; else echo off; fi ;;
   *) echo "usage: $0 setup|toggle|start|stop|status" >&2; exit 1 ;;
 esac

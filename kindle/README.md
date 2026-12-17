@@ -53,6 +53,7 @@ PC（qemu-arm）でも、画面と入力の無い試験用の動き方で動か�
 本棚には「M5 ランチャー」（スクリプトレット `/mnt/us/documents/m5k_home.sh`）だけを置きます。開くと Kindle のホームを止めて、
 M5 ランチャー（`runtime/home.py`）が画面を占有します。「Kindle に戻る」を押すまで Kindle のホームは出ません。
 
+- ヘッダーに時刻・通信（Wi-Fi / LTE とアンテナ 5 本、`runtime/netstat.py`）・電池を出し、1 分ごとに描き直す。時差は時計と同じ `sd/config/launcher.json` の `utc_offset`（省略時 9）。「Kindle に戻る」を押すと、ボタンが反転して「Kindle に戻っています…」を出してから終える
 - 画面は Oasis の比率に合わせて 720x960（1.75 倍で 1260x1680）。4 x 4 のタイルにアプリ・時計セイバー（開くと設定画面で、オン・オフもそこで。タイルにオン・オフを出す）・
   アプリの同期・リモート接続（触るとオン・オフ）を並べる。16 個を超えたらページを分ける（ページ送りボタンでも）
 - アプリは同じプロセスの中で動かし（`run_app.run`）、終わったら（`launcher.home()`・例外でも）ランチャーに戻る。アプリの画面は今までどおり 540x960
@@ -60,6 +61,9 @@ M5 ランチャー（`runtime/home.py`）が画面を占有します。「Kindle
   Kindle の Java（cvm）とホーム（KPPMainApp）は止めない（戻るのが速い。メモリは実機で 175MB ほど空いていて足りる）。
   ランチャーの間は、使わない裏方（KOReader の TOGGLED_SERVICES と同じ stored・webreader・kfxreader・kfxview・todo・tmd・rcm・archive・scanner・statusbar）を
   止め、USB の管理（volumd）を SIGSTOP する（USB をつないでも `/mnt/us` が外れないように）。「Kindle に戻る」で全部元に戻す
+- LTE でつながっている間（`com.lab126.cmd activeInterface` が `wan`）は、自作のアプリから通信しない。`run.sh` が PATH の先頭に見張りの `curl`
+  （`/var/tmp/m5k-bin/curl`。LTE なら終了コード 7 で断る）を置き、`requests.py`・同期アプリは `netstat.on_lte()` で先に断る。リモート接続は LTE ではオンにせず、
+  オンの間に LTE に切り替わったら 1 分以内に止める。ヘッダーの LTE はアンテナを出さない
 - 電源ボタンでスリープから戻ると、Kindle のスクリーンセーバー（や時計セイバー）の絵が残るので、`run.sh` が powerd の
   `outOfScreenSaver` を待って `/var/tmp/m5k-wake` に時刻を書き、`M5.py` が 1 秒後に画面全体を出し直す
 - M5Paper のランチャーにある、起動を速くする・メモリを節約する仕掛け（タイルのキャッシュ、待ち時間の先読み、眠る nap）は持たない
