@@ -14,6 +14,7 @@ import binascii
 import hashlib
 import json
 import os
+import time
 
 import M5
 from launcher import gfx
@@ -49,13 +50,15 @@ class Log:
         lcd.drawLine(20, top, lcd.width() - 20, top, 0x000000)
         lcd.endWrite()
         self.y = top + 14
+        if status:
+            status.last = None  # 画面ごと消したので、下の欄も次は描き直す
 
     def print(self, text):
         print(text)
         lcd = M5.Lcd
         lcd.setFont(lcd.FONTS.EFontJA24)
         lines = gfx.wrap(str(text), lcd.width() - 40, lcd)
-        if self.y + self.line_h * len(lines) > lcd.height() - 20:
+        if self.y + self.line_h * len(lines) > status_top() - 10:
             self.clear()
         lcd.startWrite()
         lcd.setFont(lcd.FONTS.EFontJA24)
@@ -67,6 +70,58 @@ class Log:
 
 
 log = None
+status = None
+
+STATUS_H = 150  # 下の「いま取っているもの」と進み具合の欄の高さ
+
+
+def status_top():
+    return M5.Lcd.height() - STATUS_H
+
+
+def mb(n):
+    return "%.1f MB" % (n / 1048576) if n >= 104858 else "%d KB" % max(0, (n + 1023) // 1024)
+
+
+class Status:
+    """画面の下の欄: いま何をしているか（1 行目）と、進み具合の棒（2 行目）。
+
+    電子ペーパーなので、描き直すのは 1 秒に 1 回まで（force なら必ず）。
+    """
+
+    def __init__(self):
+        self.at = 0
+        self.last = None
+
+    def show(self, text, frac=None, detail="", force=False):
+        now = time.ticks_ms()
+        key = (text, None if frac is None else int(frac * 100), detail)
+        if key == self.last or (not force and time.ticks_diff(now, self.at) < 1000):
+            return
+        self.at = now
+        self.last = key
+        lcd = M5.Lcd
+        top = status_top()
+        w = lcd.width()
+        lcd.startWrite()
+        lcd.fillRect(0, top, w, STATUS_H, 0xFFFFFF)
+        lcd.drawLine(20, top, w - 20, top, 0x000000)
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setTextColor(0x000000, 0xFFFFFF)
+        lines = gfx.wrap(str(text), w - 40, lcd)
+        lcd.drawString(lines[0] if lines else "", 20, top + 14)
+        if frac is not None:
+            y = top + 62
+            bw = w - 40
+            lcd.drawRect(20, y, bw, 26, 0x000000)
+            fill = int((bw - 4) * max(0.0, min(1.0, frac)))
+            if fill > 0:
+                lcd.fillRect(22, y + 2, fill, 22, 0x000000)
+            lcd.drawString(("%d%%  " % int(frac * 100)) + detail, 20, y + 36)
+        lcd.endWrite()
+
+    def clear(self):
+        self.show("", force=True)
 
 
 def exists(path):
@@ -117,18 +172,97 @@ def fetch(url, dest):
     os.rename(part, dest)
 
 
-def fetch_checked(url, dest, sha):
-    """sha256 が合うときだけ dest を置き換える。変わっていなければ取らない。変えたら True。"""
-    if file_sha256(dest) == sha:
-        return False
-    makedirs(dest.rsplit("/", 1)[0])
-    tmp = dest + ".new"
-    fetch(url, tmp)
-    if file_sha256(tmp) != sha:
-        os.remove(tmp)
-        raise OSError("中身が一覧と合いません: " + url)
-    os.rename(tmp, dest)
-    return True
+def file_size(path):
+    try:
+        return os.stat(path)[6]
+    except OSError:
+        return 0
+
+
+def fetch_progress(url, dest, on_bytes):
+    """fetch と同じだが、curl を裏で動かし、取れた大きさを on_bytes(バイト数) で知らせる。"""
+    part = dest + ".part"
+    rcfile = dest + ".rc"
+    for f in (part, rcfile):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+    os.system("(curl -fsSL --retry 2 --connect-timeout 15 -o %s %s; echo $? >%s) >/dev/null 2>&1 &"
+              % (sh_quote(part), sh_quote(url), sh_quote(rcfile)))
+    while True:
+        rc = None
+        try:
+            with open(rcfile) as f:
+                t = f.read().strip()
+            if t:
+                rc = int(t)
+        except (OSError, ValueError):
+            pass
+        if rc is not None:
+            break
+        on_bytes(file_size(part))
+        time.sleep_ms(300)
+    try:
+        os.remove(rcfile)
+    except OSError:
+        pass
+    if rc != 0:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise OSError("取得できません（curl %d）: %s" % (rc, url))
+    os.rename(part, dest)
+
+
+class Task:
+    """取ってくる 1 ファイル。label は画面に出す名前。"""
+
+    def __init__(self, url, dest, sha, size, label, owner=None):
+        self.url, self.dest, self.sha, self.size, self.label, self.owner = url, dest, sha, int(size or 0), label, owner
+
+
+def plan(task_list, cands, what):
+    """cands（Task）のうち、手元と中身が違うものを task_list に足す。確かめている間も下の欄に出す。"""
+    for i, t in enumerate(cands):
+        status.show("%s を確かめています（%d/%d）" % (what, i + 1, len(cands)), (i + 1) / len(cands), t.label)
+        if file_sha256(t.dest) != t.sha:
+            task_list.append(t)
+
+
+def run_tasks(tasks):
+    """tasks を順に取ってくる（sha256 が合うときだけ置き換える）。下の欄に名前と進み具合を出す。"""
+    if not tasks:
+        return
+    total = sum(t.size for t in tasks) or 1
+    done = 0
+    log.print("%d 個のファイルを取ってきます（%s）" % (len(tasks), mb(total)))
+    for i, t in enumerate(tasks):
+        head = "取得中（%d/%d）: %s" % (i + 1, len(tasks), t.label)
+        print(head + "（%s）" % mb(t.size))
+        shown = [0]
+
+        def on_bytes(n, t=t, head=head, done=done, shown=shown):
+            status.show(head, (done + min(n, t.size)) / total,
+                        "%s / %s（全体 %s / %s）" % (mb(n), mb(t.size), mb(done + min(n, t.size)), mb(total)))
+            # SSH（端末）には、大きいものだけ 4 分の 1 ごとに出す
+            if t.size >= 1048576:
+                q = n * 4 // t.size
+                if q > shown[0] and q < 4:
+                    shown[0] = q
+                    print("  … %d%%" % (q * 25))
+
+        status.show(head, done / total, "0 / %s" % mb(t.size), force=True)
+        makedirs(t.dest.rsplit("/", 1)[0])
+        tmp = t.dest + ".new"
+        fetch_progress(t.url, tmp, on_bytes)
+        if file_sha256(tmp) != t.sha:
+            os.remove(tmp)
+            raise OSError("中身が一覧と合いません: " + t.url)
+        os.rename(tmp, t.dest)
+        done += t.size
+    status.show("取り終わりました", 1.0, mb(total), force=True)
 
 
 def remove_tree(path):
@@ -166,14 +300,17 @@ def sync_runtime(repo):
             old = set(ln.split()[2] for ln in f.read().splitlines() if ln.strip())
     except OSError:
         pass
-    changed = 0
-    for sha, _size, path in entries:
+    cands = []
+    for sha, size, path in entries:
         if ".." in path or path.startswith("/"):
             raise OSError("おかしなパス: " + path)
-        if fetch_checked(repo + "kindle/" + path, ROOT + "/" + path, sha):
-            changed += 1
-            if path == "micropython":
-                os.system("chmod 755 " + sh_quote(ROOT + "/micropython"))
+        cands.append(Task(repo + "kindle/" + path, ROOT + "/" + path, sha, size, "実行環境 " + path))
+    tasks = []
+    plan(tasks, cands, "実行環境")
+    run_tasks(tasks)
+    changed = len(tasks)
+    if any(t.dest == ROOT + "/micropython" for t in tasks):
+        os.system("chmod 755 " + sh_quote(ROOT + "/micropython"))
     if changed:
         write_text(CHANGED, "1")
     for path in old - set(e[2] for e in entries):
@@ -217,18 +354,24 @@ def sync_apps(repo):
     state = read_json(STATE, {})
     makedirs(ROOT + "/apps")
     keep = {}
+    cands = []
     for a in apps:
         aid = a["id"]
         if not aid or not all(c.isalpha() or c.isdigit() or c in "_-" for c in aid):
             raise OSError("おかしな id: " + aid)
-        files = a.get("debug_files") or a["files"]  # Kindle は CPU が違うので .py を使う
-        base = ROOT + "/apps/" + aid
-        n = 0
-        for f in files:
+        for f in a.get("debug_files") or a["files"]:  # Kindle は CPU が違うので .py を使う
             if ".." in f["path"] or f["path"].startswith("/"):
                 raise OSError("おかしなパス: " + f["path"])
-            if fetch_checked(repo + "apps/" + aid + "/" + f["path"], base + "/" + f["path"], f["sha256"]):
-                n += 1
+            cands.append(Task(repo + "apps/" + aid + "/" + f["path"], ROOT + "/apps/" + aid + "/" + f["path"],
+                              f["sha256"], f.get("size"), a.get("name", aid) + " " + f["path"], aid))
+    tasks = []
+    plan(tasks, cands, "アプリ")
+    run_tasks(tasks)
+    for a in apps:
+        aid = a["id"]
+        files = a.get("debug_files") or a["files"]
+        base = ROOT + "/apps/" + aid
+        n = sum(1 for t in tasks if t.owner == aid)
         paths = [f["path"] for f in files]
         for p in (state.get(aid) or {}).get("files", []):
             if p not in paths:
@@ -283,8 +426,9 @@ def wait_tap():
 
 
 def main():
-    global log
+    global log, status
     log = Log()
+    status = Status()
     repo = repo_url()
     log.print("配信元: " + repo)
     try:
@@ -297,9 +441,11 @@ def main():
         count = sync_apps(repo)
         log.print("Kindle 向けのアプリは %d 個です。" % count)
         log.print("")
+        status.show("終わりました", force=True)
         log.print("終わりました。" + ("" if NO_WAIT else "触ると戻ります。"))
     except Exception as e:  # noqa: BLE001
         log.print("")
+        status.show("失敗しました", force=True)
         log.print("失敗しました: " + str(e))
         log.print("Wi-Fi を確かめて、もう一度試してください。" + ("" if NO_WAIT else "触ると戻ります。"))
         if NO_WAIT:
