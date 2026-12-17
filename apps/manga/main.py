@@ -106,7 +106,8 @@ class Item:
 GRID_COLS = 3
 GRID_ROWS = 3
 GRID_GAP = 12
-COVER_H = 196  # タイルの中の表紙の枠の高さ。下に題名 2 行
+COVER_H = 188  # タイルの中の表紙の枠の高さ。下に題名 2 行
+TITLE_LH = 24  # 題名の行の間隔（Kindle の字は font_h より背が高いので決め打ち）
 
 
 def _draw_folder(x, y, w, h, color):
@@ -207,7 +208,7 @@ def list_screen(title, items, idle=None, mark=None):
         ly = cy + COVER_H + 10
         for ln in gfx.wrap(it.title, w)[:2]:
             lcd.drawString(ln, x, ly)
-            ly += gfx.font_h(f) + 2
+            ly += TITLE_LH
         return drawn
 
     def ask_covers():

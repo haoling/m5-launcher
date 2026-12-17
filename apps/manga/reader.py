@@ -94,6 +94,7 @@ class Reader:
         self.batch = None  # 裏で走っている curl: {"w": 結果のファイル, "jobs": [...], "seen": 読んだ行数}
         self._bn = 0
         self.hi_asked = set()
+        self.unsaved = None  # 端末の記録をまだ書いていない（めくった時刻）
         self.turns = 0
         self.moved_at = None  # しおりを送っていない移動の時刻
         self.put_done = None  # 裏で送ったしおりの結果のファイル
@@ -270,6 +271,8 @@ class Reader:
     def poll(self):
         """裏の取得・しおりの送信を見る。今のページが取り直せたら True。"""
         redraw = self._poll_batch()
+        if self.unsaved is not None and time.ticks_diff(time.ticks_ms(), self.unsaved) > 3000:
+            self.save_now()
         if self.put_done and store.exists(self.put_done):
             with open(self.put_done) as f:
                 code = f.read().strip()
@@ -401,7 +404,14 @@ class Reader:
             if not b.get("as", True):
                 b["dirty"] = True
         store.touch(self.bid)
-        store.save()
+        self.unsaved = time.ticks_ms()  # 保存はめくるたびではなく、止まってから（poll）か閉じるとき
+
+    def save_now(self):
+        if self.unsaved is not None:
+            self.unsaved = None
+            t0 = time.ticks_ms()
+            store.save()
+            log("save %dms" % time.ticks_diff(time.ticks_ms(), t0))
 
     def push_bg(self):
         """しおり（今のページ）を裏でサーバへ送る。"""
@@ -558,12 +568,11 @@ class Reader:
                         continue
                 else:
                     continue
-                t0 = time.ticks_ms()
                 self.moved()
-                log("save %dms" % time.ticks_diff(time.ticks_ms(), t0))
                 self.draw(self._flash_now())
                 self.prefetch()
         finally:
+            self.save_now()
             if self.moved_at is not None:
                 self.push_now()
             leave()

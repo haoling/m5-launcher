@@ -49,9 +49,10 @@ def load():
 
 
 def save():
-    s = load()
+    # json.dump は細かく何千回も write するので、Kindle の /mnt/us では 4 秒以上かかった。文字列にしてから 1 回で書く
+    data = json.dumps(load())
     with open(STATE + ".new", "w") as f:
-        json.dump(s, f)
+        f.write(data)
     os.rename(STATE + ".new", STATE)
 
 
