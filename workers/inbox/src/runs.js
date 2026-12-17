@@ -213,18 +213,86 @@ async function firmware(env, ctx, limited, run, dev, CORS) {
 
 // ---------------------------------------------------------------- Kindle
 
+// kindle-sync は字体などで数十 MB あり、zip ごとメモリに読むと Worker のメモリが足りない。そこで取り出し先（Azure）に
+// Range で問い合わせ、zip の末尾（中央ディレクトリ）と要るファイルの部分だけを取る。CI は圧縮せずに上げるので、
+// ファイルの部分はそのまま流して返せる。取り出し先の URL（数分で切れる）は、同じ isolate で 3 分使い回す。
+const RANGE_URL_SEC = 180;
+let rangeUrl = null; // {artifact, url, at}
+
+async function artifactUrl(env, limited, artifact) {
+  const now = Date.now() / 1000;
+  if (rangeUrl && rangeUrl.artifact === artifact && now - rangeUrl.at < RANGE_URL_SEC) return rangeUrl.url;
+  if (await limited()) throw new HttpError(429, "回数が多すぎます。少し待ってください");
+  const r = await gh(env, `actions/artifacts/${artifact}/zip`, { redirect: "manual" });
+  const loc = r.headers.get("Location");
+  if (r.status !== 302 || !loc) throw new HttpError(502, `artifact を取り出せませんでした（GitHub が ${r.status} を返しました）`);
+  rangeUrl = { artifact, url: loc, at: now };
+  return loc;
+}
+
+async function fetchRange(url, range) {
+  const r = await fetch(url, { headers: { Range: "bytes=" + range } });
+  if (r.status !== 206) throw new HttpError(502, `artifact の一部を取れませんでした（${r.status}）`);
+  return r;
+}
+
+async function rangeBytes(url, range) {
+  const r = await fetchRange(url, range);
+  const total = Number((r.headers.get("Content-Range") || "").split("/")[1]);
+  return { buf: new Uint8Array(await r.arrayBuffer()), total };
+}
+
+// { パス: {method, size, csize, offset} }（JSON にして Cache API に置く）
+async function kindleIndex(env, ctx, limited, artifact) {
+  const res = await cached(`kindex/${artifact}`, 7 * 86400, ctx, async () => {
+    const url = await artifactUrl(env, limited, artifact);
+    let { buf: tail, total } = await rangeBytes(url, "-65536");
+    const base = total - tail.length;
+    const v = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+    let eocd = -1;
+    for (let i = tail.length - 22; i >= 0; i--) {
+      if (v.getUint32(i, true) === 0x06054b50) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) throw new HttpError(502, "artifact の zip が読めません");
+    const cdSize = v.getUint32(eocd + 12, true);
+    const cdOff = v.getUint32(eocd + 16, true);
+    // 中央ディレクトリが末尾の 64 KB に入っていなければ、そこだけ取り直す
+    let cd;
+    if (cdOff >= base) cd = tail.subarray(cdOff - base, cdOff - base + cdSize);
+    else cd = (await rangeBytes(url, `${cdOff}-${cdOff + cdSize - 1}`)).buf;
+    // zipIndex は「中央ディレクトリ＋EOCD」の並びを読めるので、EOCD を付けて渡す（オフセットは 0 からに直す）
+    const eo = tail.slice(eocd, eocd + 22);
+    new DataView(eo.buffer).setUint32(16, 0, true);
+    const both = new Uint8Array(cd.length + eo.length);
+    both.set(cd);
+    both.set(eo, cd.length);
+    const index = Object.fromEntries(zipIndex(both));
+    return new Response(JSON.stringify(index), { headers: { "Content-Type": "application/json" } });
+  });
+  return res.json();
+}
+
 async function kindleFile(env, ctx, limited, run, path, CORS) {
   const a = await artifactOf(env, ctx, limited, run, KINDLE_ARTIFACT);
-  const zip = await openZip(env, ctx, limited, a.artifact);
-  const e = zip.index.get(path);
-  if (!e) throw new HttpError(404, "ありません: kindle/" + path);
-  // ファームと同じく、大きいものを展開すると CPU 時間が足りないので、圧縮していない zip だけを扱う
-  if (e.method !== 0 && e.size > 256 * 1024) throw new HttpError(502, `この run の ${KINDLE_ARTIFACT} は圧縮されています`);
-  const body = await zipEntry(zip.buf, e);
-  return new Response(body, {
+  const res = await cached(`kfile/${a.artifact}/${path}`, 7 * 86400, ctx, async () => {
+    const e = (await kindleIndex(env, ctx, limited, a.artifact))[path];
+    if (!e) throw new HttpError(404, "ありません: kindle/" + path);
+    if (e.method !== 0) throw new HttpError(502, `この run の ${KINDLE_ARTIFACT} は圧縮されています`);
+    const url = await artifactUrl(env, limited, a.artifact);
+    const { buf: h } = await rangeBytes(url, `${e.offset}-${e.offset + 29}`);
+    const hv = new DataView(h.buffer, h.byteOffset, h.byteLength);
+    if (h.length < 30 || hv.getUint32(0, true) !== 0x04034b50) throw new HttpError(502, "artifact の zip が読めません");
+    const start = e.offset + 30 + hv.getUint16(26, true) + hv.getUint16(28, true);
+    if (e.csize === 0) return new Response(new Uint8Array(0));
+    const r = await fetchRange(url, `${start}-${start + e.csize - 1}`);
+    return new Response(r.body, { headers: { "Content-Type": "application/octet-stream", "Content-Length": String(e.csize) } });
+  });
+  return new Response(res.body, {
     headers: {
       "Content-Type": TYPES[path.split(".").pop()] || "application/octet-stream",
-      "Content-Length": String(body.length),
       "Cache-Control": "public, max-age=86400, immutable",
       ...CORS,
     },
