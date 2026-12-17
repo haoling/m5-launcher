@@ -88,12 +88,14 @@ if [ "$APP" = home ]; then
   done
   killall -STOP volumd 2>/dev/null
 fi
-rm -f "$FIFO" "$SAVER"
+rm -f "$FIFO" "$SAVER" /var/tmp/m5k-wake.log
 if mkfifo "$FIFO"; then
-  lipc-wait-event -m com.lab126.powerd goingToScreenSaver,outOfScreenSaver >"$FIFO" 2>/dev/null &
+  lipc-wait-event -m com.lab126.powerd goingToScreenSaver,outOfScreenSaver,wakeupFromSuspend >"$FIFO" 2>/dev/null &
   WPID=$!
   # スリープ（スクリーンセーバー）の間は SAVER を置く。ランチャーはその間ヘッダーを描き直さない（時計セイバーの上に出てしまう）
   (while read -r ev _; do
+    # 起きてから描き直すまでを測る記録（M5.py も同じファイルに書く。/proc/uptime の秒）
+    echo "$(cut -d' ' -f1 /proc/uptime) powerd $ev" >>/var/tmp/m5k-wake.log
     case "$ev" in
       goingToScreenSaver) : >"$SAVER" ;;
       outOfScreenSaver) rm -f "$SAVER"; date +%s >"$WAKE" ;;
