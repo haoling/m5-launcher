@@ -128,8 +128,20 @@ def _run(args, url, out, data=None, method=None):
         r = ["0", ""]
     code = int(r[0]) if r[0].isdigit() else 0
     if rc != 0 and not code:
-        raise OSError("サーバにつながりません")
+        raise OSError(_offline_reason())
     return code, (r[1] if len(r) > 1 else "").strip().lower()
+
+
+def _offline_reason():
+    """通信できなかったわけ。LTE の間は自作アプリから通信しない（run.sh の見張りの curl が断る）ので、それを伝える。"""
+    try:
+        import netstat
+
+        if netstat.on_lte():
+            return netstat.LTE_MESSAGE
+    except Exception:  # noqa: BLE001  netstat が無い実行環境（古い版）でも動くように
+        pass
+    return "サーバにつながりません"
 
 
 def _read(path, keep=False):
