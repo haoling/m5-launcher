@@ -102,6 +102,7 @@ class Item:
         self.key = key
         self.right = right
         self.cover = cover  # 表紙の href（巻だけ）
+        self.long = False  # 長押しで選ばれた（list_screen が付ける）
 
 
 GRID_COLS = 3
@@ -342,6 +343,7 @@ def list_screen(title, items, idle=None, mark=None):
                             gfx.epd_mode("fastest")
                             draw_tile(kk, items[base_i + kk], inverted=True)
                             lcd.display()
+                            items[base_i + kk].long = k == "long"
                             return items[base_i + kk]
                     continue
                 if y >= top + per() * ui.ROW_H:
@@ -355,6 +357,7 @@ def list_screen(title, items, idle=None, mark=None):
                     lcd.setTextColor(ui.BG, ui.FG)
                     lcd.drawString(gfx.fit(items[i].title, s.w - ui.MARGIN * 2), ui.MARGIN, yy + (ui.ROW_H - gfx.font_h(gfx.font())) // 2)
                     lcd.display()
+                    items[i].long = k == "long"
                     return items[i]
         if move and 0 <= st["page"] + move < pages():
             st["page"] += move
@@ -452,7 +455,7 @@ def browse(href, title=None):
         if it.kind == "nav":
             browse(e.href, e.title)
         else:
-            volume(e.id)
+            open_volume(e.id, it.long)
 
 
 # ---------------------------------------------------------------- 巻の画面
@@ -472,6 +475,19 @@ def _cover(bid):
         if not store.exists(p):
             _no_cover.add(bid)
     return p if store.exists(p) else None
+
+
+def open_volume(bid, long):
+    """一覧で巻を選んだとき。タップは続きから読み、長押しは巻の画面（設定・同期）。"""
+    if long:
+        volume(bid)
+        return
+    r = open_book(bid)
+    while isinstance(r, tuple):  # 次の巻を続けて読む
+        bid = r[1]
+        r = open_book(bid)
+    if r == "volume":
+        volume(bid)
 
 
 def volume(bid):
@@ -734,7 +750,7 @@ def recent_screen():
         if it is None:
             return
         mark = it.key
-        volume(it.key)
+        open_volume(it.key, it.long)
         items = [Item(v.get("t") or k, "book", k, status_text(v), v.get("cover")) for k, v in store.recent()]
 
 
