@@ -34,7 +34,10 @@ say() {
   M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$ROOT/micropython" "$ROOT/runtime/toast.py" "$1" "${2:-2.5}" >>"$LOG" 2>&1
 }
 
-running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
+# setsid が fork すると $! は cloudflared ではなくなるので、名前で探す（Kindle で cloudflared を使うのはこれだけ）
+cf_pids() { pidof cloudflared 2>/dev/null; }
+
+running() { [ -n "$(cf_pids)" ]; }
 
 # 端末から切り離して裏で動かす（setsid が無ければ nohup）
 bg() {
@@ -89,16 +92,16 @@ start() {
   echo $! >"$PID"
   hours=${REMOTE_HOURS:-$(cat "$HOURS_FILE" 2>/dev/null)}
   hours=${hours:-3}
-  bg sh -c "sleep $((hours * 3600)); sh '$ROOT/remote.sh' stop" >/dev/null 2>&1 &
-  echo $! >"$TIMER"
+  # タイマーは自分の pid を書く（setsid が fork しても止められるように）。時間が来たら自分が stop になる
+  bg sh -c "echo \$\$ >'$TIMER'; sleep $((hours * 3600)); exec sh '$ROOT/remote.sh' stop" >/dev/null 2>&1 &
   say "リモート接続: オン（${hours} 時間）"
 }
 
 stop() {
-  for f in "$TIMER" "$PID"; do
-    # 時間切れで呼ばれたときは、自分がタイマーなので自分は消さない
-    [ -f "$f" ] && [ "$(cat "$f")" != "$$" ] && kill "$(cat "$f")" 2>/dev/null
-  done
+  # 時間切れで呼ばれたときは、自分がタイマーなので自分は消さない
+  [ -f "$TIMER" ] && [ "$(cat "$TIMER")" != "$$" ] && kill "$(cat "$TIMER")" 2>/dev/null
+  p=$(cf_pids)
+  [ -n "$p" ] && kill $p 2>/dev/null
   rm -rf "$RUN"
   no_sleep 0
   log "=== stop"
