@@ -107,6 +107,21 @@ start_sshd() {
   if [ -s "$SSHD_FILE" ]; then
     log "sshd: $(cat "$SSHD_FILE")"
     sh -c "$(cat "$SSHD_FILE")" >>"$LOG" 2>&1
+  elif [ -x /mnt/us/jobman/bin/dropbearmulti ]; then
+    # jobman（KPM）の「Enable Wifi SSH」と同じ起動の仕方（鍵の置き場・authorized_keys は jobman の dropbear に
+    # 組み込み済み: /mnt/us/jobman/ssh/etc/dropbear/）。設定は /mnt/us/jobman/ssh/etc/config.toml。
+    # 違いは 127.0.0.1:22 だけで待つこと（Wi-Fi 側の防火壁は開けない）
+    conf=/mnt/us/jobman/ssh/etc/config.toml
+    tv() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([^\"#]*\)\"\{0,1\}.*/\1/p" "$conf" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*$//'; }
+    opts="-R -H /mnt/us -p 127.0.0.1:22 -P $SSHD_PID"
+    if [ "$(tv ALLOW_PASSWORD_LOGIN)" = false ]; then
+      opts="$opts -s"
+    elif [ "$(tv PASSWORD_OVERRIDE_ENABLED)" = true ] && [ -n "$(tv PASSWORD)" ]; then
+      opts="$opts -Y $(tv PASSWORD)"
+    fi
+    log "sshd: jobman dropbear"
+    # shellcheck disable=SC2086
+    /mnt/us/jobman/bin/dropbearmulti dropbear $opts >>"$LOG" 2>&1
   else
     find_dropbear || { log "sshd: dropbear not found"; SSHD_WHY="dropbear が見つかりません"; return 1; }
     # 鍵は USBNetLite のものを使う（同じ指紋になる）。無ければ自分の置き場に作る
