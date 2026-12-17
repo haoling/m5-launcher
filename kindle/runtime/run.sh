@@ -36,6 +36,11 @@ fi
 echo $$ >"$LOCK"
 
 DUMP=/var/tmp/m5kindle-fb.dump
+# Kindle を逆さに持って起動すると、画面（fb0）が 180 度回った状態のことがある。FBInk はそれに合わせて
+# 絵を回すがタッチは回らないので、見た目とタッチがずれ、傾きでの回転も常に逆になる。
+# そこで起動中は回転を 0（ボタンが右）に戻し、終わったら元の値に戻す
+ROT=/sys/class/graphics/fb0/rotate
+OLD_ROT=
 
 restore() {
   [ -n "$WPID" ] && kill "$WPID" 2>/dev/null
@@ -43,6 +48,7 @@ restore() {
   killall -CONT volumd 2>/dev/null
   # 起動前の画面の中身を戻してから Kindle の画面を再開する（KOReader と同じ）。
   # Kindle のホームは変わった所しか描き直さないので、戻さないとアプリの絵が一部残る。
+  [ -n "$OLD_ROT" ] && echo "$OLD_ROT" >"$ROT" 2>/dev/null
   [ -f "$DUMP" ] && cat "$DUMP" >/dev/fb0 && rm -f "$DUMP"
   killall -CONT awesome 2>/dev/null
   lipc-set-prop com.lab126.pillow disableEnablePillow enable
@@ -77,6 +83,11 @@ EOF
 fi
 
 cat /dev/fb0 >"$DUMP"
+r=$(cat "$ROT" 2>/dev/null)
+if [ -n "$r" ] && [ "$r" != 0 ]; then
+  OLD_ROT=$r
+  echo 0 >"$ROT" 2>/dev/null
+fi
 lipc-set-prop com.lab126.pillow disableEnablePillow disable
 killall -STOP awesome
 if [ "$APP" = home ]; then
