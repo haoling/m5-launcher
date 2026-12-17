@@ -1,0 +1,7 @@
+{
+  "name": "マンガ",
+  "description": "家の Ubooquity のマンガを Wi-Fi で読む",
+  "version": 1,
+  "devices": ["kindle"],
+  "order": 41
+}

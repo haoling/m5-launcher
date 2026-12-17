@@ -4,7 +4,7 @@
 #
 # - アプリのディレクトリに移って main.py を実行する（M5Paper と同じく、相対パスはアプリのディレクトリ）
 # - /sd/... は <データの置き場>（既定は /mnt/us/m5kindle/sd）に読み替える（進み具合の保存など）
-# - <開くもの> を渡すと、アプリにそれを開かせる（今はリーダーだけ: 本のパス /sd/books/…）
+# - <開くもの> を渡すと、アプリにそれを開かせる（リーダー: 本のパス /sd/books/…、マンガ: 巻の id）
 # - 終わったら（例外でも）入力と画面を手放し、本棚の本（kbooks）を並べ直す
 import builtins
 import os
@@ -77,6 +77,9 @@ if OPEN and APP_ID == "reader":
         return True
 
     _json_file(SD + "/config/reader.json", _reader)
+if OPEN and APP_ID == "manga":
+    # マンガは、本棚の巻（m5km_<id>.sh）から開かれたら、その巻の画面を開く
+    _json_file(SD + "/config/manga.json", lambda d: d.update(open=OPEN) is None)
 if APP_ID == "inbox":
     # 送信ページに出す名前（無ければ M5Paper になってしまう）
     _json_file(SD + "/config/inbox.json", lambda d: "name" not in d and d.update(name="Kindle") is None)

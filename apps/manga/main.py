@@ -1,0 +1,613 @@
+# マンガ: 家の Ubooquity のマンガを Wi-Fi で読む（Kindle 専用）
+#
+# 一覧は Ubooquity の OPDS をたどる。巻を選ぶと「巻の画面」（表紙・読んだ位置・本ごとの設定）、
+# 「読む」で画面いっぱいに読む（reader.py）。ページはサーバが幅 1264 の JPEG にして渡してくれる。
+#
+# しおり・既読は Ubooquity と同期する（本ごとに自動同期のオン・オフ、既定はオン）。
+# オフでも、巻の画面で手動で「サーバへ送る」「サーバから受け取る」ができる。
+# 本ごとに「しおりを固定」もでき、固定した本は読み進めてもしおりが動かず、毎回同じページから開く。
+#
+# 接続先は /var/local/m5manga/server.json（ub.py）。
+
+import time
+
+import M5
+from launcher import gfx
+
+import opds
+import reader
+import store
+import ub
+import ui
+
+ROOT_FEED = "/opds/comics"  # ub.base() からの位置
+LATEST_FEED = "/opds/comics?latest=true"
+
+
+def status_text(b):
+    """一覧の右に出す、読んだ具合。"""
+    st = b.get("st")
+    if st == "done":
+        return "読了"
+    if st == "reading":
+        return "%d/%d" % (b.get("p", 0) + 1, b.get("n") or 0) if b.get("n") else "読みかけ"
+    return "未読"
+
+
+def human(mark, n):
+    if mark is ub.UNREAD:
+        return "未読"
+    if mark == ub.FINISHED:
+        return "読了"
+    return "%d ページ（%d ページ中）" % (mark + 1, n) if n else "%d ページ" % (mark + 1)
+
+
+def local_mark(b):
+    if b.get("fx"):
+        fp = b.get("fp") or [0, 0]
+        return fp[0]
+    st = b.get("st")
+    if st == "done":
+        return ub.FINISHED
+    if st != "reading":
+        return ub.UNREAD
+    return b.get("p", 0)
+
+
+def apply_mark(b, mark):
+    """サーバのしおりを端末の記録にする。"""
+    if b.get("fx"):
+        if mark is not ub.UNREAD and mark != ub.FINISHED:
+            b["fp"] = [mark, 0]
+        return
+    if mark is ub.UNREAD:
+        b["st"], b["p"], b["h"] = "unread", 0, 0
+    elif mark == ub.FINISHED:
+        b["st"] = "done"
+    else:
+        b["st"], b["p"], b["h"] = "reading", mark, 0
+    b["dirty"] = False
+
+
+def send(bid):
+    """端末のしおりをサーバへ送る（待つ）。"""
+    b = store.book(bid)
+    ub.put_mark(bid, local_mark(b))
+    b["dirty"] = False
+    store.save()
+
+
+def flush_dirty():
+    """送れていなかったしおり（自動同期の本だけ）を送る。"""
+    for bid, b in list(store.load()["books"].items()):
+        if b.get("dirty") and b.get("as", True) and not b.get("fx"):
+            try:
+                send(bid)
+            except OSError as e:
+                print("manga: flush", bid, e)
+                return
+
+
+# ---------------------------------------------------------------- 一覧
+
+
+class Item:
+    """一覧の 1 行。"""
+
+    def __init__(self, title, kind, key, right=""):
+        self.title = title
+        self.kind = kind  # "nav" / "book" / "act"
+        self.key = key
+        self.right = right
+
+
+def list_screen(title, items, idle=None, mark=None):
+    """一覧から選ばせる。選んだ Item か、戻るなら None。idle() が True を返したら一覧を描き直す。"""
+    s = ui.screen()
+    lcd = M5.Lcd
+    top = ui.HEADER_H
+    rows = (s.h - top - ui.FOOTER_H) // ui.ROW_H
+    pages = max(1, (len(items) + rows - 1) // rows)
+    page = 0
+    if mark is not None:
+        for i, it in enumerate(items):
+            if it.key == mark:
+                page = i // rows
+    fy = s.h - ui.FOOTER_H + 12
+    prev_r = (ui.MARGIN, fy, 150, ui.FOOTER_H - 24)
+    next_r = (s.w - ui.MARGIN - 150, fy, 150, ui.FOOTER_H - 24)
+    hdr = [None]
+
+    def draw():
+        ui.begin("quality")
+        lcd.fillScreen(ui.BG)
+        hdr[0] = ui.header(title, "戻る")[0]
+        f = ui.font()
+        fh = gfx.font_h(f)
+        shown = items[page * rows : (page + 1) * rows]
+        if not items:
+            lcd.setTextColor(ui.SUB, ui.BG)
+            lcd.drawCenterString("何もありません", s.w // 2, top + ui.ROW_H)
+        for i, it in enumerate(shown):
+            y = top + i * ui.ROW_H
+            ty = y + (ui.ROW_H - fh) // 2
+            x = ui.MARGIN
+            if it.kind == "nav":
+                lcd.fillRect(x, ty + fh // 6, fh // 2, fh // 6, ui.SUB)
+                lcd.fillRoundRect(x, ty + fh // 4, fh, fh * 3 // 4, 2, ui.SUB)
+                x += fh + 12
+            elif it.kind == "act":
+                lcd.fillTriangle(x + 4, ty + 4, x + 4, ty + fh - 4, x + fh - 6, ty + fh // 2, ui.FG)
+                x += fh + 12
+            rw = 0
+            if it.right:
+                ui.font(16)
+                rw = lcd.textWidth(it.right) + 12
+                lcd.setTextColor(ui.SUB, ui.BG)
+                lcd.drawRightString(it.right, s.w - ui.MARGIN, y + (ui.ROW_H - gfx.font_h(gfx.font(16))) // 2)
+                ui.font()
+            lcd.setTextColor(ui.FG, ui.BG)
+            lcd.drawString(gfx.fit(it.title, s.w - ui.MARGIN - rw - x), x, ty)
+            lcd.fillRect(ui.MARGIN, y + ui.ROW_H - 1, s.w - ui.MARGIN * 2, 1, ui.LIGHT)
+        lcd.fillRect(0, s.h - ui.FOOTER_H, s.w, 2, ui.FG)
+        ui.button(prev_r[0], prev_r[1], prev_r[2], prev_r[3], "前へ", page > 0)
+        ui.button(next_r[0], next_r[1], next_r[2], next_r[3], "次へ", page < pages - 1)
+        f = ui.font()
+        lcd.setTextColor(ui.FG, ui.BG)
+        lcd.drawCenterString("%d / %d" % (page + 1, pages), s.w // 2, fy + (prev_r[3] - gfx.font_h(f)) // 2)
+        ui.end()
+
+    draw()
+    ui.wait_release()
+    while True:
+        ev = ui.event(idle, 700)
+        k = ev[0]
+        move = 0
+        if k == "idle":
+            draw()
+            continue
+        if k == "A":
+            move = -1
+        elif k == "C":
+            move = 1
+        elif k in ("tap", "long"):
+            x, y = ev[1], ev[2]
+            if ui.hit(hdr[0], x, y):
+                ui.press(hdr[0], "戻る")
+                return None
+            if ui.hit(prev_r, x, y):
+                move = -1
+            elif ui.hit(next_r, x, y):
+                move = 1
+            elif top <= y < top + rows * ui.ROW_H:
+                i = page * rows + (y - top) // ui.ROW_H
+                if i < len(items):
+                    yy = top + (i - page * rows) * ui.ROW_H
+                    gfx.epd_mode("fastest")
+                    lcd.fillRect(0, yy, s.w, ui.ROW_H, ui.FG)
+                    ui.font()
+                    lcd.setTextColor(ui.BG, ui.FG)
+                    lcd.drawString(gfx.fit(items[i].title, s.w - ui.MARGIN * 2), ui.MARGIN, yy + (ui.ROW_H - gfx.font_h(gfx.font())) // 2)
+                    lcd.display()
+                    return items[i]
+        if move and 0 <= page + move < pages:
+            page += move
+            draw()
+
+
+def load_feed(href):
+    """フィードを全部（次のページがあれば 20 ページまで）読む。"""
+    ui.message(["読み込み中…"])
+    feed = opds.parse(ub.get_text(href))
+    nxt = feed.next
+    count = 0
+    while nxt and count < 20:
+        more = opds.parse(ub.get_text(nxt))
+        feed.entries += more.entries
+        nxt = more.next
+        count += 1
+    return feed
+
+
+def browse(href, title=None):
+    """OPDS のフォルダをたどる。巻を開いたら、閉じたあとこのフォルダに戻る。"""
+    try:
+        feed = load_feed(href)
+    except OSError as e:
+        ui.error(e)
+        return
+    title = title or feed.title
+    books = [e for e in feed.entries if e.kind == "book"]
+    for e in books:
+        store.remember(e, href)
+    if books:
+        store.save()
+    mark = None
+    srv = {}  # サーバのしおり（id → 表示）
+
+    def make_items():
+        out = []
+        for e in feed.entries:
+            if e.kind == "nav":
+                out.append(Item(e.title, "nav", e.id))
+            else:
+                b = store.book(e.id)
+                right = srv.get(e.id) if (e.id in srv and b.get("as", True) and not b.get("dirty")) else status_text(b)
+                out.append(Item(e.title, "book", e.id, right))
+        return out
+
+    # 巻のしおりを裏で取る（自動同期の本だけ）。取れたら一覧を描き直す
+    marks_dir = ub.TMP + "/marks"
+    want = [e.id for e in books if store.book(e.id).get("as", True)][:60]
+    fetching = [False]
+    if want:
+        try:
+            ub.get_marks_bg(want, marks_dir)
+            fetching[0] = True
+        except OSError as e:
+            print("manga: marks", e)
+
+    def idle():
+        if not fetching[0] or not store.exists(marks_dir + "/.done"):
+            return False
+        fetching[0] = False
+        changed = False
+        for bid in want:
+            try:
+                with open(marks_dir + "/" + bid) as f:
+                    code, _, body = f.read().partition(" ")
+            except OSError:
+                continue
+            b = store.book(bid)
+            if code == "204":
+                mark = ub.UNREAD
+            elif code == "200":
+                mark = ub.parse_mark(body)
+            else:
+                continue
+            if b.get("dirty") or b.get("fx"):
+                continue
+            if local_mark(b) != mark:
+                apply_mark(b, mark)
+                changed = True
+        if changed:
+            store.save()
+        return changed
+
+    while True:
+        it = list_screen(title, make_items(), idle if fetching[0] else None, mark)
+        if it is None:
+            return
+        mark = it.key
+        e = next(x for x in feed.entries if x.id == it.key)
+        if it.kind == "nav":
+            browse(e.href, e.title)
+        else:
+            volume(e.id)
+
+
+# ---------------------------------------------------------------- 巻の画面
+
+
+def _cover(bid):
+    b = store.book(bid)
+    p = store.book_dir(bid) + "/cover.jpg"
+    if not store.exists(p) and b.get("cover"):
+        try:
+            ub.get_file(b["cover"], p)
+        except OSError:
+            pass
+    return p if store.exists(p) else None
+
+
+def volume(bid):
+    """巻の画面。読む・本ごとの設定・手動の同期。"""
+    while True:
+        b = store.book(bid)
+        n = b.get("n") or 0
+        reading = b.get("st") == "reading" or b.get("fx")
+        items = [
+            ("続きから読む" if reading else "読む"),
+            "最初から読む",
+            "自動同期: " + ("オン" if b.get("as", True) else "オフ"),
+            "しおり: " + ("固定" if b.get("fx") else "自動"),
+            ("サーバへ送る", "サーバから受け取る"),
+            ("未読にする", "読了にする"),
+        ]
+        flat = []
+        for it in items:
+            flat += list(it) if isinstance(it, tuple) else [it]
+        act = volume_menu(bid, b, items)
+        if act is None:
+            return
+        label = flat[act]
+        if label in ("読む", "続きから読む", "最初から読む"):
+            r = open_book(bid, start=0 if label == "最初から読む" else None)
+            while isinstance(r, tuple):  # 次の巻を続けて読む
+                bid = r[1]
+                r = open_book(bid)
+            if r == "close":
+                return
+            continue
+        if label.startswith("自動同期"):
+            b["as"] = not b.get("as", True)
+        elif label.startswith("しおり"):
+            b["fx"] = not b.get("fx")
+            if b["fx"]:
+                b["fp"] = [b.get("p", 0), b.get("h", 0)] if b.get("st") == "reading" else [0, 0]
+        elif label == "サーバへ送る":
+            try:
+                ui.message(["サーバへ送っています…"])
+                send(bid)
+                ui.notice("送りました: " + human(local_mark(b), n))
+                time.sleep_ms(1200)
+            except OSError as e:
+                ui.error(e)
+        elif label == "サーバから受け取る":
+            try:
+                ui.message(["サーバのしおりを読んでいます…"])
+                m = ub.get_mark(bid)
+                apply_mark(b, m)
+                store.save()
+                ui.notice("受け取りました: " + human(m, n))
+                time.sleep_ms(1200)
+            except OSError as e:
+                ui.error(e)
+        elif label == "未読にする":
+            b["st"], b["p"], b["h"] = "unread", 0, 0
+            changed_status(bid, b)
+        elif label == "読了にする":
+            b["st"] = "done"
+            changed_status(bid, b)
+        store.save()
+
+
+def changed_status(bid, b):
+    """未読・読了にしたとき。自動同期ならサーバにも送る。"""
+    b["dirty"] = True
+    if b.get("as", True) and not b.get("fx"):
+        try:
+            send(bid)
+        except OSError as e:
+            print("manga: status", e)
+
+
+def volume_menu(bid, b, items):
+    """表紙と題名の下にボタンを並べる。押したボタンの番号（横並びも 1 つずつ数える）、戻るなら None。"""
+    s = ui.screen()
+    lcd = M5.Lcd
+    cover = _cover(bid)
+    top = ui.HEADER_H + 16
+    cw, ch = 200, 280
+    gap = 14
+    bh = 70
+    y0 = top + ch + 24
+    rects, labels = [], []
+    for row, it in enumerate(items):
+        cols = it if isinstance(it, tuple) else (it,)
+        w = (s.w - ui.MARGIN * 2 - gap * (len(cols) - 1)) // len(cols)
+        for k, label in enumerate(cols):
+            rects.append((ui.MARGIN + k * (w + gap), y0 + row * (bh + gap), w, bh))
+            labels.append(label)
+    ui.begin("quality")
+    lcd.fillScreen(ui.BG)
+    back = ui.header("巻", "戻る")[0]
+    if cover:
+        try:
+            with open(cover, "rb") as f:
+                data = f.read()
+            iw, ih = reader.jpeg_size(data)
+            if iw and ih:
+                sc = min(cw / iw, ch / ih)
+                lcd.drawImage(data, ui.MARGIN, top, int(iw * sc) + 1, int(ih * sc) + 1, 0, 0, sc, sc)
+        except OSError:
+            pass
+    else:
+        lcd.drawRect(ui.MARGIN, top, cw, ch, ui.LIGHT)
+    tx = ui.MARGIN + cw + 20
+    tw = s.w - tx - ui.MARGIN
+    f = ui.font()
+    lh = gfx.font_h(f) + 8
+    y = top
+    lcd.setTextColor(ui.FG, ui.BG)
+    for ln in gfx.wrap(b.get("t", ""), tw)[:5]:
+        lcd.drawString(ln, tx, y)
+        y += lh
+    y += 12
+    lcd.setTextColor(ui.SUB, ui.BG)
+    lines = ["%d ページ" % (b.get("n") or 0), "端末: " + human(local_mark(b), b.get("n") or 0)]
+    if b.get("fx"):
+        fp = b.get("fp") or [0, 0]
+        lines.append("しおりを固定（%d ページ）" % (fp[0] + 1))
+    if b.get("dirty") and not b.get("fx"):
+        lines.append("サーバへ送っていない変更あり")
+    for ln in lines:
+        for w in gfx.wrap(ln, tw):
+            lcd.drawString(w, tx, y)
+            y += lh
+    for i, r in enumerate(rects):
+        ui.button(r[0], r[1], r[2], r[3], labels[i])
+    ui.end()
+    ui.wait_release()
+    while True:
+        ev = ui.event()
+        if ev[0] == "B":
+            return None
+        if ev[0] in ("tap", "long"):
+            if ui.hit(back, ev[1], ev[2]):
+                ui.press(back, "戻る")
+                return None
+            for i, r in enumerate(rects):
+                if ui.hit(r, ev[1], ev[2]):
+                    ui.press(r, labels[i])
+                    return i
+
+
+# ---------------------------------------------------------------- 読む
+
+
+def _start_position(bid):
+    """開く位置 (ページ, 側)。自動同期ならサーバのしおりと比べ、違えば聞く。"""
+    b = store.book(bid)
+    if b.get("fx"):
+        fp = b.get("fp") or [0, 0]
+        return fp[0], fp[1]
+    local = local_mark(b)
+    if b.get("as", True):
+        try:
+            ui.message(["サーバのしおりを確かめています…"])
+            srv = ub.get_mark(bid)
+        except OSError as e:
+            print("manga: get_mark", e)
+            srv = local
+        if srv != local:
+            n = b.get("n") or 0
+            if not b.get("at"):
+                apply_mark(b, srv)  # この端末で開いたことがなければ、サーバに合わせる
+            else:
+                i = ui.ask(["サーバとこの端末で、読んだ位置が違います。", "", "サーバ: " + human(srv, n), "この端末: " + human(local, n)],
+                           ["サーバの位置から読む", "この端末の位置から読む"])
+                if i == 0:
+                    apply_mark(b, srv)
+                elif i is None:
+                    return None
+            store.save()
+    if b.get("st") == "reading":
+        return b.get("p", 0), b.get("h", 0)
+    return 0, 0
+
+
+def _next_volume(bid):
+    """同じシリーズの次の巻の Entry（無ければ None）。"""
+    b = store.book(bid)
+    if not b.get("series"):
+        return None
+    try:
+        feed = opds.parse(ub.get_text(b["series"]))
+    except OSError:
+        return None
+    books = [e for e in feed.entries if e.kind == "book"]
+    for i, e in enumerate(books):
+        if e.id == bid and i + 1 < len(books):
+            store.remember(books[i + 1], b["series"])
+            return books[i + 1]
+    return None
+
+
+def open_book(bid, start=None):
+    """巻を読む。戻り値は "close"（一覧へ）、"volume"（巻の画面へ）、("next", 次の巻の id)。"""
+    b = store.book(bid)
+    if start is None:
+        pos = _start_position(bid)
+        if pos is None:
+            return "volume"
+    else:
+        pos = (start, 0)
+    store.touch(bid)
+    store.save()
+    store.trim_cache(keep=bid)
+    while True:
+        r = reader.Reader(bid, pos[0], pos[1]).run()
+        if r != "finished":
+            return r
+        # 最後まで読んだ
+        if not b.get("fx"):
+            b["st"] = "done"
+            b["dirty"] = True
+            store.save()
+            if b.get("as", True):
+                try:
+                    send(bid)
+                except OSError as e:
+                    print("manga: finished", e)
+        ui.message(["次の巻を探しています…"])
+        nxt = _next_volume(bid)
+        opts = []
+        if nxt:
+            opts.append("次の巻を読む: " + nxt.title)
+        opts += ["一覧へ戻る", "このまま読む"]
+        i = ui.ask(["最後まで読みました。", "", b.get("t", "")], opts)
+        if nxt and i == 0:
+            return ("next", nxt.id)
+        if i is not None and opts[i] == "このまま読む":
+            pos = (max(0, (b.get("n") or 1) - 1), 0)
+            continue
+        return "close"
+
+
+# ---------------------------------------------------------------- はじめ
+
+
+def recent_screen():
+    items = [Item(v.get("t") or k, "book", k, status_text(v)) for k, v in store.recent()]
+    mark = None
+    while True:
+        it = list_screen("続きを読む", items, mark=mark)
+        if it is None:
+            return
+        mark = it.key
+        volume(it.key)
+        items = [Item(v.get("t") or k, "book", k, status_text(v)) for k, v in store.recent()]
+
+
+def settings_screen():
+    while True:
+        r = store.setting("refresh") or 0
+        items = ["全面の描き直し: " + ("しない" if not r else "%d ページごと" % r),
+                 "見開き: " + ("右・左に分けて出す" if store.setting("split") else "1 枚で出す")]
+        i = ui.menu("設定", items)
+        if i is None:
+            return
+        if i == 0:
+            store.set_setting("refresh", (r + 1) % 11)  # しない, 1〜10
+        elif i == 1:
+            store.set_setting("split", not store.setting("split"))
+
+
+def opened_from_shelf():
+    """本棚の巻から開かれたなら、その巻の id（1 回きり）。"""
+    import json
+
+    try:
+        with open("/sd/config/manga.json") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    bid = d.pop("open", None)
+    if bid:
+        with open("/sd/config/manga.json", "w") as f:
+            json.dump(d, f)
+    return bid
+
+
+def main():
+    store.load()
+    ui.screen()
+    if ub.conf() is None:
+        ui.message(["接続先が設定されていません。", "", "SSH で " + ub.CONF + " に", '{"url": "https://…/ubooquity",',
+                    ' "user": "…", "password": "…"}', "を置いてください。", "", "触ると終わります"], "マンガ")
+        ui.wait_release()
+        ui.event()
+        return
+    try:
+        flush_dirty()
+    except OSError:
+        pass
+    bid = opened_from_shelf()
+    if bid:
+        volume(bid)
+    while True:
+        i = ui.menu("マンガ", ["続きを読む", "フォルダから探す", "新着", "設定"], back="終了")
+        if i is None:
+            return
+        if i == 0:
+            recent_screen()
+        elif i == 1:
+            browse(ub.base() + ROOT_FEED, "フォルダ")
+        elif i == 2:
+            browse(ub.base() + LATEST_FEED, "新着")
+        elif i == 3:
+            settings_screen()
+
+
+main()

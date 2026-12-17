@@ -94,3 +94,15 @@ Kindle を再起動すると止まる（システムのファイルは書き換�
 - 背景画像は `sd/clock/` に、720x960（横向きの配置なら 960x720）で置く
 - 天気（スマホの Gadgetbridge 経由）は使わない
 - 試し方: `kindle/experiments/sleepclock-probe.sh`（方式を決めたときの実験）
+
+## マンガ（Ubooquity のマンガを Wi-Fi で読む）
+
+`apps/manga` は Kindle だけのアプリ（`devices` は `kindle` だけ）。家の Ubooquity（v3）のマンガを、一覧（OPDS）からたどって読む。
+仕様と確かめた事実は `apps/manga/ub.py` の先頭。
+
+- 接続先は `/var/local/m5manga/server.json`（`{"url": "https://…/ubooquity", "user": "…", "password": "…"}`）。USB で見える `/mnt/us` ではなく、ここに SSH で置く
+- 一覧と表紙は OPDS（`/ubooquity/opds/comics`、Basic 認証）。ページ画像は `/ubooquity/pagereader/<id>?page=N&width=1264`、しおりは `/ubooquity/user-api/bookmark?docId=<id>`（どちらも Web と同じフォームログインのクッキー）
+- 読む画面だけ論理座標を 632x840 にして（`M5.set_logical`）、画面いっぱい（1264x1680）に描く。見開きは右・左に分け、下のサムネイルで横向き全画面
+- ページは `sd/manga/b/<id>/` に溜める（ダウンロードしていない巻は合わせて 300 MB まで）。記録と設定は `sd/manga/state.json`
+- `sh run.sh manga <id>` で開くと、その巻の画面になる（`run_app.py`。ダウンロードした巻を本棚に並べるときに使う。並べるのは次の段）
+- 試し方: `kindle/experiments/manga-sim.sh`（偽の Ubooquity `fake-ubooquity.py` を相手に qemu で動かし、画面を撮る）
