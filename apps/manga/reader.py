@@ -10,6 +10,7 @@
 # 裏の取得は 1 本の curl に数枚まとめて順に（接続を使い回す）。かかった時間は /tmp/m5manga/timing.log。
 # ページは /tmp（メモリ）に置く。/mnt/us は読むだけで 1 枚 0.3〜3.5 秒かかった。見開きの高解像度は NNNN.hi.jpg に別に置き、
 # サムネイルは軽い元の幅のほうから描く。まだ届いていないページへめくったときは待たずに「読み込み中」の白い紙を出し、届いたら描く。
+# 展開は libjpeg-turbo（_lcd.jpg_*。C のメモリに持つ）。手が空いたら次のページを先に展開しておき、めくったらすぐ出す。
 #
 # 位置は (ページ, 側)。側は 0 = 1 枚全体、1 = 見開きの右半分、2 = 左半分。
 
@@ -22,6 +23,14 @@ from launcher import gfx
 import store
 import ub
 import ui
+
+try:
+    import _lcd
+
+    FAST = hasattr(_lcd, "jpg_load")  # libjpeg-turbo の展開（kindle/cmodules/kindle/lcd.cpp の jpg_*）
+except ImportError:
+    _lcd = None
+    FAST = False
 
 W, H = 632, 840  # 論理座標
 PW, PH = 1264, 1680  # 画面のドット
@@ -158,6 +167,9 @@ class Reader:
         self.came_back = False  # 前へめくって来た（見開きなら左半分から出す）
         self.urgent = None  # 今のページだけを急いで取っている curl のファイル
         self.dir = PAGES + "/" + bid
+        self.drawn_at = time.ticks_ms()
+        if FAST:
+            _lcd.jpg_clear()  # 鍵（ページ番号）が巻ごとなので、前の巻のものは捨てる
         _mkdirs(self.dir)
         _trim_pages(self.dir)
 
@@ -385,6 +397,8 @@ class Reader:
                 redraw = True
             else:
                 self._want_now(self.page)
+        if not redraw:
+            self._predecode()
         if self.unsaved is not None and time.ticks_diff(time.ticks_ms(), self.unsaved) > 3000:
             self.save_now()
         if self.put_done and store.exists(self.put_done):
@@ -407,6 +421,42 @@ class Reader:
         """画面のドットで指定して描く（論理座標に直す）。"""
         M5.Lcd.drawImage(data, int(x / K), int(y / K), int(w / K) + 1, int(h / K) + 1, int(off_x / K), 0, sc / K, sc / K)
 
+    # 展開したものの鍵: ページ * 4 + (0 元の幅 / 1 見開きの高解像度 / 2 サムネイル)
+
+    def _jpg(self, n, v):
+        """ページ n を展開したもの (幅, 高さ, 元の幅, 元の高さ)。展開してなければ、ファイルを読んで展開する。"""
+        key = n * 4 + v
+        r = _lcd.jpg_has(key)
+        if r:
+            return r
+        data = store.read_bytes(self._hipath(n) if v == 1 else self._path(n))
+        r = _lcd.jpg_load(key, data, THUMB_W if v == 2 else 0, 0)
+        if v != 1:
+            self.dims.setdefault(n, (r[2], r[3]))
+        return r
+
+    def _predecode(self):
+        """手が空いているうちに、次に出しそうなページを展開しておく（1 回に 1 つ）。"""
+        if not FAST or self.waiting or time.ticks_diff(time.ticks_ms(), self.drawn_at) < 300:
+            return
+        order = (self.page - 1, self.page + 1) if self.came_back else (self.page + 1, self.page - 1)
+        for n in order:
+            if not (0 <= n < self.n) or not self.have(n):
+                continue
+            want = [0]
+            if self._split(n):
+                want = [2, 1] if store.exists(self._hipath(n)) else [2, 0]
+            for v in want:
+                if not _lcd.jpg_has(n * 4 + v):
+                    t0 = time.ticks_ms()
+                    try:
+                        self._jpg(n, v)
+                    except (OSError, MemoryError) as e:
+                        print("manga: predecode", e)
+                        return
+                    log("pre p%d v%d %dms" % (n + 1, v, time.ticks_diff(time.ticks_ms(), t0)))
+                    return
+
     def draw(self, flash=False):
         """今のページを描く。まだ届いていなければ白い紙を出して戻る（届いたら poll が知らせる）。"""
         lcd = M5.Lcd
@@ -422,6 +472,9 @@ class Reader:
                 self.side = 2 if self.came_back else 1
             elif self.side and not self._split(self.page):
                 self.side = 0
+        if FAST and self.have(self.page):
+            self._draw_fast(flash)
+            return
         t0 = time.ticks_ms()
         low = self._load(self.page)
         iw, ih = self.dims[self.page]
@@ -456,6 +509,38 @@ class Reader:
         if self.side:
             self._want_hi(self.page)
 
+    def _draw_fast(self, flash):
+        lcd = M5.Lcd
+        t0 = time.ticks_ms()
+        n = self.page
+        hi = self.side and store.exists(self._hipath(n))
+        main = self._jpg(n, 1 if hi else 0)
+        thumb = self._jpg(n, 2) if self.side else None
+        t1 = time.ticks_ms()
+        gfx.epd_mode("quality")
+        lcd.startWrite()
+        lcd.fillScreen(0xFFFFFF)
+        self.thumb = None
+        ow, oh = main[2], main[3]
+        if self.side == 0:
+            sc = min(PW / ow, PH / oh)
+            dw, dh = int(ow * sc), int(oh * sc)
+            _lcd.jpg_draw(n * 4, 0, 0, ow, oh, (PW - dw) // 2, (PH - dh) // 2, dw, dh)
+        else:
+            hw = ow / 2
+            sc = min(PW / hw, PH / oh)
+            dw, dh = int(hw * sc), int(oh * sc)
+            sx = hw if self.side == 1 else 0  # 右半分は画像の右側
+            _lcd.jpg_draw(n * 4 + (1 if hi else 0), sx, 0, hw, oh, (PW - dw) // 2, (PH - dh) // 2, dw, dh)
+            self._draw_thumb(None, thumb[2], thumb[3])
+        lcd._depth = 0
+        t2 = time.ticks_ms()
+        lcd._show(flash)
+        self.drawn_at = time.ticks_ms()
+        log("draw p%d side%d decode %dms paint %dms show %dms" % (n + 1, self.side, time.ticks_diff(t1, t0), time.ticks_diff(t2, t1), time.ticks_diff(self.drawn_at, t2)))
+        if self.side:
+            self._want_hi(n)
+
     def _draw_thumb(self, data, iw, ih):
         lcd = M5.Lcd
         ts = THUMB_W / iw
@@ -467,7 +552,10 @@ class Reader:
         w0, h0 = int((tw + b * 2) / K) + 1, int((th + b * 2) / K) + 1
         lcd.fillRect(x0, y0, w0, h0, 0xFFFFFF)
         lcd.drawRect(x0, y0, w0, h0, 0x000000)
-        self._img(data, tx, ty, tw, th, 0, ts)
+        if data is None:  # libjpeg-turbo で展開したもの
+            _lcd.jpg_draw(self.page * 4 + 2, 0, 0, iw, ih, int(tx), int(ty), int(tw), int(th))
+        else:
+            self._img(data, tx, ty, tw, th, 0, ts)
         # 今出している側に枠
         hx = tx + (tw / 2 if self.side == 1 else 0)
         lcd.drawRect(int(hx / K), int(ty / K), int(tw / 2 / K), int(th / K), 0x000000)
@@ -659,7 +747,7 @@ class Reader:
             self.draw(True)
             self.prefetch()
             while True:
-                ev = ui.event(self.poll, 500)
+                ev = ui.event(self.poll, 250)
                 k = ev[0]
                 step = 0
                 if k == "idle":
