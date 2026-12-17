@@ -211,8 +211,9 @@ def error(e, title="マンガ"):
     event()
 
 
-def menu(title, items, back="戻る", lines=None):
+def menu(title, items, back="戻る", lines=None, footer=None):
     """ボタンから選ばせる。選んだ番号、戻るなら None。lines はボタンの上に出す説明の行。
+    footer は画面の下の中央に出す字（ページ番号など）。
     items の要素が None なら、その場所は空ける。"""
     s = screen()
     lcd = M5.Lcd
@@ -225,7 +226,8 @@ def menu(title, items, back="戻る", lines=None):
     for ln in lines or ():
         wrapped += gfx.wrap(ln, s.w - MARGIN * 2)
     y0 += len(wrapped) * lh + (gap if wrapped else 0)
-    while y0 + len(items) * (bh + gap) > s.h and bh > 44:
+    bottom = s.h - (lh + gap * 2 if footer else 0)
+    while y0 + len(items) * (bh + gap) > bottom and bh > 44:
         bh -= 2
     rects = []
     for i, label in enumerate(items):
@@ -243,6 +245,10 @@ def menu(title, items, back="戻る", lines=None):
     for i, r in enumerate(rects):
         if r:
             button(r[0], r[1], r[2], r[3], items[i])
+    if footer:
+        font()
+        lcd.setTextColor(FG, BG)
+        lcd.drawString(footer, (s.w - lcd.textWidth(footer)) // 2, s.h - lh - gap)
     end()
     wait_release()
     while True:

@@ -679,8 +679,8 @@ class Reader:
             acts.append("fix")
         items += ["巻の画面へ", "閉じる（一覧へ）"]
         acts += ["volume", "close"]
-        title = "%s  %d / %d" % (self.b.get("t", ""), self.page + 1, self.n)
-        i = ui.menu(title, items)
+        page = "%d / %d" % (self.page + 1, self.n)
+        i = ui.menu(self.b.get("t", ""), items, footer=page)
         return acts[i] if i is not None else "back"
 
     def _jump(self):
