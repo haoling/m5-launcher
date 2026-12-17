@@ -17,6 +17,7 @@ from launcher import gfx
 
 import opds
 import reader
+import search
 import store
 import ub
 import ui
@@ -652,7 +653,7 @@ def volume(bid):
         reading = b.get("st") == "reading" or b.get("fx")
         items = [
             ("続きから読む" if reading else "読む"),
-            "最初から読む",
+            ("最初から読む", "似た本を探す"),
             "自動同期: " + ("オン" if b.get("as", True) else "オフ"),
             "しおり: " + ("固定" if b.get("fx") else "自動"),
             ("サーバへ送る", "サーバから受け取る"),
@@ -673,6 +674,9 @@ def volume(bid):
                 r = open_book(bid)
             if r == "close":
                 return
+            continue
+        if label == "似た本を探す":
+            similar(b.get("t") or "")
             continue
         if label.startswith("自動同期"):
             b["as"] = not b.get("as", True)
@@ -907,6 +911,39 @@ def recent_screen():
         items = [Item(v.get("t") or k, "book", k, status_text(v), v.get("cover")) for k, v in store.recent()]
 
 
+def similar(title):
+    """題名から作者・題名・追加情報を取り出して、選んだ言葉でサーバを探す。"""
+    kws = search.keywords(title)
+    if not kws:
+        ui.notice("題名から言葉を取り出せませんでした")
+        time.sleep_ms(1200)
+        return
+    while True:
+        i = ui.menu("似た本を探す", [label for label, _ in kws], lines=[title])
+        if i is None:
+            return
+        find(kws[i][1])
+
+
+def find(words):
+    try:
+        href = search.url(words)
+    except OSError as e:
+        ui.error(e)
+        return
+    browse(href, "検索: " + words)
+
+
+def search_screen():
+    text = ""
+    while True:
+        w = search.keyboard("検索", text)
+        if w is None:
+            return
+        text = w
+        find(w)
+
+
 def settings_screen():
     while True:
         r = store.setting("refresh") or 0
@@ -961,7 +998,7 @@ def _main():
     if bid:
         volume(bid)
     while True:
-        i = ui.menu("マンガ", ["続きを読む", "フォルダから探す", "新着", "設定"], back="終了")
+        i = ui.menu("マンガ", ["続きを読む", "フォルダから探す", "新着", "検索", "設定"], back="終了")
         if i is None:
             return
         if i == 0:
@@ -971,6 +1008,8 @@ def _main():
         elif i == 2:
             browse(ub.base() + LATEST_FEED, "新着")
         elif i == 3:
+            search_screen()
+        elif i == 4:
             settings_screen()
 
 

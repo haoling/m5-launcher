@@ -30,7 +30,7 @@ SESSION = "sess123"
 BOOKS = {"101": ("テスト漫画 第01巻", 6, {2}), "102": ("テスト漫画 第02巻", 4, set())}
 # 表紙のグリッドを試す、巻の多いシリーズ（201〜214）。表紙は FAKE_COVER_DELAY 秒ずつ遅れて返す
 for _i in range(1, 15):
-    BOOKS[str(200 + _i)] = ("長いシリーズの題名がここに入る 第%02d巻" % _i, 3, set())
+    BOOKS[str(200 + _i)] = ("ナ [長井作者] 長いシリーズの題名 第%02d巻 (テスト)" % _i, 3, set())
 COVER_DELAY = float(os.environ.get("FAKE_COVER_DELAY", "0"))
 PAGE_DELAY = float(os.environ.get("FAKE_PAGE_DELAY", "0"))  # 遅い回線（テザリング）のまね
 marks = {}
@@ -133,7 +133,13 @@ class H(BaseHTTPRequestHandler):
         if p.startswith("/ubooquity/opds"):
             if not self._basic():
                 return
-            if p.rstrip("/") == "/ubooquity/opds/comics" and q.get("latest"):
+            if p == "/ubooquity/opds/search" and not q.get("q"):
+                x = '<?xml version="1.0" encoding="UTF-8"?><OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/"><Url type="application/atom+xml;profile=opds-catalog;kind=acquisition" template="/ubooquity/opds/search?q={searchTerms}"/></OpenSearchDescription>'
+                return self._send(200, x.encode(), "application/opensearchdescription+xml")
+            if p == "/ubooquity/opds/search":
+                w = q["q"][0]
+                x = FEED_HEAD % ("Search " + w) + "".join(book(b) for b in BOOKS if w in BOOKS[b][0]) + "</feed>"
+            elif p.rstrip("/") == "/ubooquity/opds/comics" and q.get("latest"):
                 x = FEED_HEAD % "Latest" + book("102") + book("101") + "</feed>"
             elif p.rstrip("/") == "/ubooquity/opds/comics":
                 x = FEED_HEAD % "Comics folders" + nav("一般コミック", "1", "/ubooquity/opds/comics/1") + "</feed>"
