@@ -408,6 +408,11 @@ def finish(code):
     if code == 75:
         with open(RC, "w") as f:
             f.write("75")
+    else:
+        try:
+            os.remove(RC)
+        except OSError:
+            pass
     M5.end()
     sys.exit(0)
 

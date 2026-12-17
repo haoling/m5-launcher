@@ -106,6 +106,7 @@ cd "$DIR" || exit 1
 if [ "$APP" = home ]; then
   # 75 = 同期で実行環境が新しくなったので、ランチャーを読み直す
   while :; do
+    rm -f /var/tmp/m5k-home.rc  # 前の 75 が残っていると、戻るを押してもまた起動してしまう
     "$DIR/micropython" -X heapsize=32M "$DIR/runtime/home.py" "$DIR" "$DIR/sd" 2>&1 | tee "$DIR/last.log"
     [ "$(cat /var/tmp/m5k-home.rc 2>/dev/null)" = 75 ] || break
   done
