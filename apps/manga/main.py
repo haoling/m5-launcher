@@ -26,7 +26,10 @@ LATEST_FEED = "/opds/comics?latest=true"
 
 
 def status_text(b):
-    """一覧の右に出す、読んだ具合。"""
+    """一覧の右に出す、読んだ具合。しおりを固定した本は、固定したページ。"""
+    if b.get("fx"):
+        fp = b.get("fp") or [0, 0]
+        return "固定 %d/%d" % (fp[0] + 1, b.get("n") or 0) if b.get("n") else "固定"
     st = b.get("st")
     if st == "done":
         return "読了"
