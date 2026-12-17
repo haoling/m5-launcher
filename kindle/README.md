@@ -61,6 +61,9 @@ M5 ランチャー（`runtime/home.py`）が画面を占有します。「Kindle
   Kindle の Java（cvm）とホーム（KPPMainApp）は止めない（戻るのが速い。メモリは実機で 175MB ほど空いていて足りる）。
   ランチャーの間は、使わない裏方（KOReader の TOGGLED_SERVICES と同じ stored・webreader・kfxreader・kfxview・todo・tmd・rcm・archive・scanner・statusbar）を
   止め、USB の管理（volumd）を SIGSTOP する（USB をつないでも `/mnt/us` が外れないように）。「Kindle に戻る」で全部元に戻す
+- LTE でつながっている間（`com.lab126.cmd activeInterface` が `wan`）は、自作のアプリから通信しない。`run.sh` が PATH の先頭に見張りの `curl`
+  （`/var/tmp/m5k-bin/curl`。LTE なら終了コード 7 で断る）を置き、`requests.py`・同期アプリは `netstat.on_lte()` で先に断る。リモート接続は LTE ではオンにせず、
+  オンの間に LTE に切り替わったら 1 分以内に止める。ヘッダーの LTE はアンテナを出さない
 - 電源ボタンでスリープから戻ると、Kindle のスクリーンセーバー（や時計セイバー）の絵が残るので、`run.sh` が powerd の
   `outOfScreenSaver` を待って `/var/tmp/m5k-wake` に時刻を書き、`M5.py` が 1 秒後に画面全体を出し直す
 - M5Paper のランチャーにある、起動を速くする・メモリを節約する仕掛け（タイルのキャッシュ、待ち時間の先読み、眠る nap）は持たない

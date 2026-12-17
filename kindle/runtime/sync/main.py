@@ -288,6 +288,10 @@ def main():
     repo = repo_url()
     log.print("配信元: " + repo)
     try:
+        import netstat
+
+        if netstat.on_lte():
+            raise OSError(netstat.LTE_MESSAGE)
         n = sync_runtime(repo)
         log.print("実行環境: " + ("%d 個のファイルを新しくしました" % n if n else "変わりなし"))
         count = sync_apps(repo)

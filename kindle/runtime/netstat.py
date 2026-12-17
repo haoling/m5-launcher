@@ -6,14 +6,11 @@
 # - com.lab126.cmd activeInterface: 今使っている方（"wifi" など）
 # - com.lab126.wifid cmState（CONNECTED でつながっている）、signalStrength（"5/5" の形）
 # - com.lab126.wan cmState（Wi-Fi のときは READY）、dataState・powerState（数字）。電波の強さの値は無い
-#   → LTE のアンテナの本数は、run.sh が wan の知らせを待って WAN_SIGNAL に書いたものを読む（無ければ本数は出さない）
+#   → LTE はアンテナを出さず「LTE」とだけ出す（LTE の間は自作アプリから通信しないので、本数は要らない。はおりんの決定）
 # lipc-get-prop を毎回起動するので、呼ぶのは 1 分に 1 回くらいにする。
 import os
 
 SIM = os.getenv("M5K_SIM") == "1"
-
-WAN_SIGNAL = "/var/tmp/m5k-wan-signal"  # LTE のアンテナ（"3/5" の形）。run.sh が書く
-
 
 def _get(svc, prop):
     """lipc-get-prop の答え（前後の空白を取る）。読めなければ None。"""
@@ -50,21 +47,23 @@ def wifi():
 
 
 def lte():
-    """LTE でつながっていれば (本数, 最大)。本数が分からなければ (None, 5)。"""
+    """LTE でつながっていれば (None, 5)（本数は出さない）。"""
     if _get("com.lab126.wan", "cmState") != "CONNECTED":
         return None
-    try:
-        with open(WAN_SIGNAL) as f:
-            return _bars(f.read().strip()) or (None, 5)
-    except OSError:
-        return (None, 5)
+    return (None, 5)
+
+
+def on_lte():
+    """今 LTE で通信しているか。LTE の間は、自作アプリから通信しない（requests・同期・リモート接続が見る）。"""
+    return _get("com.lab126.cmd", "activeInterface") == "wan"
+
+
+LTE_MESSAGE = "LTE でつながっている間は通信しません（Wi-Fi につないでください）"
 
 
 def status():
-    if _get("com.lab126.cmd", "activeInterface") == "wan":
-        b = lte()
-        if b:
-            return ("lte",) + b
+    if on_lte():
+        return ("lte",) + (lte() or (None, 5))
     b = wifi()
     if b:
         return ("wifi",) + b

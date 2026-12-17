@@ -60,6 +60,21 @@ restore() {
 trap restore EXIT
 trap 'exit 1' INT TERM HUP
 
+# LTE でつながっている間は、自作のアプリから通信させない（はおりんの決定）。アプリは通信をすべて curl に
+# 頼るので（静的リンクの micropython は名前解決ができない）、PATH の先頭に見張りの curl を置く
+REAL_CURL=$(command -v curl)
+if [ -n "$REAL_CURL" ] && mkdir -p /var/tmp/m5k-bin; then
+  cat >/var/tmp/m5k-bin/curl <<EOF
+#!/bin/sh
+if [ "\$(lipc-get-prop com.lab126.cmd activeInterface 2>/dev/null)" = wan ]; then
+  echo "LTE でつながっている間は通信しません（Wi-Fi につないでください）" >&2
+  exit 7
+fi
+exec $REAL_CURL "\$@"
+EOF
+  chmod 755 /var/tmp/m5k-bin/curl && PATH=/var/tmp/m5k-bin:$PATH && export PATH
+fi
+
 cat /dev/fb0 >"$DUMP"
 lipc-set-prop com.lab126.pillow disableEnablePillow disable
 killall -STOP awesome

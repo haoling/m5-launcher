@@ -386,6 +386,9 @@ def notice(text, secs=1.5):
 def toggle(it):
     """リモート接続のオン・オフを切り替える。"""
     was = item_state(it)
+    if not was and netstat.on_lte():
+        notice(netstat.LTE_MESSAGE, 3)
+        return
     gfx.modal("リモート接続を%sにしています…" % ("オフ" if was else "オン"))
     os.system("REMOTE_QUIET=1 sh %s/remote.sh %s >/dev/null 2>&1" % (sh_quote(ROOT), "stop" if was else "start"))
     now = item_state(it)
