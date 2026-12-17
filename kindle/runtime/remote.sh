@@ -1,0 +1,207 @@
+#!/bin/sh
+# Kindle に外から SSH で入れるようにする（Cloudflare Tunnel の cloudflared を使う時だけ動かす）。
+#
+#   sh remote.sh setup    cloudflared を落とす（初めてオンにしたときにも落とすので、無くてもよい）
+#   sh remote.sh toggle   オンとオフを切り替える（M5 ランチャーの「リモート接続」がこれを呼ぶ。REMOTE_QUIET=1 なら知らせを出さない）
+#   sh remote.sh start | stop | status
+#   ログ: <ROOT>/remote.log
+#
+# - トンネルのトークンは <ROOT>/sd/config/remote.token に置く（配信物には入れない）。SSH が無くても、
+#   「remote.token」という名前のファイルを受け取り箱で送れば（sd/books/ に届く）、オンにしたときにそこへ移す
+# - cloudflared が無ければ、オンにしたときに落とす（35 MB ほど）
+# - オンの間はスクリーンセーバーに入らないようにする（眠ると Wi-Fi が切れて外から届かない）
+# - REMOTE_HOURS 時間（既定 3、sd/config/remote.hours で変えられる）たつと自分でオフにする
+# - 会社などの Wi-Fi が QUIC（UDP）を通さなくてもつながるように、http2（TCP 443）で張る
+# - SSH の受け口（22 番）が開いていなければ、USBNetLite などの dropbear を 127.0.0.1:22 だけで起動する
+#   （会社などの Wi-Fi には開けない）。オフにすると、自分で起動した dropbear だけ止める。
+#   起動の仕方を変えたいときは sd/config/remote.sshd に 1 行でコマンドを書く
+# - システムのファイルは書き換えない。再起動すれば止まる
+ROOT=$(cd "$(dirname "$0")" && pwd)
+LOG=$ROOT/remote.log
+BIN=$ROOT/cloudflared
+TOKEN=$ROOT/sd/config/remote.token
+HOURS_FILE=$ROOT/sd/config/remote.hours
+SSHD_FILE=$ROOT/sd/config/remote.sshd
+KEYDIR=$ROOT/sd/config/dropbear
+SSHD_PID=/var/tmp/m5k-remote-sshd.pid
+RUN=/var/tmp/m5k-remote
+PID=$RUN/pid
+TIMER=$RUN/timer
+INBOX_TOKEN=$ROOT/sd/books/remote.token
+BOOK=/mnt/us/documents/m5k_remote.sh   # 前の版が置いた本（setup で消す）
+URL=${CLOUDFLARED_URL:-https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm}
+
+log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
+
+# 画面の下に知らせを出す（時計セイバーのオン・オフと同じ出し方）。ログにも残す
+say() {
+  log "$1"
+  echo "$1"
+  [ -n "$REMOTE_QUIET" ] && return   # M5 ランチャーから（ランチャーが自分で出す）
+  M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$ROOT/micropython" "$ROOT/runtime/toast.py" "$1" "${2:-2.5}" >>"$LOG" 2>&1
+}
+
+# setsid が fork すると $! は cloudflared ではなくなるので、名前で探す（Kindle で cloudflared を使うのはこれだけ）
+cf_pids() { pidof cloudflared 2>/dev/null; }
+
+running() { [ -n "$(cf_pids)" ]; }
+
+# 端末から切り離して裏で動かす（setsid が無ければ nohup）
+bg() {
+  if command -v setsid >/dev/null 2>&1; then setsid "$@"; else nohup "$@"; fi
+}
+
+no_sleep() { lipc-set-prop com.lab126.powerd preventScreenSaver "$1" 2>/dev/null; }
+
+fetch_bin() {
+  echo "cloudflared を落とします: $URL"
+  curl -fL -o "$BIN.new" "$URL" || return 1
+  chmod 755 "$BIN.new"
+  "$BIN.new" --version || { rm -f "$BIN.new"; return 1; }
+  mv "$BIN.new" "$BIN"
+}
+
+setup() {
+  set -e
+  fetch_bin
+  mkdir -p "$(dirname "$TOKEN")"
+  rm -f "$BOOK"   # 前の版が本棚に置いた本（今は M5 ランチャーの中から切り替える）
+  echo "M5 ランチャーの「リモート接続」でオン・オフします。"
+  [ -s "$TOKEN" ] || echo "トークンを $TOKEN に書いてください（1 行）。"
+}
+
+# 22 番を待ち受けているか（/proc/net/tcp・tcp6 の LISTEN = 0A、ポート 0016）
+sshd_up() {
+  cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$2 ~ /:0016$/ && $4 == "0A" { f = 1 } END { exit !f }'
+}
+
+# dropbear を探して DB（呼び方。dropbearmulti なら「dropbearmulti dropbear」）と DB_HOME（入っている所）に入れる。
+# USBNetLite・USBNetwork・jobman（KPM）など入れ方で場所が違うので、/mnt/us と /var/local を広めに探す
+find_dropbear() {
+  DB_HOME=
+  DB=$(command -v dropbear 2>/dev/null) && return 0
+  for f in $(find /mnt/us /var/local /opt -maxdepth 7 \( -name dropbear -o -name dropbearmulti \) -type f 2>/dev/null); do
+    [ -x "$f" ] || chmod +x "$f" 2>/dev/null
+    case "$f" in *multi) DB="$f dropbear" ;; *) DB=$f ;; esac
+    DB_HOME=$(dirname "$(dirname "$f")")
+    log "sshd: found $f"
+    return 0
+  done
+  DB=$(command -v dropbearmulti 2>/dev/null) && { DB="$DB dropbear"; return 0; }
+  return 1
+}
+
+# うまくいかなかったときに、リーダーで読めるように、ログの終わりを sd/books に写す
+log_to_book() {
+  mkdir -p "$ROOT/sd/books"
+  tail -n 60 "$LOG" >"$ROOT/sd/books/remote-log.txt" 2>/dev/null
+}
+
+start_sshd() {
+  sshd_up && return 0
+  if [ -s "$SSHD_FILE" ]; then
+    log "sshd: $(cat "$SSHD_FILE")"
+    sh -c "$(cat "$SSHD_FILE")" >>"$LOG" 2>&1
+  elif [ -x /mnt/us/jobman/bin/dropbearmulti ]; then
+    # jobman（KPM）の「Enable Wifi SSH」と同じ起動の仕方（鍵の置き場・authorized_keys は jobman の dropbear に
+    # 組み込み済み: /mnt/us/jobman/ssh/etc/dropbear/）。設定は /mnt/us/jobman/ssh/etc/config.toml。
+    # 違いは 127.0.0.1:22 だけで待つこと（Wi-Fi 側の防火壁は開けない）
+    conf=/mnt/us/jobman/ssh/etc/config.toml
+    tv() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([^\"#]*\)\"\{0,1\}.*/\1/p" "$conf" 2>/dev/null | head -n 1 | sed 's/[[:space:]]*$//'; }
+    opts="-R -H /mnt/us -p 127.0.0.1:22 -P $SSHD_PID"
+    if [ "$(tv ALLOW_PASSWORD_LOGIN)" = false ]; then
+      opts="$opts -s"
+    elif [ "$(tv PASSWORD_OVERRIDE_ENABLED)" = true ] && [ -n "$(tv PASSWORD)" ]; then
+      opts="$opts -Y $(tv PASSWORD)"
+    fi
+    log "sshd: jobman dropbear"
+    # shellcheck disable=SC2086
+    /mnt/us/jobman/bin/dropbearmulti dropbear $opts >>"$LOG" 2>&1
+  else
+    find_dropbear || { log "sshd: dropbear not found"; SSHD_WHY="dropbear が見つかりません"; return 1; }
+    # 鍵は USBNetLite のものを使う（同じ指紋になる）。無ければ自分の置き場に作る
+    keys=
+    for k in "$DB_HOME"/etc/dropbear/*host_key* "$DB_HOME"/etc/*host_key* "$DB_HOME"/*host_key*; do
+      [ -n "$DB_HOME" ] && [ -f "$k" ] && keys="$keys -r $k"
+    done
+    if [ -z "$keys" ]; then
+      mkdir -p "$KEYDIR"
+      keys="-r $KEYDIR/dropbear_ed25519_host_key -R"
+    fi
+    log "sshd: $DB -p 127.0.0.1:22 -P $SSHD_PID$keys"
+    # shellcheck disable=SC2086
+    $DB -p 127.0.0.1:22 -P "$SSHD_PID" $keys >>"$LOG" 2>&1
+  fi
+  sleep 1
+  sshd_up && return 0
+  SSHD_WHY="22 番が開きません"
+  return 1
+}
+
+# 自分で起動した dropbear を止める。つながっている人の分（dropbear が接続ごとに作る子プロセス）も切る。
+# 自分で起動したのは 22 番が空いていたときだけなので、そのとき動いている dropbear はみな自分のもの
+stop_sshd() {
+  [ -f "$SSHD_PID" ] || return 0
+  kill "$(cat "$SSHD_PID")" 2>/dev/null
+  for n in dropbearmulti dropbear; do
+    p=$(pidof $n 2>/dev/null)
+    [ -n "$p" ] && kill $p 2>/dev/null
+  done
+  rm -f "$SSHD_PID"
+}
+
+start() {
+  running && { say "リモート接続: もうオンです"; return; }
+  if [ ! -s "$TOKEN" ] && [ -s "$INBOX_TOKEN" ]; then
+    mkdir -p "$(dirname "$TOKEN")"
+    tr -d ' \r\n' <"$INBOX_TOKEN" >"$TOKEN" && rm -f "$INBOX_TOKEN"
+    log "token moved from sd/books"
+  fi
+  [ -s "$TOKEN" ] || { say "リモート接続: トークンがありません" 4; return 1; }
+  if [ ! -x "$BIN" ]; then
+    say "リモート接続: 準備中（数分）" 1
+    lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
+    fetch_bin >>"$LOG" 2>&1 || { say "リモート接続: 準備に失敗しました" 4; return 1; }
+  fi
+  mkdir -p "$RUN"
+  lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
+  no_sleep 1
+  log "=== start"
+  sshd_msg=
+  SSHD_WHY=
+  start_sshd || { sshd_msg="（SSH: $SSHD_WHY）"; log_to_book; }
+  # トークンは環境変数で渡す（ps に出さない）
+  TUNNEL_TOKEN=$(cat "$TOKEN") bg "$BIN" tunnel --no-autoupdate --protocol http2 --grace-period 1s \
+    --loglevel info --logfile "$LOG" run >/dev/null 2>&1 &
+  echo $! >"$PID"
+  hours=${REMOTE_HOURS:-$(cat "$HOURS_FILE" 2>/dev/null)}
+  hours=${hours:-3}
+  # タイマーは自分の pid を書く（setsid が fork しても止められるように）。時間が来たら自分が stop になる
+  bg sh -c "echo \$\$ >'$TIMER'; sleep $((hours * 3600)); exec sh '$ROOT/remote.sh' stop" >/dev/null 2>&1 &
+  if [ -n "$sshd_msg" ]; then
+    say "リモート接続: オン$sshd_msg" 4
+  else
+    say "リモート接続: オン（${hours} 時間）"
+  fi
+}
+
+stop() {
+  # 時間切れで呼ばれたときは、自分がタイマーなので自分は消さない
+  [ -f "$TIMER" ] && [ "$(cat "$TIMER")" != "$$" ] && kill "$(cat "$TIMER")" 2>/dev/null
+  p=$(cf_pids)
+  [ -n "$p" ] && kill $p 2>/dev/null
+  stop_sshd
+  rm -rf "$RUN"
+  no_sleep 0
+  log "=== stop"
+  say "リモート接続: オフ"
+}
+
+case "$1" in
+  setup) setup ;;
+  start) start ;;
+  stop) stop ;;
+  toggle) if running; then stop; else start; fi ;;
+  status) if running; then echo on; else echo off; fi ;;
+  *) echo "usage: $0 setup|toggle|start|stop|status" >&2; exit 1 ;;
+esac

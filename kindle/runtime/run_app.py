@@ -5,17 +5,20 @@
 # - アプリのディレクトリに移って main.py を実行する（M5Paper と同じく、相対パスはアプリのディレクトリ）
 # - /sd/... は <データの置き場>（既定は /mnt/us/m5kindle/sd）に読み替える（進み具合の保存など）
 # - <開くもの> を渡すと、アプリにそれを開かせる（リーダー: 本のパス /sd/books/…、マンガ: 巻の id）
-# - 終わったら（例外でも）入力と画面を手放し、本棚の本（kbooks）を並べ直す
+#
+# ランチャー（home.py）は、これを import して setup() と run() で、同じプロセスの中でアプリを次々に動かす。
 import builtins
 import os
 import sys
 
-APP = sys.argv[1].rstrip("/")
-SD = (sys.argv[2] if len(sys.argv) > 2 else "/mnt/us/m5kindle/sd").rstrip("/")
-OPEN = sys.argv[3] if len(sys.argv) > 3 else None
 HERE = __file__.rsplit("/", 1)[0] if "/" in __file__ else "."
 if not HERE.startswith("/"):
     HERE = (os.getcwd() + "/" + HERE).replace("/./", "/").rstrip("/.")
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+SD = "/mnt/us/m5kindle/sd"
+_open = builtins.open
 
 
 def sd(path):
@@ -24,35 +27,21 @@ def sd(path):
     return path
 
 
-_open = builtins.open
-
-
 def _sd_open(path, *a, **k):
     return _open(sd(path), *a, **k)
 
 
-builtins.open = _sd_open
-os.sd_map = sd  # 同じ場所の os.py（組み込みの os の代わり）が使う
-
-sys.path.insert(0, HERE)
-sys.path.insert(1, APP)
-os.chdir(APP)
-
-import launcher  # noqa: E402
-import M5  # noqa: E402
-
-launcher._app_dir = APP
-
-try:
-    os.mkdir(SD)
-except OSError:
-    pass
-try:
-    os.mkdir(SD + "/config")
-except OSError:
-    pass
-
-APP_ID = APP.rsplit("/", 1)[-1]
+def setup(sd_root):
+    """/sd/... の読み替えを入れる（一度だけ）。"""
+    global SD
+    SD = sd_root.rstrip("/")
+    builtins.open = _sd_open
+    os.sd_map = sd  # 同じ場所の os.py（組み込みの os の代わり）が使う
+    for p in (SD, SD + "/config"):
+        try:
+            os.mkdir(p)
+        except OSError:
+            pass
 
 
 def _json_file(path, update):
@@ -69,58 +58,100 @@ def _json_file(path, update):
         os.rename(path + ".new", path)
 
 
-if OPEN and APP_ID == "reader":
-    # リーダーは、前に開いていた本（reader.json の last）を続きから開く
-    def _reader(d):
-        d["open"] = True
-        d["last"] = OPEN
-        return True
-
-    _json_file(SD + "/config/reader.json", _reader)
-if OPEN and APP_ID == "manga":
-    # マンガは、本棚の巻（m5km_<id>.sh）から開かれたら、その巻の画面を開く
-    _json_file(SD + "/config/manga.json", lambda d: d.update(open=OPEN) is None)
-if APP_ID == "inbox":
-    # 送信ページに出す名前（無ければ M5Paper になってしまう）
-    _json_file(SD + "/config/inbox.json", lambda d: "name" not in d and d.update(name="Kindle") is None)
-
 # ファイルサーバーは、Kindle の防火壁（iptables）で 80 番を開けておき、終わったら閉じる
 FIREWALL = "iptables %s INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null"
-if APP_ID == "fileserver":
-    os.system(FIREWALL % "-I")
+# アプリを終えても残すモジュール（実行環境のもの）
+KEEP = ("M5", "launcher", "launcher.gfx", "launcher.nap", "launcher.core", "launcher.console", "os")
 
-M5.begin()
-code = 0
-try:
-    while True:
-        try:
-            src = _open("main.py").read()
-            g = {"__name__": "__main__", "__file__": APP + "/main.py"}
-            for name in list(sys.modules):
-                if name not in ("M5", "launcher", "launcher.gfx", "launcher.nap", "launcher.core", "launcher.console", "os"):
-                    if sys.modules[name].__file__.startswith(APP) if hasattr(sys.modules[name], "__file__") else False:
-                        del sys.modules[name]
-            exec(compile(src, APP + "/main.py", "exec"), g)
-            break
-        except launcher.Restart:
+
+def _forget(app):
+    for name in list(sys.modules):
+        if name in KEEP:
             continue
-except SystemExit as e:
-    code = e.args[0] if e.args and isinstance(e.args[0], int) else 0
-    if e.args and not isinstance(e.args[0], int):
-        print(e.args[0])
-finally:
-    try:
-        M5.Lcd._depth = 0
-        M5.Lcd._show()
-    except Exception as e:  # noqa: BLE001
-        print("flush:", e)
-    M5.end()
-    if APP_ID == "fileserver":
-        os.system(FIREWALL % "-D")
-    try:
-        import kbooks
+        f = getattr(sys.modules[name], "__file__", None)
+        if f and f.startswith(app + "/"):
+            del sys.modules[name]
 
-        kbooks.update(HERE.rsplit("/", 1)[0] if "/" in HERE else "..", SD)
+
+def run(app, open_=None):
+    """app（アプリのディレクトリ）の main.py を動かし、終わったら終了コードを返す。
+
+    M5.begin() は呼ぶ側が済ませておく。アプリが launcher.home() や sys.exit() で終わっても、
+    例外で落ちても戻る（例外は表示して 1 を返す）。"""
+    import launcher
+    import M5
+
+    app = app.rstrip("/")
+    app_id = app.rsplit("/", 1)[-1]
+    if open_ and app_id == "reader":
+        # リーダーは、前に開いていた本（reader.json の last）を続きから開く
+        def _reader(d):
+            d["open"] = True
+            d["last"] = open_
+            return True
+
+        _json_file(SD + "/config/reader.json", _reader)
+    if open_ and app_id == "manga":
+        # マンガは、巻の id を渡されたらその巻の画面を開く
+        _json_file(SD + "/config/manga.json", lambda d: d.update(open=open_) is None)
+    if app_id == "inbox":
+        # 送信ページに出す名前（無ければ M5Paper になってしまう）
+        _json_file(SD + "/config/inbox.json", lambda d: "name" not in d and d.update(name="Kindle") is None)
+    if app_id == "fileserver":
+        os.system(FIREWALL % "-I")
+
+    cwd = os.getcwd()
+    sys.path.insert(1, app)
+    os.chdir(app)
+    launcher._app_dir = app
+    code = 0
+    try:
+        while True:
+            try:
+                _forget(app)
+                src = _open("main.py").read()
+                g = {"__name__": "__main__", "__file__": app + "/main.py"}
+                exec(compile(src, app + "/main.py", "exec"), g)
+                break
+            except launcher.Restart:
+                continue
+    except SystemExit as e:
+        code = e.args[0] if e.args and isinstance(e.args[0], int) else 0
+        if e.args and not isinstance(e.args[0], int):
+            print(e.args[0])
     except Exception as e:  # noqa: BLE001
-        print("kbooks:", e)
-sys.exit(code)
+        sys.print_exception(e)
+        code = 1
+    finally:
+        try:
+            M5.Lcd._depth = 0
+            M5.Lcd._show()
+        except Exception as e:  # noqa: BLE001
+            print("flush:", e)
+        if app_id == "fileserver":
+            os.system(FIREWALL % "-D")
+        _forget(app)
+        try:
+            sys.path.remove(app)
+        except ValueError:
+            pass
+        os.chdir(cwd)
+        launcher._app_dir = None
+    return code
+
+
+def main():
+    import M5
+
+    app = sys.argv[1].rstrip("/")
+    setup(sys.argv[2] if len(sys.argv) > 2 else SD)
+    M5.begin()
+    try:
+        code = run(app, sys.argv[3] if len(sys.argv) > 3 else None)
+    finally:
+        M5.end()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

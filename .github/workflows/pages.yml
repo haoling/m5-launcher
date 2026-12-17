@@ -205,6 +205,16 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      # Kindle の実行環境も、マージ前に Kindle で試せるように artifact に入れる（Kindle の sync-run.sh が、受け取り箱の
+      # Worker を通して取る）。micropython などが大きく、Worker が展開すると CPU 時間が足りないので、圧縮しない
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kindle-sync
+          path: _site/kindle
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+
       - uses: actions/configure-pages@v5
         if: github.event_name != 'pull_request'
 
