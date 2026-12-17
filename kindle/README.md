@@ -64,6 +64,22 @@ Kindle では独自のランチャーを持たず、Kindle の本棚をランチ
 curl -fsSL -o /tmp/install.sh https://haoling.github.io/m5-launcher/kindle/install.sh && sh /tmp/install.sh
 ```
 
+### マージ前のビルドを試す（run ID から同期）
+
+PR のビルドを、マージ前に Kindle で試せます。SSH で入って次を実行します（`runtime/sync-run.sh`）。
+
+```sh
+sh /mnt/us/m5kindle/sync-run.sh              # 使える run の一覧（run ID・日時・sha・ブランチ）
+sh /mnt/us/m5kindle/sync-run.sh 12345678     # その run のビルドを入れる（run の URL でもよい）
+sh /mnt/us/m5kindle/sync-run.sh main         # いつもの配信元（Pages）に戻す
+```
+
+- CI はどの run（PR も）でも、Kindle の実行環境を artifact `kindle-sync`、アプリを `site-sync` に入れて 14 日残します。artifact はトークンが無いと取れないので、受け取り箱の Worker が中継します（`/api/runs/<run ID>/kindle/…`・`/api/runs/<run ID>/apps/…`。M5Paper のアプリ同期と同じ仕組み）
+- 中身は本棚の「M5 アプリの同期」と同じで、実行環境（`micropython`・`runtime/` など）もその run の版になります。画面にも出て、終わっても触るのを待たずに戻ります
+- 切り替えはその 1 回だけです。本棚の「M5 アプリの同期」を開くと、いつもの配信元（Pages）の版に戻ります
+- 受け取り箱の場所は `sd/config/inbox.json` の `server`（無ければ `https://m5-inbox.poko.be/`）
+- `kindle-sync` はこの仕組みより後の run にしかありません。また `sync-run.sh` 自体は、この仕組みが Pages に載った後の同期で入ります
+
 ## 画面の細かさと字体
 
 スプライトは Kindle の画面に合わせた大きさ（Oasis は 945x1680）で持ち、アプリの座標（540x960）を中で 1.75 倍して描く。

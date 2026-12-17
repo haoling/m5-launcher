@@ -13,6 +13,10 @@
 //                                    その run のファーム（artifact「firmware-<機種>」の中の <機種>.bin）。
 //                                    書き込みページ（flash.html）が、マージ前のファームを書き込むのに使う。
 //                                    CI は zip を圧縮せずに上げる（compression-level: 0）ので、ここで展開はしない
+//   GET /api/runs/<run ID>/kindle/<パス>
+//                                    Kindle の実行環境（artifact「kindle-sync」の中のファイル。kindle/files.txt など）。
+//                                    Kindle の sync-run.sh が、マージ前のビルドを入れるのに使う（アプリは apps/… から）。
+//                                    micropython などが大きいので、CI はこれも圧縮せずに上げる
 //
 // トークンは Fine-grained token（このリポジトリだけ・Actions: Read-only）で足りる:
 //   npx wrangler secret put GITHUB_TOKEN
@@ -26,6 +30,8 @@ const ARTIFACT = "site-sync";
 const RUN_RE = /^\d{1,20}$/;
 const PATH_RE = /^(apps|device)\/[A-Za-z0-9._\-/]+$/;
 const FIRMWARE_RE = /^firmware\/(core2|paper)\.bin$/;
+const KINDLE_ARTIFACT = "kindle-sync";
+const KINDLE_RE = /^kindle\/([A-Za-z0-9._\-/]+)$/;
 const CACHE_ORIGIN = "https://m5-inbox.cache/";
 
 const TYPES = {
@@ -205,6 +211,26 @@ async function firmware(env, ctx, limited, run, dev, CORS) {
   });
 }
 
+// ---------------------------------------------------------------- Kindle
+
+async function kindleFile(env, ctx, limited, run, path, CORS) {
+  const a = await artifactOf(env, ctx, limited, run, KINDLE_ARTIFACT);
+  const zip = await openZip(env, ctx, limited, a.artifact);
+  const e = zip.index.get(path);
+  if (!e) throw new HttpError(404, "ありません: kindle/" + path);
+  // ファームと同じく、大きいものを展開すると CPU 時間が足りないので、圧縮していない zip だけを扱う
+  if (e.method !== 0 && e.size > 256 * 1024) throw new HttpError(502, `この run の ${KINDLE_ARTIFACT} は圧縮されています`);
+  const body = await zipEntry(zip.buf, e);
+  return new Response(body, {
+    headers: {
+      "Content-Type": TYPES[path.split(".").pop()] || "application/octet-stream",
+      "Content-Length": String(body.length),
+      "Cache-Control": "public, max-age=86400, immutable",
+      ...CORS,
+    },
+  });
+}
+
 // ---------------------------------------------------------------- 入り口
 
 // parts: ["api", "runs", <run>, ...パス]。ほかの /api/… と同じ json・error・CORS を使う
@@ -220,6 +246,11 @@ export async function handleRuns(request, env, ctx, parts, { json, error, CORS, 
     if (!path) return json(await artifactOf(env, ctx, tooMany, run));
     const fw = path.match(FIRMWARE_RE);
     if (fw) return await firmware(env, ctx, tooMany, run, fw[1], CORS);
+    const kd = path.match(KINDLE_RE);
+    if (kd) {
+      if (kd[1].split("/").includes("..")) return error(404, "ありません");
+      return await kindleFile(env, ctx, tooMany, run, kd[1], CORS);
+    }
     if (!PATH_RE.test(path) || path.split("/").includes("..")) return error(404, "ありません");
     const a = await artifactOf(env, ctx, tooMany, run);
     const zip = await openZip(env, ctx, tooMany, a.artifact);
