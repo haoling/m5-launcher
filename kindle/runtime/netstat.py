@@ -2,18 +2,17 @@
 #
 #   status() -> (種類, 本数, 最大)   種類は "wifi" / "lte" / None（つながっていない）
 #
-# Wi-Fi: lipc の com.lab126.wifid の cmState（CONNECTED ならつながっている）と signalStrength（"3/5" の形）。
-# LTE:   com.lab126.wan の値（WAN_PROPS の順に試す。Kindle のファームで名前が違うため）。
+# 実機（Oasis、FW 5.18.2.1.1）で確かめた値:
+# - com.lab126.cmd activeInterface: 今使っている方（"wifi" など）
+# - com.lab126.wifid cmState（CONNECTED でつながっている）、signalStrength（"5/5" の形）
+# - com.lab126.wan cmState（Wi-Fi のときは READY）、dataState・powerState（数字）。電波の強さの値は無い
+#   → LTE のアンテナの本数は、run.sh が wan の知らせを待って WAN_SIGNAL に書いたものを読む（無ければ本数は出さない）
 # lipc-get-prop を毎回起動するので、呼ぶのは 1 分に 1 回くらいにする。
 import os
 
 SIM = os.getenv("M5K_SIM") == "1"
 
-# LTE がつながっているかを見る値（読めて、値が CONNECT_WORDS のどれかを含めばつながっている）
-WAN_STATE_PROPS = ("dataState", "state", "powerState")
-CONNECT_WORDS = ("CONNECTED", "connected", "UP", "up", "ON_DATA", "DATA")
-# LTE の電波の強さ（"3/5" か数字）
-WAN_SIGNAL_PROPS = ("signalStrength", "signal", "bars")
+WAN_SIGNAL = "/var/tmp/m5k-wan-signal"  # LTE のアンテナ（"3/5" の形）。run.sh が書く
 
 
 def _get(svc, prop):
@@ -51,21 +50,21 @@ def wifi():
 
 
 def lte():
-    for p in WAN_STATE_PROPS:
-        v = _get("com.lab126.wan", p)
-        if v is None:
-            continue
-        if not any(w in v for w in CONNECT_WORDS):
-            return None
-        for s in WAN_SIGNAL_PROPS:
-            b = _bars(_get("com.lab126.wan", s))
-            if b:
-                return b
-        return (0, 5)
-    return None
+    """LTE でつながっていれば (本数, 最大)。本数が分からなければ (None, 5)。"""
+    if _get("com.lab126.wan", "cmState") != "CONNECTED":
+        return None
+    try:
+        with open(WAN_SIGNAL) as f:
+            return _bars(f.read().strip()) or (None, 5)
+    except OSError:
+        return (None, 5)
 
 
 def status():
+    if _get("com.lab126.cmd", "activeInterface") == "wan":
+        b = lte()
+        if b:
+            return ("lte",) + b
     b = wifi()
     if b:
         return ("wifi",) + b

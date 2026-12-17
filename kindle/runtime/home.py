@@ -146,6 +146,8 @@ def draw_net(x, y, fh, st):
     label = {"wifi": "Wi-Fi", "lte": "LTE"}.get(kind, "圏外")
     lcd.drawString(label, x, y)
     x += lcd.textWidth(label) + 10
+    if kind is not None and n is None:
+        return x - 10  # 本数が分からない（LTE の知らせがまだ来ていない）ときは、アンテナを描かない
     # アンテナ: 5 本（最大が 5 でなければ 5 本に直す）。立っている分を黒、残りを薄い灰色で塗る
     bars = 5
     lit = 0 if kind is None or not m else (n * bars + m - 1) // m
