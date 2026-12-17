@@ -80,7 +80,8 @@ def send(bid):
 
 def flush_dirty():
     """送れていなかったしおり（自動同期の本だけ）を送る。"""
-    for bid, b in list(store.load()["books"].items()):
+    for bid in store.dirty_ids():
+        b = store.book(bid)
         if b.get("dirty") and b.get("as", True) and not b.get("fx"):
             try:
                 send(bid)

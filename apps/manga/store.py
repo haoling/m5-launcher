@@ -1,20 +1,28 @@
 # マンガ: 端末に残すもの（読んだ位置・本ごとの設定・ページ画像のキャッシュ・送れなかったしおり）
 #
-#   /sd/manga/state.json        本ごとの記録と、全体の設定
-#   /sd/manga/b/<id>/NNNN.jpg   ページ画像（幅 1264。見開きは幅 2528 に取り直したもの）
-#   /sd/manga/b/<id>/cover.jpg  表紙
+#   /sd/manga/settings.json      全体の設定
+#   /sd/manga/index.json         開いたことのある巻などの目録 {id: [最後に開いた時刻, 送れていない, ダウンロード済み]}
+#   /sd/manga/b/<id>/book.json   巻ごとの記録（変わった巻だけを書く。めくるたびに書いても小さい）
+#   /sd/manga/b/<id>/NNNN.jpg    ページ画像（幅 1264。見開きは幅 2528 に取り直したもの）
+#   /sd/manga/b/<id>/cover.jpg   表紙
 #
-# 本の記録（state["books"][id]）
+# 巻の記録
 #   t 題名、n ページ数、p 読んでいるページ（0 始まり）、h 見開きのどちら側か（0 全体 / 1 右 / 2 左）
 #   st "unread" / "reading" / "done"、as 自動同期（既定 True）、fx しおり固定、fp 固定したページ [p, h]
-#   at 最後に開いた時刻、dirty サーバへ送れていない、series 巻の一覧のフィード
+#   at 最後に開いた時刻、dirty サーバへ送れていない、series 巻の一覧のフィード、cover 表紙の href
 #   dl ダウンロード済み
+# 一覧で見ただけの巻（未読・既定の設定のまま）はファイルに書かない（メモリの中だけ）。
+#
+# はじめは全部を 1 つの state.json に入れていたが、1 ページめくるたびに丸ごと書き直すと実機で 4.5 秒かかったので分けた。
+# 古い state.json があれば、はじめに分けて state.json.old にする。
 import json
 import os
 import time
 
 ROOT = "/sd/manga"
-STATE = ROOT + "/state.json"
+OLD_STATE = ROOT + "/state.json"
+SETTINGS = ROOT + "/settings.json"
+INDEX = ROOT + "/index.json"
 CACHE_LIMIT = 300 * 1024 * 1024  # ストリーミングで溜めるページの上限（ダウンロード済みは数えない）
 
 DEFAULTS = {
@@ -23,7 +31,10 @@ DEFAULTS = {
     "grid": True,  # 一覧を表紙のグリッドで出す（False は文字のリスト）
 }
 
-_state = None
+_settings = None
+_index = None  # id → [at, dirty, dl]
+_books = {}  # 読み込んだ巻の記録
+_written = {}  # 巻 → 最後に書いた JSON（変わっていなければ書かない）
 
 
 def _mkdir(p):
@@ -33,49 +44,102 @@ def _mkdir(p):
         pass
 
 
+def _read_json(p, default):
+    try:
+        with open(p) as f:
+            return json.loads(f.read())
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(p, obj):
+    data = obj if isinstance(obj, str) else json.dumps(obj)
+    with open(p + ".new", "w") as f:
+        f.write(data)  # json.dump は細かく何千回も write して遅いので、1 回で書く
+    os.rename(p + ".new", p)
+
+
+def _book_file(bid):
+    return "%s/b/%s/book.json" % (ROOT, bid)
+
+
 def load():
-    global _state
-    if _state is None:
-        _mkdir(ROOT)
-        _mkdir(ROOT + "/b")
-        try:
-            with open(STATE) as f:
-                _state = json.load(f)
-        except (OSError, ValueError):
-            _state = {}
-        _state.setdefault("books", {})
-        _state.setdefault("settings", {})
-    return _state
+    """はじめに 1 回。設定と目録を読む（古い state.json があれば分ける）。"""
+    global _settings, _index
+    if _index is not None:
+        return
+    _mkdir(ROOT)
+    _mkdir(ROOT + "/b")
+    _settings = _read_json(SETTINGS, {})
+    _index = _read_json(INDEX, {})
+    if exists(OLD_STATE):
+        old = _read_json(OLD_STATE, {})
+        _settings.update(old.get("settings") or {})
+        for bid, b in (old.get("books") or {}).items():
+            _books[bid] = b
+        save()
+        _write_json(SETTINGS, _settings)
+        os.rename(OLD_STATE, OLD_STATE + ".old")
+
+
+def _trivial(b):
+    return not b.get("at") and not b.get("dirty") and not b.get("dl") and b.get("st", "unread") == "unread" \
+        and b.get("as", True) and not b.get("fx")
 
 
 def save():
-    # json.dump は細かく何千回も write するので、Kindle の /mnt/us では 4 秒以上かかった。文字列にしてから 1 回で書く
-    data = json.dumps(load())
-    with open(STATE + ".new", "w") as f:
-        f.write(data)
-    os.rename(STATE + ".new", STATE)
+    """変わった巻の記録だけを書く（目録も変わったときだけ）。"""
+    load()
+    idx_changed = False
+    for bid, b in _books.items():
+        data = json.dumps(b)
+        if data == _written.get(bid):
+            continue
+        if bid not in _written and _trivial(b):
+            continue  # 一覧で見ただけ
+        book_dir(bid)
+        _write_json(_book_file(bid), data)
+        _written[bid] = data
+        ent = [b.get("at", 0), bool(b.get("dirty")), bool(b.get("dl"))]
+        if _trivial(b):
+            if bid in _index:
+                del _index[bid]
+                idx_changed = True
+        elif _index.get(bid) != ent:
+            _index[bid] = ent
+            idx_changed = True
+    if idx_changed:
+        _write_json(INDEX, _index)
 
 
 def setting(key):
-    return load()["settings"].get(key, DEFAULTS.get(key))
+    load()
+    return _settings.get(key, DEFAULTS.get(key))
 
 
 def set_setting(key, value):
-    load()["settings"][key] = value
-    save()
+    load()
+    _settings[key] = value
+    _write_json(SETTINGS, _settings)
 
 
 def book(bid, create=True):
-    books = load()["books"]
-    b = books.get(bid)
-    if b is None and create:
-        b = {"t": "", "n": 0, "p": 0, "h": 0, "st": "unread", "as": True, "fx": False}
-        books[bid] = b
+    b = _books.get(bid)
+    if b is None:
+        p = _book_file(bid)
+        b = _read_json(p, None) if exists(p) else None
+        if b is not None:
+            _written[bid] = json.dumps(b)
+        elif create:
+            b = {"t": "", "n": 0, "p": 0, "h": 0, "st": "unread", "as": True, "fx": False}
+        else:
+            return None
+        _books[bid] = b
     return b
 
 
 def remember(entry, series=None):
-    """一覧で見た巻の題名・ページ数を覚える。"""
+    """一覧で見た巻の題名・ページ数を覚える（メモリの中。開いたり状態が変わったりしたら書かれる）。"""
     b = book(entry.id)
     b["t"] = entry.title
     if entry.count:
@@ -89,13 +153,21 @@ def remember(entry, series=None):
 
 def recent(limit=50):
     """最近開いた巻 [(id, 記録), …]（新しい順）。"""
-    items = [(k, v) for k, v in load()["books"].items() if v.get("at")]
-    items.sort(key=lambda kv: -kv[1]["at"])
-    return items[:limit]
+    load()
+    ids = [(v[0], k) for k, v in _index.items() if v[0]]
+    ids.sort(reverse=True)
+    return [(k, book(k)) for _, k in ids[:limit]]
+
+
+def dirty_ids():
+    """サーバへ送れていない巻。"""
+    load()
+    return [k for k, v in _index.items() if v[1]]
 
 
 def downloaded():
-    items = [(k, v) for k, v in load()["books"].items() if v.get("dl")]
+    load()
+    items = [(k, book(k)) for k, v in _index.items() if v[2]]
     items.sort(key=lambda kv: kv[1].get("t", ""))
     return items
 
@@ -134,7 +206,7 @@ def _du(d):
     total = 0
     try:
         for e in os.ilistdir(d):
-            if e[1] == 0x8000:
+            if e[1] == 0x8000 and _is_page(e[0]):
                 try:
                     total += os.stat(d + "/" + e[0])[6]
                 except OSError:
@@ -156,17 +228,33 @@ def remove_dir(d):
         pass
 
 
+def _is_page(name):
+    return name[:4].isdigit()
+
+
+def _remove_pages(d):
+    try:
+        for e in os.ilistdir(d):
+            if _is_page(e[0]):
+                try:
+                    os.remove(d + "/" + e[0])
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def trim_cache(keep=None):
     """ダウンロードしていない巻のページが上限を超えていたら、古く開いた巻から消す。"""
-    books = load()["books"]
+    load()
     dirs = []
     try:
         for e in os.ilistdir(ROOT + "/b"):
             bid = e[0]
-            b = books.get(bid) or {}
-            if b.get("dl") or bid == keep:
+            ent = _index.get(bid) or [0, False, False]
+            if ent[2] or bid == keep:
                 continue
-            dirs.append((b.get("at", 0), bid, _du(ROOT + "/b/" + bid)))
+            dirs.append((ent[0], bid, _du(ROOT + "/b/" + bid)))
     except OSError:
         return
     total = sum(d[2] for d in dirs)
@@ -174,5 +262,5 @@ def trim_cache(keep=None):
     for at, bid, size in dirs:
         if total <= CACHE_LIMIT:
             break
-        remove_dir(ROOT + "/b/" + bid)
+        _remove_pages(ROOT + "/b/" + bid)  # 記録（book.json）と表紙は残す
         total -= size

@@ -404,7 +404,8 @@ class Reader:
             if not b.get("as", True):
                 b["dirty"] = True
         store.touch(self.bid)
-        self.unsaved = time.ticks_ms()  # 保存はめくるたびではなく、止まってから（poll）か閉じるとき
+        self.unsaved = time.ticks_ms()
+        self.save_now()  # 巻ごとの小さいファイルだけなので、めくるたびに書く
 
     def save_now(self):
         if self.unsaved is not None:
