@@ -427,8 +427,8 @@ def main():
             continue
         if not M5.Touch.getCount():
             M5.wait_input(1000, 250)  # 放っておかれている間は、CPU を休ませる
-            if now_local()[4] != home.minute:
-                home.redraw_header()  # 1 分ごとに時刻・通信・電池を描き直す
+            if now_local()[4] != home.minute and not M5.in_saver():
+                home.redraw_header()  # 1 分ごとに時刻・通信・電池を描き直す（スリープの間は描かない）
             continue
         kind, arg = home.hit(M5.Touch.getX(), M5.Touch.getY())
         wait_release()

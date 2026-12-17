@@ -497,6 +497,20 @@ def _check_wake(now):
         redraw()
 
 
+SAVER = "/var/tmp/m5k-saver"  # スリープ（スクリーンセーバー）の間だけ run.sh が置く
+
+
+def in_saver():
+    """Kindle がスリープ（スクリーンセーバー）の画面を出しているか。その間は画面に描かないこと。"""
+    if SIM:
+        return False
+    try:
+        os.stat(SAVER)
+        return True
+    except OSError:
+        return False
+
+
 def redraw():
     """画面全体（左右の余白も）を出し直す。"""
     if SIM:

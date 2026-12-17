@@ -10,7 +10,7 @@
 # 使わない裏方（KOReader の TOGGLED_SERVICES と同じもの）も止めてメモリを空け、USB の管理（volumd）を
 # SIGSTOP する（USB をつないだときに /mnt/us が外れないように）。戻すときは逆順に動かし直す。
 # 電源ボタンでスリープから戻ったら画面を出し直せるよう、powerd の outOfScreenSaver を待って
-# /var/tmp/m5k-wake に時刻を書く（M5.py が見る）。
+# /var/tmp/m5k-wake に時刻を書く（M5.py が見る）。スリープの間は /var/tmp/m5k-saver を置く（M5.in_saver）。
 DIR=$(cd "$(dirname "$0")" && pwd)
 APP=${1:-home}
 OPEN=$2
@@ -19,6 +19,7 @@ WAKE=/var/tmp/m5k-wake
 SERVICES="stored webreader kfxreader kfxview todo tmd rcm archive scanner statusbar"
 STOPPED=/var/tmp/m5k-stopped
 FIFO=/var/tmp/m5k-wake.fifo
+SAVER=/var/tmp/m5k-saver
 WPID=
 
 if [ "$APP" != home ]; then
@@ -38,7 +39,7 @@ DUMP=/var/tmp/m5kindle-fb.dump
 
 restore() {
   [ -n "$WPID" ] && kill "$WPID" 2>/dev/null
-  rm -f "$FIFO"
+  rm -f "$FIFO" "$SAVER"
   killall -CONT volumd 2>/dev/null
   # 起動前の画面の中身を戻してから Kindle の画面を再開する（KOReader と同じ）。
   # Kindle のホームは変わった所しか描き直さないので、戻さないとアプリの絵が一部残る。
@@ -87,11 +88,17 @@ if [ "$APP" = home ]; then
   done
   killall -STOP volumd 2>/dev/null
 fi
-rm -f "$FIFO"
+rm -f "$FIFO" "$SAVER"
 if mkfifo "$FIFO"; then
-  lipc-wait-event -m com.lab126.powerd outOfScreenSaver >"$FIFO" 2>/dev/null &
+  lipc-wait-event -m com.lab126.powerd goingToScreenSaver,outOfScreenSaver >"$FIFO" 2>/dev/null &
   WPID=$!
-  (while read -r _; do date +%s >"$WAKE"; done <"$FIFO") &
+  # スリープ（スクリーンセーバー）の間は SAVER を置く。ランチャーはその間ヘッダーを描き直さない（時計セイバーの上に出てしまう）
+  (while read -r ev _; do
+    case "$ev" in
+      goingToScreenSaver) : >"$SAVER" ;;
+      outOfScreenSaver) rm -f "$SAVER"; date +%s >"$WAKE" ;;
+    esac
+  done <"$FIFO") &
 fi
 usleep 250000
 
