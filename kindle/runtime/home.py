@@ -8,7 +8,7 @@
 #   ├──────────────────────────────────────┤
 #   │ ┌────┐ ┌────┐ ┌────┐ ┌────┐          │
 #   │ │icon│ │icon│ │icon│ │icon│          │ ← 4 x 4 のタイル。触ると起動
-#   │ │名前│ │名前│ │名前│ │名前│          │   時計セイバー・リモート接続は、触るとオン・オフ
+#   │ │名前│ │名前│ │名前│ │名前│          │   リモート接続は触るとオン・オフ。時計セイバーは設定画面
 #   │ └────┘ └────┘ └────┘ └────┘          │
 #   │   ...                                 │
 #   ├──────────────────────────────────────┤
@@ -21,7 +21,11 @@
 # 眠る nap など）は持たない（Kindle はメモリも速さも足りる）。
 import sys
 
-HERE = __file__.rsplit("/", 1)[0]
+HERE = __file__.rsplit("/", 1)[0] if "/" in __file__ else "."
+if not HERE.startswith("/"):  # アプリを動かすときに chdir するので、絶対パスにしておく
+    import os as _os
+
+    HERE = (_os.getcwd() + "/" + HERE).replace("/./", "/").rstrip("/.")
 sys.path.insert(0, HERE)
 
 import gc  # noqa: E402
@@ -88,9 +92,9 @@ def load_items():
     for _order, name, aid, k in apps:
         icon = "%s/apps/%s/icon.png" % (ROOT, aid)
         if k.get("run") == "clocksaver":
-            # 時計は、スリープ画面の時計（時計セイバー）のオン・オフと、その設定（時計の main.py）
-            items.append({"kind": "saver", "name": "時計セイバー", "icon": icon})
-            items.append({"kind": "app", "id": aid, "name": "時計の設定", "icon": icon})
+            # 時計は 1 枚。開くとスリープ画面の時計（時計セイバー）の設定画面（Kindle では時計の main.py）で、
+            # オン・オフもその中で切り替える。タイルには今オンかオフかを出す
+            items.append({"kind": "app", "id": aid, "name": "時計セイバー", "icon": icon, "saver": True})
         else:
             items.append({"kind": "app", "id": aid, "name": name, "icon": icon})
     items.append({"kind": "sync", "name": "アプリの同期", "icon": ROOT + "/runtime/sync/icon.png"})
@@ -112,7 +116,7 @@ def remote_on():
 
 def item_state(it):
     """オン・オフのあるもの（時計セイバー・リモート接続）は True / False、ほかは None。"""
-    if it["kind"] == "saver":
+    if it.get("saver"):
         return saver_on()
     if it["kind"] == "remote":
         return remote_on()
@@ -205,10 +209,10 @@ class Home:
         for i, line in enumerate(lines):
             if state is not None and i == len(lines) - 1:
                 # オン・オフは反転した札にする
-                tw = lcd.textWidth(line) + 24
-                lcd.fillRoundRect(x + (w - tw) // 2, ty - 2, tw, lh, 10, fg if state else bg)
+                tw = lcd.textWidth(line) + 48
+                lcd.fillRoundRect(x + (w - tw) // 2, ty - 2, tw, lh, lh // 2, fg if state else bg)
                 if not state:
-                    lcd.drawRoundRect(x + (w - tw) // 2, ty - 2, tw, lh, 10, fg)
+                    lcd.drawRoundRect(x + (w - tw) // 2, ty - 2, tw, lh, lh // 2, fg)
                 lcd.setTextColor(bg if state else fg, fg if state else bg)
             else:
                 lcd.setTextColor(fg, bg)
@@ -320,22 +324,15 @@ def notice(text, secs=1.5):
 
 
 def toggle(it):
+    """リモート接続のオン・オフを切り替える。"""
     was = item_state(it)
-    if it["kind"] == "saver":
-        os.system("CLOCKSAVER_QUIET=1 sh %s/clocksaver.sh %s" % (sh_quote(ROOT), "stop" if was else "start"))
-        for _ in range(30):  # 起きる・止まるまで少し待つ
-            if saver_on() != was:
-                break
-            time.sleep(0.1)
-    else:
-        gfx.modal("リモート接続を%sにしています…" % ("オフ" if was else "オン"))
-        os.system("REMOTE_QUIET=1 sh %s/remote.sh %s >/dev/null 2>&1" % (sh_quote(ROOT), "stop" if was else "start"))
+    gfx.modal("リモート接続を%sにしています…" % ("オフ" if was else "オン"))
+    os.system("REMOTE_QUIET=1 sh %s/remote.sh %s >/dev/null 2>&1" % (sh_quote(ROOT), "stop" if was else "start"))
     now = item_state(it)
     if now == was:
-        log = "remote.log" if it["kind"] == "remote" else "clocksaver.log"
-        notice("%sを%sにできませんでした（%s を見てください）" % (it["name"], "オフ" if was else "オン", log), 3)
+        notice("リモート接続を%sにできませんでした（remote.log を見てください）" % ("オフ" if was else "オン"), 3)
     else:
-        notice("%s: %s" % (it["name"], "オン" if now else "オフ"))
+        notice("リモート接続: %s" % ("オン" if now else "オフ"))
 
 
 def wait_release():
@@ -377,7 +374,7 @@ def main():
         elif kind == "tile":
             it = home.items[home.page * PER_PAGE + arg]
             home.redraw_tile(arg, True)  # 押したことが分かるよう反転する
-            if it["kind"] in ("saver", "remote"):
+            if it["kind"] == "remote":
                 toggle(it)
                 home.draw()
                 continue
