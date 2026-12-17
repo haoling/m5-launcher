@@ -552,6 +552,10 @@ def _check_orientation():
     if time.ticks_diff(now, _accel_t) < 500:
         return
     _accel_t = now
+    if in_saver():
+        # スリープ中（時計セイバーが 10 分ごとに起こすときもこちらが少し動く）は向きを変えない。変えると
+        # 画面全体を描き直して時計の上にランチャーが出てしまう。起きたら向きを見直して出し直す
+        return
     try:
         with open(ACCEL) as f:
             y = int(f.read().split()[1])
