@@ -25,11 +25,51 @@ ROOT_FEED = "/opds/comics"  # ub.base() からの位置
 LATEST_FEED = "/opds/comics?latest=true"
 
 
+LOCK = "\x01"  # status_text の先頭に付くと「しおり固定」。字体に絵文字が無いので、一覧が鍵の絵を描く
+
+
+def _draw_lock(x, y, h, color):
+    """鍵（南京錠）の絵。(x, y) は左上、h は高さ。幅を返す。"""
+    lcd = M5.Lcd
+    w = h * 3 // 4
+    sw = w * 3 // 5  # つる
+    lcd.drawRoundRect(x + (w - sw) // 2, y, sw, h * 2 // 3, sw // 2, color)
+    lcd.drawRoundRect(x + (w - sw) // 2 + 1, y + 1, sw - 2, h * 2 // 3 - 2, sw // 2 - 1, color)
+    lcd.fillRoundRect(x, y + h * 2 // 5, w, h - h * 2 // 5, 2, color)
+    return w
+
+
+def _draw_status(text, x, y, color, right=False):
+    """読んだ具合を描く（鍵の印つき）。right なら x を右端とする。幅を返す。"""
+    lcd = M5.Lcd
+    lock = text.startswith(LOCK)
+    t = text[1:] if lock else text
+    f = ui.font(16)
+    fh = gfx.font_h(f)
+    lw = fh * 3 // 4 + (4 if t else 0) if lock else 0
+    w = lw + (lcd.textWidth(t) if t else 0)
+    if right:
+        x -= w
+    if lock:
+        _draw_lock(x, y + 1, fh - 2, color)
+    if t:
+        lcd.drawString(t, x + lw, y)
+    return w
+
+
+def status_width(text):
+    f = ui.font(16)
+    if text.startswith(LOCK):
+        t = text[1:]
+        return gfx.font_h(f) * 3 // 4 + (4 + M5.Lcd.textWidth(t) if t else 0)
+    return M5.Lcd.textWidth(text)
+
+
 def status_text(b):
     """一覧の右に出す、読んだ具合。しおりを固定した本は、固定したページ。"""
     if b.get("fx"):
         fp = b.get("fp") or [0, 0]
-        return "固定 %d/%d" % (fp[0] + 1, b.get("n") or 0) if b.get("n") else "固定"
+        return LOCK + ("%d/%d" % (fp[0] + 1, b.get("n")) if b.get("n") else "")
     st = b.get("st")
     if st == "done":
         return "読了"
@@ -201,12 +241,12 @@ def list_screen(title, items, idle=None, mark=None):
                 lcd.drawRect(x + 8, cy + 8, w - 16, COVER_H - 8, ui.LIGHT if not inverted else fg)
         if it.right and it.right != "未読" and not inverted and it.kind == "book":
             f = ui.font(16)
-            bw = lcd.textWidth(it.right) + 14
+            bw = status_width(it.right) + 14
             bh = gfx.font_h(f) + 8
             bx, by = x + w - bw, cy + COVER_H - bh
             lcd.fillRect(bx, by, bw, bh, ui.FG)
             lcd.setTextColor(ui.BG, ui.FG)
-            lcd.drawString(it.right, bx + 7, by + 4)
+            _draw_status(it.right, bx + 7, by + 4, ui.BG)
         f = ui.font(16)
         lcd.setTextColor(fg, bg)
         ly = cy + COVER_H + 10
@@ -278,10 +318,9 @@ def list_screen(title, items, idle=None, mark=None):
                 x += fh + 12
             rw = 0
             if it.right:
-                ui.font(16)
-                rw = lcd.textWidth(it.right) + 12
+                rw = status_width(it.right) + 12
                 lcd.setTextColor(ui.SUB, ui.BG)
-                lcd.drawRightString(it.right, s.w - ui.MARGIN, y + (ui.ROW_H - gfx.font_h(gfx.font(16))) // 2)
+                _draw_status(it.right, s.w - ui.MARGIN, y + (ui.ROW_H - gfx.font_h(gfx.font(16))) // 2, ui.SUB, right=True)
                 ui.font()
             lcd.setTextColor(ui.FG, ui.BG)
             lcd.drawString(gfx.fit(it.title, s.w - ui.MARGIN - rw - x), x, ty)
