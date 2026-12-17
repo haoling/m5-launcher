@@ -142,3 +142,19 @@ Kindle を家以外の Wi-Fi（会社など）につないだまま、外から 
 - Cloudflare 側: トンネルの ingress は `ssh://localhost:22`。Access の SSH アプリで守り、無人の踏み台からは Service Token で `cloudflared access ssh` する
 - ファイルサーバーは `ssh -L 8080:localhost:80` で通す
 - ログは `m5kindle/remote.log`。再起動すれば止まる
+
+## マンガ（Ubooquity のマンガを Wi-Fi で読む）
+
+`apps/manga` は Kindle だけのアプリ（`devices` は `kindle` だけ）。家の Ubooquity（v3）のマンガを、一覧（OPDS）からたどって読む。
+仕様と確かめた事実は `apps/manga/ub.py` の先頭。
+
+- 接続先は `/var/local/m5manga/server.json`（`{"url": "https://…/ubooquity", "user": "…", "password": "…"}`）。USB で見える `/mnt/us` ではなく、ここに SSH で置く
+- 一覧と表紙は OPDS（`/ubooquity/opds/comics`、Basic 認証）。ページ画像は `/ubooquity/pagereader/<id>?page=N&width=1264`、しおりは `/ubooquity/user-api/bookmark?docId=<id>`（どちらも Web と同じフォームログインのクッキー）
+- 一覧は表紙のグリッド（3x3）が既定で、右上のボタンで文字のリストと切り替える（設定 `grid`）。表紙は裏の curl で 1 冊ずつ（今のページ、次のページの順に）取り、届いたタイルだけ描き足す。Ubooquity の OPDS はフォルダに表紙が無いので、フォルダはアイコン
+- フォルダの中身は前に取ったものを `sd/manga/feeds/<href の sha256>.xml` に残し、次からはそれをすぐ出す。開いている間に裏の curl で最新を取り、巻の顔ぶれや題名・更新日時などが変わっていたら一覧を描き直してキャッシュも書き換える（通信できなければキャッシュのまま）。偽サーバの `FAKE_SERIES_N`・`FAKE_FEED_DELAY` で試せる
+- 試すときは `FAKE_COVER_DELAY=0.7` で偽サーバの表紙を遅らせられる（巻の多いシリーズ 201〜214 もある）
+- ページの展開は libjpeg-turbo（`kindle/build.sh` が静的にビルドして組み込む。`_lcd.jpg_load` / `jpg_draw`）。グレーのまま、要る大きさまで縮めながら展開して C のメモリに持ち、手が空いたら次のページを先に展開しておく。M5GFX の drawJpg より数倍速い
+- 読む画面だけ論理座標を 632x840 にして（`M5.set_logical`）、画面いっぱい（1264x1680）に描く。見開きは右・左に分け、下のサムネイルで横向き全画面
+- ページは `sd/manga/b/<id>/` に溜める（ダウンロードしていない巻は合わせて 300 MB まで）。記録は巻ごとに `sd/manga/b/<id>/book.json`（めくるたびに書く。目録 `index.json`、設定 `settings.json`）
+- `run_app.run(<apps/manga>, <巻の id>)` で開くと、その巻の画面になる（ダウンロードした巻を並べるときに使う予定。次の段）
+- 試し方: `kindle/experiments/manga-sim.sh`（偽の Ubooquity `fake-ubooquity.py` を相手に qemu で動かし、画面を撮る）

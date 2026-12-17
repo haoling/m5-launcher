@@ -4,7 +4,7 @@
 #
 # - アプリのディレクトリに移って main.py を実行する（M5Paper と同じく、相対パスはアプリのディレクトリ）
 # - /sd/... は <データの置き場>（既定は /mnt/us/m5kindle/sd）に読み替える（進み具合の保存など）
-# - <開くもの> を渡すと、アプリにそれを開かせる（今はリーダーだけ: 本のパス /sd/books/…）
+# - <開くもの> を渡すと、アプリにそれを開かせる（リーダー: 本のパス /sd/books/…、マンガ: 巻の id）
 #
 # ランチャー（home.py）は、これを import して setup() と run() で、同じプロセスの中でアプリを次々に動かす。
 import builtins
@@ -91,6 +91,9 @@ def run(app, open_=None):
             return True
 
         _json_file(SD + "/config/reader.json", _reader)
+    if open_ and app_id == "manga":
+        # マンガは、巻の id を渡されたらその巻の画面を開く
+        _json_file(SD + "/config/manga.json", lambda d: d.update(open=open_) is None)
     if app_id == "inbox":
         # 送信ページに出す名前（無ければ M5Paper になってしまう）
         _json_file(SD + "/config/inbox.json", lambda d: "name" not in d and d.update(name="Kindle") is None)

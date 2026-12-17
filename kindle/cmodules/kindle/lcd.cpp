@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <setjmp.h>
+
 #include <lgfx/v1/LGFXBase.hpp>
 #include <lgfx/v1/LGFX_Sprite.hpp>
 
@@ -21,6 +23,7 @@ extern "C" {
 #include "py/obj.h"
 #include "py/runtime.h"
 #include "fbink.h"
+#include "jpeglib.h"
 int kindle_fbfd(void);
 const FBInkConfig *kindle_fbcfg(void);
 }
@@ -592,6 +595,216 @@ static mp_obj_t l_draw_qr(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_qr_obj, 4, 4, l_draw_qr);
 
+// ---------------------------------------------------------------- マンガ用の JPEG（libjpeg-turbo）
+// jpg_load(key, data, min_w, min_h) -> (w, h, 元の幅, 元の高さ)
+//   JPEG をグレーのまま展開して C のメモリに持つ（key で呼び出す。合わせて 40MB まで、古いものから捨てる）。
+//   min_w / min_h を下回らない範囲で、展開しながら 1/8 刻みで縮める（小さく出すものは速い）。0 なら元の大きさ
+// jpg_has(key) -> (w, h, 元の幅, 元の高さ) か None
+// jpg_draw(key, sx, sy, sw, sh, dx, dy, dw, dh)
+//   元の画像の (sx, sy, sw, sh) を、スプライトのドット（回転なし）の (dx, dy, dw, dh) に、なめらかに伸び縮みして描く
+// jpg_clear()
+// M5GFX の drawJpg（TJpgDec）より何倍も速い（NEON、縮小しながらの展開、色を作らない）。
+
+namespace {
+
+struct JSlot {
+    int key = -1;
+    int w = 0, h = 0, ow = 0, oh = 0;
+    uint8_t *px = nullptr;
+    uint32_t used = 0;
+};
+constexpr int NJ = 8;
+constexpr size_t JMAX = (size_t)40 << 20;
+JSlot jslots[NJ];
+uint32_t jtick = 0;
+size_t jbytes = 0;
+
+struct JErr {
+    jpeg_error_mgr pub;
+    jmp_buf jb;
+};
+void jerr_exit(j_common_ptr c) { longjmp(((JErr *)c->err)->jb, 1); }
+void jerr_out(j_common_ptr) {}
+
+JSlot *jfind(int key) {
+    for (auto &j : jslots) {
+        if (j.px && j.key == key) {
+            j.used = ++jtick;
+            return &j;
+        }
+    }
+    return nullptr;
+}
+
+void jfree(JSlot &j) {
+    if (j.px) {
+        free(j.px);
+        jbytes -= (size_t)j.w * j.h;
+    }
+    j.px = nullptr;
+    j.key = -1;
+}
+
+mp_obj_t jinfo(const JSlot *j) {
+    mp_obj_t t[4] = {mp_obj_new_int(j->w), mp_obj_new_int(j->h), mp_obj_new_int(j->ow), mp_obj_new_int(j->oh)};
+    return mp_obj_new_tuple(4, t);
+}
+
+}  // namespace
+
+static mp_obj_t l_jpg_load(size_t n_args, const mp_obj_t *args) {
+    int key = I(args[0]);
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(args[1], &b, MP_BUFFER_READ);
+    int min_w = I(args[2]), min_h = I(args[3]);
+    JSlot *old = jfind(key);
+    if (old) jfree(*old);
+
+    jpeg_decompress_struct cinfo;
+    JErr jerr;
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jerr_exit;
+    jerr.pub.output_message = jerr_out;
+    uint8_t *volatile px = nullptr;
+    if (setjmp(jerr.jb)) {
+        jpeg_destroy_decompress(&cinfo);
+        free(px);
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("jpg_load: bad JPEG"));
+    }
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, (const unsigned char *)b.buf, (unsigned long)b.len);
+    jpeg_read_header(&cinfo, TRUE);
+    int ow = (int)cinfo.image_width, oh = (int)cinfo.image_height;
+    int m = 8;
+    if (min_w > 0 || min_h > 0) {
+        for (m = 1; m < 8; m++) {
+            if ((ow * m + 7) / 8 >= min_w && (oh * m + 7) / 8 >= min_h) break;
+        }
+    }
+    cinfo.scale_num = m;
+    cinfo.scale_denom = 8;
+    cinfo.out_color_space = JCS_GRAYSCALE;
+    cinfo.dct_method = JDCT_ISLOW;
+    cinfo.do_fancy_upsampling = FALSE;
+    jpeg_calc_output_dimensions(&cinfo);
+    int w = (int)cinfo.output_width, h = (int)cinfo.output_height;
+    size_t need = (size_t)w * h;
+    // 入りきらなければ古いものから捨てる
+    while (jbytes + need > JMAX) {
+        JSlot *lru = nullptr;
+        for (auto &j : jslots) {
+            if (j.px && (!lru || j.used < lru->used)) lru = &j;
+        }
+        if (!lru) break;
+        jfree(*lru);
+    }
+    JSlot *slot = nullptr;
+    for (auto &j : jslots) {
+        if (!j.px) { slot = &j; break; }
+    }
+    if (!slot) {
+        for (auto &j : jslots) {
+            if (!slot || j.used < slot->used) slot = &j;
+        }
+        jfree(*slot);
+    }
+    px = (uint8_t *)malloc(need ? need : 1);
+    if (!px) {
+        jpeg_destroy_decompress(&cinfo);
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("jpg_load"));
+    }
+    jpeg_start_decompress(&cinfo);
+    while (cinfo.output_scanline < cinfo.output_height) {
+        JSAMPROW rows[16];
+        int n = 0;
+        for (; n < 16 && (int)cinfo.output_scanline + n < h; n++) rows[n] = px + (size_t)(cinfo.output_scanline + n) * w;
+        jpeg_read_scanlines(&cinfo, rows, n);
+    }
+    jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    slot->key = key;
+    slot->w = w;
+    slot->h = h;
+    slot->ow = ow;
+    slot->oh = oh;
+    slot->px = px;
+    slot->used = ++jtick;
+    jbytes += need;
+    return jinfo(slot);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_jpg_load_obj, 4, 4, l_jpg_load);
+
+static mp_obj_t l_jpg_has(mp_obj_t k) {
+    JSlot *j = jfind(I(k));
+    return j ? jinfo(j) : mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(l_jpg_has_obj, l_jpg_has);
+
+static mp_obj_t l_jpg_clear(void) {
+    for (auto &j : jslots) jfree(j);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(l_jpg_clear_obj, l_jpg_clear);
+
+static mp_obj_t l_jpg_draw(size_t n_args, const mp_obj_t *args) {
+    need();
+    JSlot *j = jfind(I(args[0]));
+    if (!j) mp_raise_msg(&mp_type_KeyError, MP_ERROR_TEXT("jpg_draw"));
+    if (sp->getRotation() & 3) mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("jpg_draw: rotation"));
+    float sx = (float)mp_obj_get_float(args[1]), sy = (float)mp_obj_get_float(args[2]);
+    float sw = (float)mp_obj_get_float(args[3]), sh = (float)mp_obj_get_float(args[4]);
+    int dx = I(args[5]), dy = I(args[6]), dw = I(args[7]), dh = I(args[8]);
+    if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return mp_const_none;
+    // 元の画像の座標 → 展開したものの座標
+    float fx = (float)j->w / j->ow, fy = (float)j->h / j->oh;
+    float kx = sw * fx / dw, ky = sh * fy / dh;  // 描く 1 ドットあたり、展開したもののドット
+    float bx = sx * fx, by = sy * fy;
+    int x0 = dx < 0 ? 0 : dx, x1 = dx + dw > SW ? SW : dx + dw;
+    int y0 = dy < 0 ? 0 : dy, y1 = dy + dh > SH ? SH : dy + dh;
+    if (x0 >= x1 || y0 >= y1) return mp_const_none;
+    int n = x1 - x0;
+    int *xi = (int *)malloc(sizeof(int) * n * 2);
+    if (!xi) mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("jpg_draw"));
+    int *xf = xi + n;
+    int W = j->w, H = j->h;
+    for (int i = 0; i < n; i++) {
+        float u = bx + (x0 + i - dx + 0.5f) * kx - 0.5f;
+        if (u < 0) u = 0;
+        if (u > W - 1) u = (float)(W - 1);
+        int a = (int)u;
+        if (a >= W - 1) a = W - 2 < 0 ? 0 : W - 2;
+        xi[i] = a;
+        xf[i] = (int)((u - a) * 256.0f);
+        if (xf[i] > 256) xf[i] = 256;
+    }
+    uint8_t *dst = (uint8_t *)sp->getBuffer();
+    for (int y = y0; y < y1; y++) {
+        float v = by + (y - dy + 0.5f) * ky - 0.5f;
+        if (v < 0) v = 0;
+        if (v > H - 1) v = (float)(H - 1);
+        int b0 = (int)v;
+        if (b0 >= H - 1) b0 = H - 2 < 0 ? 0 : H - 2;
+        int wy = (int)((v - b0) * 256.0f);
+        const uint8_t *r0 = j->px + (size_t)b0 * W;
+        const uint8_t *r1 = H > 1 ? r0 + W : r0;
+        uint8_t *o = dst + (size_t)y * SW + x0;
+        if (W == 1) {
+            for (int i = 0; i < n; i++) o[i] = (uint8_t)((r0[0] * (256 - wy) + r1[0] * wy) >> 8);
+            continue;
+        }
+        for (int i = 0; i < n; i++) {
+            int a = xi[i], t = xf[i];
+            int top = r0[a] * (256 - t) + r0[a + 1] * t;
+            int bot = r1[a] * (256 - t) + r1[a + 1] * t;
+            o[i] = (uint8_t)((top * (256 - wy) + bot * wy) >> 16);
+        }
+    }
+    free(xi);
+    mark_hr(x0, y0, x1 - x0, y1 - y0);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_jpg_draw_obj, 9, 9, l_jpg_draw);
+
 // snapshot() -> (w, h, bytes): スプライトの中身（回転なし、8 ビット）。試験で画面を画像にするのに使う
 static mp_obj_t l_snapshot(void) {
     need();
@@ -719,6 +932,10 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_draw_image), MP_ROM_PTR(&l_draw_image_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_qr), MP_ROM_PTR(&l_draw_qr_obj)},
     {MP_ROM_QSTR(MP_QSTR_snapshot), MP_ROM_PTR(&l_snapshot_obj)},
+    {MP_ROM_QSTR(MP_QSTR_jpg_load), MP_ROM_PTR(&l_jpg_load_obj)},
+    {MP_ROM_QSTR(MP_QSTR_jpg_has), MP_ROM_PTR(&l_jpg_has_obj)},
+    {MP_ROM_QSTR(MP_QSTR_jpg_draw), MP_ROM_PTR(&l_jpg_draw_obj)},
+    {MP_ROM_QSTR(MP_QSTR_jpg_clear), MP_ROM_PTR(&l_jpg_clear_obj)},
     {MP_ROM_QSTR(MP_QSTR_clear_dirty), MP_ROM_PTR(&l_clear_dirty_obj)},
 };
 static MP_DEFINE_CONST_DICT(lcd_globals, lcd_globals_table);
