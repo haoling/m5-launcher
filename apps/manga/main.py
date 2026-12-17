@@ -9,6 +9,7 @@
 #
 # 接続先は /var/local/m5manga/server.json（ub.py）。
 
+import os
 import time
 
 import M5
@@ -92,42 +93,173 @@ def flush_dirty():
 
 
 class Item:
-    """一覧の 1 行。"""
+    """一覧の 1 行（グリッドなら 1 枚）。"""
 
-    def __init__(self, title, kind, key, right=""):
+    def __init__(self, title, kind, key, right="", cover=None):
         self.title = title
         self.kind = kind  # "nav" / "book" / "act"
         self.key = key
         self.right = right
+        self.cover = cover  # 表紙の href（巻だけ）
+
+
+GRID_COLS = 3
+GRID_ROWS = 3
+GRID_GAP = 12
+COVER_H = 196  # タイルの中の表紙の枠の高さ。下に題名 2 行
+
+
+def _draw_folder(x, y, w, h, color):
+    lcd = M5.Lcd
+    fw = w * 2 // 3
+    fh = fw * 3 // 4
+    fx = x + (w - fw) // 2
+    fy = y + (h - fh) // 2
+    lcd.fillRoundRect(fx, fy, fw * 2 // 5, fh // 5, 4, color)
+    lcd.fillRoundRect(fx, fy + fh // 8, fw, fh - fh // 8, 6, color)
+
+
+def _draw_cover(path, x, y, w, h):
+    """表紙を枠 (x, y, w, h) に収めて描く。描けたら True。"""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return False
+    iw, ih = reader.jpeg_size(data)
+    if not iw or not ih:
+        return False
+    sc = min(w / iw, h / ih)
+    dw, dh = int(iw * sc), int(ih * sc)
+    dx = x + (w - dw) // 2
+    dy = y + h - dh  # 下をそろえる（題名と近いほうが見やすい）
+    M5.Lcd.fillRect(x, y, w, h, ui.BG)
+    M5.Lcd.drawImage(data, dx, dy, dw + 1, dh + 1, 0, 0, sc, sc)
+    M5.Lcd.drawRect(dx, dy, dw, dh, ui.LIGHT)
+    return True
 
 
 def list_screen(title, items, idle=None, mark=None):
-    """一覧から選ばせる。選んだ Item か、戻るなら None。idle() が True を返したら一覧を描き直す。"""
+    """一覧から選ばせる。選んだ Item か、戻るなら None。
+    設定 grid なら表紙のグリッド、でなければ文字のリスト（右上のボタンで切り替え）。
+    idle() が True を返したら一覧を描き直す（Item の right などを書き換えてから True を返す）。
+    表紙は裏で 1 冊ずつ取り、届いたタイルから描いていく（全部を待たない）。"""
     s = ui.screen()
     lcd = M5.Lcd
     top = ui.HEADER_H
-    rows = (s.h - top - ui.FOOTER_H) // ui.ROW_H
-    pages = max(1, (len(items) + rows - 1) // rows)
-    page = 0
-    if mark is not None:
-        for i, it in enumerate(items):
-            if it.key == mark:
-                page = i // rows
+    body_h = s.h - top - ui.FOOTER_H
     fy = s.h - ui.FOOTER_H + 12
     prev_r = (ui.MARGIN, fy, 150, ui.FOOTER_H - 24)
     next_r = (s.w - ui.MARGIN - 150, fy, 150, ui.FOOTER_H - 24)
-    hdr = [None]
+    tw = (s.w - ui.MARGIN * 2 - GRID_GAP * (GRID_COLS - 1)) // GRID_COLS
+    th = body_h // GRID_ROWS
+    st = {"grid": bool(store.setting("grid")), "page": 0, "first": 0}
+    hdr = [None, None]
+    asked = set()  # 取りに行った表紙（この画面のあいだ）
+    pending = {}  # 今のページで、表紙を待っているタイル: 番号 → パス
+
+    def per():
+        return GRID_COLS * GRID_ROWS if st["grid"] else body_h // ui.ROW_H
+
+    def pages():
+        return max(1, (len(items) + per() - 1) // per())
+
+    def set_first(i):
+        st["page"] = min(i // per(), pages() - 1)
+
+    if mark is not None:
+        for i, it in enumerate(items):
+            if it.key == mark:
+                set_first(i)
+
+    def cpath(it):
+        return store.cover_path(it.key) if (it.kind == "book" and it.cover) else None
+
+    def tile_rect(k):
+        """ページの中で k 番目のタイル (x, y, w, h)。"""
+        c, r = k % GRID_COLS, k // GRID_COLS
+        return (ui.MARGIN + c * (tw + GRID_GAP), top + r * th, tw, th)
+
+    def draw_tile(k, it, inverted=False):
+        x, y, w, h = tile_rect(k)
+        cy = y + 10
+        fg, bg = (ui.BG, ui.FG) if inverted else (ui.FG, ui.BG)
+        lcd.fillRect(x - 4, y + 2, w + 8, h - 4, bg)
+        p = cpath(it)
+        drawn = False
+        if p and not inverted:
+            drawn = store.exists(p) and _draw_cover(p, x, cy, w, COVER_H)
+        if not drawn:
+            if it.kind == "nav":
+                _draw_folder(x, cy, w, COVER_H, ui.SUB if not inverted else fg)
+            else:
+                lcd.drawRect(x + 8, cy + 8, w - 16, COVER_H - 8, ui.LIGHT if not inverted else fg)
+        if it.right and it.right != "未読" and not inverted and it.kind == "book":
+            f = ui.font(16)
+            bw = lcd.textWidth(it.right) + 14
+            bh = gfx.font_h(f) + 8
+            bx, by = x + w - bw, cy + COVER_H - bh
+            lcd.fillRect(bx, by, bw, bh, ui.FG)
+            lcd.setTextColor(ui.BG, ui.FG)
+            lcd.drawString(it.right, bx + 7, by + 4)
+        f = ui.font(16)
+        lcd.setTextColor(fg, bg)
+        ly = cy + COVER_H + 10
+        for ln in gfx.wrap(it.title, w)[:2]:
+            lcd.drawString(ln, x, ly)
+            ly += gfx.font_h(f) + 2
+        return drawn
+
+    def ask_covers():
+        """今のページと次のページで、まだ無い表紙を裏で取りに行く（今のページが先）。"""
+        n = per()
+        want = []
+        for i in range(st["page"] * n, min(len(items), (st["page"] + 2) * n)):
+            it = items[i]
+            p = cpath(it)
+            if p and p not in asked and not store.exists(p):
+                asked.add(p)
+                try:
+                    os.remove(p + ".err")
+                except OSError:
+                    pass
+                want.append((it.cover, p))
+        if want:
+            try:
+                ub.get_files_bg(want)
+            except OSError as e:
+                print("manga: covers", e)
 
     def draw():
         ui.begin("quality")
         lcd.fillScreen(ui.BG)
-        hdr[0] = ui.header(title, "戻る")[0]
-        f = ui.font()
-        fh = gfx.font_h(f)
-        shown = items[page * rows : (page + 1) * rows]
+        hdr[0], hdr[1] = ui.header(title, "戻る", "リスト" if st["grid"] else "表紙")
+        n = per()
+        shown = items[st["page"] * n : (st["page"] + 1) * n]
+        pending.clear()
         if not items:
+            ui.font()
             lcd.setTextColor(ui.SUB, ui.BG)
             lcd.drawCenterString("何もありません", s.w // 2, top + ui.ROW_H)
+        if st["grid"]:
+            for k, it in enumerate(shown):
+                if not draw_tile(k, it) and cpath(it):
+                    pending[k] = cpath(it)
+        else:
+            draw_rows(shown)
+        lcd.fillRect(0, s.h - ui.FOOTER_H, s.w, 2, ui.FG)
+        ui.button(prev_r[0], prev_r[1], prev_r[2], prev_r[3], "前へ", st["page"] > 0)
+        ui.button(next_r[0], next_r[1], next_r[2], next_r[3], "次へ", st["page"] < pages() - 1)
+        f = ui.font()
+        lcd.setTextColor(ui.FG, ui.BG)
+        lcd.drawCenterString("%d / %d" % (st["page"] + 1, pages()), s.w // 2, fy + (prev_r[3] - gfx.font_h(f)) // 2)
+        ui.end()
+        if st["grid"]:
+            ask_covers()
+
+    def draw_rows(shown):
+        f = ui.font()
+        fh = gfx.font_h(f)
         for i, it in enumerate(shown):
             y = top + i * ui.ROW_H
             ty = y + (ui.ROW_H - fh) // 2
@@ -149,18 +281,28 @@ def list_screen(title, items, idle=None, mark=None):
             lcd.setTextColor(ui.FG, ui.BG)
             lcd.drawString(gfx.fit(it.title, s.w - ui.MARGIN - rw - x), x, ty)
             lcd.fillRect(ui.MARGIN, y + ui.ROW_H - 1, s.w - ui.MARGIN * 2, 1, ui.LIGHT)
-        lcd.fillRect(0, s.h - ui.FOOTER_H, s.w, 2, ui.FG)
-        ui.button(prev_r[0], prev_r[1], prev_r[2], prev_r[3], "前へ", page > 0)
-        ui.button(next_r[0], next_r[1], next_r[2], next_r[3], "次へ", page < pages - 1)
-        f = ui.font()
-        lcd.setTextColor(ui.FG, ui.BG)
-        lcd.drawCenterString("%d / %d" % (page + 1, pages), s.w // 2, fy + (prev_r[3] - gfx.font_h(f)) // 2)
-        ui.end()
+
+    def tick():
+        # 届いた表紙をそのタイルだけ描く
+        if pending:
+            base_i = st["page"] * per()
+            for k in list(pending):
+                p = pending[k]
+                if store.exists(p):
+                    ui.begin("quality")
+                    draw_tile(k, items[base_i + k])
+                    ui.end()
+                    del pending[k]
+                elif store.exists(p + ".err"):
+                    del pending[k]
+        if idle is not None and idle():
+            return True
+        return False
 
     draw()
     ui.wait_release()
     while True:
-        ev = ui.event(idle, 700)
+        ev = ui.event(tick, 400)
         k = ev[0]
         move = 0
         if k == "idle":
@@ -170,19 +312,40 @@ def list_screen(title, items, idle=None, mark=None):
             move = -1
         elif k == "C":
             move = 1
+        elif k == "B":
+            return None
         elif k in ("tap", "long"):
             x, y = ev[1], ev[2]
             if ui.hit(hdr[0], x, y):
                 ui.press(hdr[0], "戻る")
                 return None
+            if ui.hit(hdr[1], x, y):
+                ui.press(hdr[1], "リスト" if st["grid"] else "表紙")
+                first = st["page"] * per()
+                st["grid"] = not st["grid"]
+                store.set_setting("grid", st["grid"])
+                set_first(first)
+                draw()
+                continue
             if ui.hit(prev_r, x, y):
                 move = -1
             elif ui.hit(next_r, x, y):
                 move = 1
-            elif top <= y < top + rows * ui.ROW_H:
-                i = page * rows + (y - top) // ui.ROW_H
+            elif top <= y < top + body_h:
+                base_i = st["page"] * per()
+                if st["grid"]:
+                    for kk in range(min(per(), len(items) - base_i)):
+                        if ui.hit(tile_rect(kk), x, y):
+                            gfx.epd_mode("fastest")
+                            draw_tile(kk, items[base_i + kk], inverted=True)
+                            lcd.display()
+                            return items[base_i + kk]
+                    continue
+                if y >= top + per() * ui.ROW_H:
+                    continue
+                i = base_i + (y - top) // ui.ROW_H
                 if i < len(items):
-                    yy = top + (i - page * rows) * ui.ROW_H
+                    yy = top + (i - base_i) * ui.ROW_H
                     gfx.epd_mode("fastest")
                     lcd.fillRect(0, yy, s.w, ui.ROW_H, ui.FG)
                     ui.font()
@@ -190,8 +353,8 @@ def list_screen(title, items, idle=None, mark=None):
                     lcd.drawString(gfx.fit(items[i].title, s.w - ui.MARGIN * 2), ui.MARGIN, yy + (ui.ROW_H - gfx.font_h(gfx.font())) // 2)
                     lcd.display()
                     return items[i]
-        if move and 0 <= page + move < pages:
-            page += move
+        if move and 0 <= st["page"] + move < pages():
+            st["page"] += move
             draw()
 
 
@@ -223,7 +386,6 @@ def browse(href, title=None):
     if books:
         store.save()
     mark = None
-    srv = {}  # サーバのしおり（id → 表示）
 
     def make_items():
         out = []
@@ -231,10 +393,10 @@ def browse(href, title=None):
             if e.kind == "nav":
                 out.append(Item(e.title, "nav", e.id))
             else:
-                b = store.book(e.id)
-                right = srv.get(e.id) if (e.id in srv and b.get("as", True) and not b.get("dirty")) else status_text(b)
-                out.append(Item(e.title, "book", e.id, right))
+                out.append(Item(e.title, "book", e.id, status_text(store.book(e.id)), e.cover))
         return out
+
+    items = []
 
     # 巻のしおりを裏で取る（自動同期の本だけ）。取れたら一覧を描き直す
     marks_dir = ub.TMP + "/marks"
@@ -272,10 +434,14 @@ def browse(href, title=None):
                 changed = True
         if changed:
             store.save()
+            for it in items:
+                if it.kind == "book":
+                    it.right = status_text(store.book(it.key))
         return changed
 
     while True:
-        it = list_screen(title, make_items(), idle if fetching[0] else None, mark)
+        items = make_items()
+        it = list_screen(title, items, idle if fetching[0] else None, mark)
         if it is None:
             return
         mark = it.key
@@ -539,7 +705,7 @@ def open_book(bid, start=None):
 
 
 def recent_screen():
-    items = [Item(v.get("t") or k, "book", k, status_text(v)) for k, v in store.recent()]
+    items = [Item(v.get("t") or k, "book", k, status_text(v), v.get("cover")) for k, v in store.recent()]
     mark = None
     while True:
         it = list_screen("続きを読む", items, mark=mark)
@@ -547,7 +713,7 @@ def recent_screen():
             return
         mark = it.key
         volume(it.key)
-        items = [Item(v.get("t") or k, "book", k, status_text(v)) for k, v in store.recent()]
+        items = [Item(v.get("t") or k, "book", k, status_text(v), v.get("cover")) for k, v in store.recent()]
 
 
 def settings_screen():

@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +28,10 @@ USER, PASS = "test", "pass"
 SALT = "d0809793df2c3be1a77a229781cfe1cdb1a2a"
 SESSION = "sess123"
 BOOKS = {"101": ("テスト漫画 第01巻", 6, {2}), "102": ("テスト漫画 第02巻", 4, set())}
+# 表紙のグリッドを試す、巻の多いシリーズ（201〜214）。表紙は FAKE_COVER_DELAY 秒ずつ遅れて返す
+for _i in range(1, 15):
+    BOOKS[str(200 + _i)] = ("長いシリーズの題名がここに入る 第%02d巻" % _i, 3, set())
+COVER_DELAY = float(os.environ.get("FAKE_COVER_DELAY", "0"))
 marks = {}
 log = []
 
@@ -131,11 +136,14 @@ class H(BaseHTTPRequestHandler):
             elif p.rstrip("/") == "/ubooquity/opds/comics":
                 x = FEED_HEAD % "Comics folders" + nav("一般コミック", "1", "/ubooquity/opds/comics/1") + "</feed>"
             elif p == "/ubooquity/opds/comics/1":
-                x = FEED_HEAD % "一般コミック" + nav("テスト漫画 全2巻", "100", "/ubooquity/opds/comics/100/?displayFiles=true") + "</feed>"
+                x = FEED_HEAD % "一般コミック" + nav("テスト漫画 全2巻", "100", "/ubooquity/opds/comics/100/?displayFiles=true") + nav("長いシリーズ 全14巻", "200", "/ubooquity/opds/comics/200/?displayFiles=true") + "</feed>"
             elif p == "/ubooquity/opds/comics/100/":
                 x = FEED_HEAD % "テスト漫画 全2巻" + book("101") + book("102") + "</feed>"
+            elif p == "/ubooquity/opds/comics/200/":
+                x = FEED_HEAD % "長いシリーズ 全14巻" + "".join(book(str(200 + i)) for i in range(1, 15)) + "</feed>"
             elif p.startswith("/ubooquity/opds/comics/cover/"):
                 bid = p.split("/")[5]
+                time.sleep(COVER_DELAY)
                 im = Image.new("L", (300, 420), 200)
                 ImageDraw.Draw(im).text((150, 210), bid, fill=0, font=font(120), anchor="mm")
                 b = io.BytesIO()

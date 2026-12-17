@@ -20,6 +20,7 @@ CACHE_LIMIT = 300 * 1024 * 1024  # ストリーミングで溜めるページの
 DEFAULTS = {
     "refresh": 6,  # 何ページごとに全面を描き直すか。0 はしない
     "split": True,  # 見開きを右・左に分けて出す
+    "grid": True,  # 一覧を表紙のグリッドで出す（False は文字のリスト）
 }
 
 _state = None
@@ -109,6 +110,11 @@ def book_dir(bid):
     d = ROOT + "/b/" + bid
     _mkdir(d)
     return d
+
+
+def cover_path(bid):
+    """表紙の置き場所（ディレクトリは作らない。裏の取得が mkdir -p する）。"""
+    return "%s/b/%s/cover.jpg" % (ROOT, bid)
 
 
 def page_path(bid, n):

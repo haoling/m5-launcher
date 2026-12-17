@@ -149,6 +149,8 @@ Kindle を家以外の Wi-Fi（会社など）につないだまま、外から 
 
 - 接続先は `/var/local/m5manga/server.json`（`{"url": "https://…/ubooquity", "user": "…", "password": "…"}`）。USB で見える `/mnt/us` ではなく、ここに SSH で置く
 - 一覧と表紙は OPDS（`/ubooquity/opds/comics`、Basic 認証）。ページ画像は `/ubooquity/pagereader/<id>?page=N&width=1264`、しおりは `/ubooquity/user-api/bookmark?docId=<id>`（どちらも Web と同じフォームログインのクッキー）
+- 一覧は表紙のグリッド（3x3）が既定で、右上のボタンで文字のリストと切り替える（設定 `grid`）。表紙は裏の curl で 1 冊ずつ（今のページ、次のページの順に）取り、届いたタイルだけ描き足す。Ubooquity の OPDS はフォルダに表紙が無いので、フォルダはアイコン
+- 試すときは `FAKE_COVER_DELAY=0.7` で偽サーバの表紙を遅らせられる（巻の多いシリーズ 201〜214 もある）
 - 読む画面だけ論理座標を 632x840 にして（`M5.set_logical`）、画面いっぱい（1264x1680）に描く。見開きは右・左に分け、下のサムネイルで横向き全画面
 - ページは `sd/manga/b/<id>/` に溜める（ダウンロードしていない巻は合わせて 300 MB まで）。記録と設定は `sd/manga/state.json`
 - `run_app.run(<apps/manga>, <巻の id>)` で開くと、その巻の画面になる（ダウンロードした巻を並べるときに使う予定。次の段）

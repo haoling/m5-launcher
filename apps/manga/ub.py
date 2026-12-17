@@ -278,6 +278,30 @@ def get_file(href, path):
     return False
 
 
+_job = 0
+
+
+def get_files_bg(pairs):
+    """表紙など（Basic 認証）を裏で 1 つずつ順に落とす（すぐ戻る）。pairs は [(href, path), …]。
+    1 つ落ちるごとに path ができる。だめだったものは path + ".err" ができる。"""
+    global _job
+    if not pairs:
+        return
+    _job += 1
+    script = "%s/files%d.sh" % (TMP, _job)
+    args = curl_args("basic")
+    lines = ["#!/bin/sh"]
+    for href, path in pairs:
+        d = path[: path.rfind("/")]
+        t, ct = _q(path + ".tmp"), _q(path + ".ct")
+        lines.append("[ -f %s ] || { mkdir -p %s; %s -o %s -w '%%{content_type}' %s > %s 2>/dev/null; case \"$(cat %s 2>/dev/null)\" in image/*) mv %s %s;; *) rm -f %s; echo x > %s;; esac; rm -f %s; }" % (
+            _q(path), _q(d), args, t, _q(abs_url(href)), ct, ct, t, _q(path), t, _q(path + ".err"), ct))
+    lines.append("rm -f %s" % _q(script))
+    with open(script, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.system("sh %s >/dev/null 2>&1 &" % _q(script))
+
+
 # ---------------------------------------------------------------- ページ
 
 
