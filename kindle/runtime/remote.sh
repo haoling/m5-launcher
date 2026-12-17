@@ -143,8 +143,15 @@ start_sshd() {
   return 1
 }
 
+# 自分で起動した dropbear を止める。つながっている人の分（dropbear が接続ごとに作る子プロセス）も切る。
+# 自分で起動したのは 22 番が空いていたときだけなので、そのとき動いている dropbear はみな自分のもの
 stop_sshd() {
-  [ -f "$SSHD_PID" ] && kill "$(cat "$SSHD_PID")" 2>/dev/null
+  [ -f "$SSHD_PID" ] || return 0
+  kill "$(cat "$SSHD_PID")" 2>/dev/null
+  for n in dropbearmulti dropbear; do
+    p=$(pidof $n 2>/dev/null)
+    [ -n "$p" ] && kill $p 2>/dev/null
+  done
   rm -f "$SSHD_PID"
 }
 
@@ -169,7 +176,7 @@ start() {
   SSHD_WHY=
   start_sshd || { sshd_msg="（SSH: $SSHD_WHY）"; log_to_book; }
   # トークンは環境変数で渡す（ps に出さない）
-  TUNNEL_TOKEN=$(cat "$TOKEN") bg "$BIN" tunnel --no-autoupdate --protocol http2 \
+  TUNNEL_TOKEN=$(cat "$TOKEN") bg "$BIN" tunnel --no-autoupdate --protocol http2 --grace-period 1s \
     --loglevel info --logfile "$LOG" run >/dev/null 2>&1 &
   echo $! >"$PID"
   hours=${REMOTE_HOURS:-$(cat "$HOURS_FILE" 2>/dev/null)}
