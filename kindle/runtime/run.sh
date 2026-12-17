@@ -1,27 +1,61 @@
 #!/bin/sh
-# Kindle 本体の画面を一時停止して M5Paper 用のアプリを動かし、終わったら（異常終了でも）元に戻す。
-#   sh /mnt/us/m5kindle/run.sh hashi
-#   sh /mnt/us/m5kindle/run.sh sync    （同期アプリ: runtime/sync）
+# Kindle 本体の画面を止めて M5 ランチャー（またはアプリ 1 本）を動かし、終わったら（異常終了でも）元に戻す。
+#   sh /mnt/us/m5kindle/run.sh            M5 ランチャー（本棚の「M5 ランチャー」）。終えるまで Kindle のホームは出ない
+#   sh /mnt/us/m5kindle/run.sh hashi      アプリ 1 本だけ（SSH から試すとき）
+#   sh /mnt/us/m5kindle/run.sh sync       同期アプリ（runtime/sync）
 #   sh /mnt/us/m5kindle/run.sh reader /sd/books/本.epub   （リーダーでその本を開く）
-# KOReader の platform/kindle/koreader.sh の既定（本体を止めない方式）と同じやり方。
+#
+# 止め方は KOReader の platform/kindle/koreader.sh の既定（フレームワークは止めない方式）と同じ:
+# ステータスバー（pillow）を無効にし、ウィンドウ管理（awesome）を SIGSTOP する。ランチャーのときは、
+# 使わない裏方（KOReader の TOGGLED_SERVICES と同じもの）も止めてメモリを空け、USB の管理（volumd）を
+# SIGSTOP する（USB をつないだときに /mnt/us が外れないように）。戻すときは逆順に動かし直す。
+# 電源ボタンでスリープから戻ったら画面を出し直せるよう、powerd の outOfScreenSaver を待って
+# /var/tmp/m5k-wake に時刻を書く（M5.py が見る）。
 DIR=$(cd "$(dirname "$0")" && pwd)
-APP=${1:?usage: run.sh <app id>}
-APPDIR=$DIR/apps/$APP
-[ "$APP" = sync ] && APPDIR=$DIR/runtime/sync   # 同期アプリは実行環境に入っている
-[ -f "$APPDIR/main.py" ] || { echo "no app: $APP" >&2; exit 1; }
+APP=${1:-home}
+OPEN=$2
+LOCK=/var/tmp/m5k-run.pid
+WAKE=/var/tmp/m5k-wake
+SERVICES="stored webreader kfxreader kfxview todo tmd rcm archive scanner statusbar"
+STOPPED=/var/tmp/m5k-stopped
+FIFO=/var/tmp/m5k-wake.fifo
+WPID=
+
+if [ "$APP" != home ]; then
+  APPDIR=$DIR/apps/$APP
+  [ "$APP" = sync ] && APPDIR=$DIR/runtime/sync   # 同期アプリは実行環境に入っている
+  [ -f "$APPDIR/main.py" ] || { echo "no app: $APP" >&2; exit 1; }
+fi
+
+# 二重に動かさない（ランチャーの中でアプリが動いているときに SSH から run.sh を呼んだときなど）
+if [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK")" 2>/dev/null; then
+  echo "M5 ランチャー（かアプリ）がもう動いています。閉じてからにしてください" >&2
+  exit 1
+fi
+echo $$ >"$LOCK"
 
 DUMP=/var/tmp/m5kindle-fb.dump
 
 restore() {
+  [ -n "$WPID" ] && kill "$WPID" 2>/dev/null
+  rm -f "$FIFO"
+  killall -CONT volumd 2>/dev/null
   # 起動前の画面の中身を戻してから Kindle の画面を再開する（KOReader と同じ）。
   # Kindle のホームは変わった所しか描き直さないので、戻さないとアプリの絵が一部残る。
   [ -f "$DUMP" ] && cat "$DUMP" >/dev/fb0 && rm -f "$DUMP"
   killall -CONT awesome 2>/dev/null
   lipc-set-prop com.lab126.pillow disableEnablePillow enable
   lipc-set-prop com.lab126.appmgrd start app://com.lab126.booklet.home
+  # 止めた裏方は、ホームを出してから裏で動かし直す（待たない）
+  if [ -s "$STOPPED" ]; then
+    jobs=$(cat "$STOPPED")
+    rm -f "$STOPPED"
+    (for j in $jobs; do start "$j" >/dev/null 2>&1; done) &
+  fi
   # ホームが描き終わるのを少し待って、画面全体を描き直す（残像も消す）
   sleep 1
   "$DIR/micropython" -c "import kindle;w,h=kindle.fb_open();kindle.fb_refresh(0,0,w,h,'gc16',True)" >/dev/null 2>&1
+  rm -f "$LOCK"
 }
 trap restore EXIT
 trap 'exit 1' INT TERM HUP
@@ -29,7 +63,31 @@ trap 'exit 1' INT TERM HUP
 cat /dev/fb0 >"$DUMP"
 lipc-set-prop com.lab126.pillow disableEnablePillow disable
 killall -STOP awesome
+if [ "$APP" = home ]; then
+  : >"$STOPPED"
+  for j in $SERVICES; do
+    if status "$j" 2>/dev/null | grep -q running; then
+      stop "$j" >/dev/null 2>&1 && echo "$j" >>"$STOPPED"
+    fi
+  done
+  killall -STOP volumd 2>/dev/null
+fi
+rm -f "$FIFO"
+if mkfifo "$FIFO"; then
+  lipc-wait-event -m com.lab126.powerd outOfScreenSaver >"$FIFO" 2>/dev/null &
+  WPID=$!
+  (while read -r _; do date +%s >"$WAKE"; done <"$FIFO") &
+fi
 usleep 250000
 
 cd "$DIR" || exit 1
-"$DIR/micropython" -X heapsize=32M "$DIR/runtime/run_app.py" "$APPDIR" "$DIR/sd" "$2" 2>&1 | tee "$DIR/last.log"
+if [ "$APP" = home ]; then
+  # 75 = 同期で実行環境が新しくなったので、ランチャーを読み直す
+  while :; do
+    "$DIR/micropython" -X heapsize=32M "$DIR/runtime/home.py" "$DIR" "$DIR/sd" 2>&1 | tee "$DIR/last.log"
+    [ "$(cat /var/tmp/m5k-home.rc 2>/dev/null)" = 75 ] || break
+  done
+  rm -f /var/tmp/m5k-home.rc
+else
+  "$DIR/micropython" -X heapsize=32M "$DIR/runtime/run_app.py" "$APPDIR" "$DIR/sd" "$OPEN" 2>&1 | tee "$DIR/last.log"
+fi

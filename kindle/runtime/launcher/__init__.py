@@ -1,7 +1,7 @@
 # Kindle 用の launcher モジュール（M5Paper のランチャーのうち、アプリが使う分だけ）。
 #
 # 描画の小物（launcher.gfx）は M5Paper と同じもの（device/launcher/gfx.py）をそのまま使う。
-# ランチャーへ戻る・電源を切るは、Kindle では「アプリを終えて Kindle の画面に戻る」になる。
+# ランチャーへ戻る・電源を切るは、Kindle では「アプリを終える」（M5 ランチャー home.py から動かしていればランチャーに戻る）。
 import os
 
 import M5
@@ -22,12 +22,12 @@ def app_dir():
 
 
 def home(msg=None):
-    """ランチャーへ戻る = Kindle では終わる。"""
+    """ランチャーへ戻る = アプリを終える（run_app.run が受け止めてランチャーに戻る）。"""
     raise SystemExit(0)
 
 
 def power_off(rect=None):
-    """電源を切る = Kindle では終わる（Kindle の電源ボタンで眠らせる）。"""
+    """電源を切る = アプリを終える（Kindle の電源ボタンで眠らせる）。"""
     raise SystemExit(0)
 
 

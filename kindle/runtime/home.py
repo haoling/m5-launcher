@@ -1,0 +1,401 @@
+# Kindle 用の M5 ランチャー: アプリを並べ、触ったものを同じプロセスの中で動かして、終わったらここへ戻る。
+#
+#   micropython home.py <ROOT（/mnt/us/m5kindle）> <データの置き場（<ROOT>/sd）>
+#   （run.sh が、Kindle のホームを止めてから起動する。終えると run.sh が Kindle のホームに戻す）
+#
+#   ┌──────────────────────────────────────┐
+#   │ M5 Launcher        87%  [Kindle に戻る] │ ← ヘッダー
+#   ├──────────────────────────────────────┤
+#   │ ┌────┐ ┌────┐ ┌────┐ ┌────┐          │
+#   │ │icon│ │icon│ │icon│ │icon│          │ ← 4 x 4 のタイル。触ると起動
+#   │ │名前│ │名前│ │名前│ │名前│          │   時計セイバー・リモート接続は、触るとオン・オフ
+#   │ └────┘ └────┘ └────┘ └────┘          │
+#   │   ...                                 │
+#   ├──────────────────────────────────────┤
+#   │ [◀ 前へ]      1/2      [次へ ▶]       │ ← 16 個より多いときだけ。ページ送りボタンでも
+#   └──────────────────────────────────────┘
+#
+# 画面は Oasis の比率に合わせて 720x960（1.75 倍で 1260x1680）。アプリは今までどおり 540x960 で動かす。
+# 並べるアプリは同期アプリが書く installed.json（名前・並び順・Kindle での扱い）から。
+# M5Paper のランチャーにある、起動を速くする・メモリを節約する仕掛け（タイルのキャッシュ、待ち時間の先読み、
+# 眠る nap など）は持たない（Kindle はメモリも速さも足りる）。
+import sys
+
+HERE = __file__.rsplit("/", 1)[0]
+sys.path.insert(0, HERE)
+
+import gc  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import time  # noqa: E402
+
+import run_app  # noqa: E402
+
+ROOT = sys.argv[1].rstrip("/")
+run_app.setup(sys.argv[2])
+
+import kindle  # noqa: E402
+import M5  # noqa: E402
+from launcher import gfx  # noqa: E402
+
+W, H = 720, 960
+APP_W, APP_H = 540, 960
+BLACK, WHITE, GRAY = 0x000000, 0xFFFFFF, 0x888888
+
+HEADER_H = 80
+COLS, ROWS = 4, 4
+PER_PAGE = COLS * ROWS
+TILE_W = W // COLS  # 180
+FOOTER_H = 100
+ICON = 120
+BTN_H = 60
+# 行の間隔に足す分。Kindle のなめらかな字（Noto）は、fontHeight（元の efont の 24 ドット）より背が高い
+LINE_GAP = 12
+
+RC = "/var/tmp/m5k-home.rc"  # run.sh に返す終了コード（75 = 読み直す）
+CHANGED = "/var/tmp/m5k-runtime-changed"  # 同期アプリが、実行環境を新しくしたときに置く
+SAVER_PID = "/var/tmp/m5k-clocksaver/pid"
+
+
+def sh_quote(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def exists(p):
+    try:
+        os.stat(p)
+        return True
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------- 並べるもの
+
+
+def load_items():
+    try:
+        with open(ROOT + "/installed.json") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    apps = []
+    for aid, a in state.items():
+        if not exists("%s/apps/%s/main.py" % (ROOT, aid)):
+            continue
+        apps.append((a.get("order", 100), a.get("name") or aid, aid, a.get("kindle") or {}))
+    apps.sort()
+    items = []
+    for _order, name, aid, k in apps:
+        icon = "%s/apps/%s/icon.png" % (ROOT, aid)
+        if k.get("run") == "clocksaver":
+            # 時計は、スリープ画面の時計（時計セイバー）のオン・オフと、その設定（時計の main.py）
+            items.append({"kind": "saver", "name": "時計セイバー", "icon": icon})
+            items.append({"kind": "app", "id": aid, "name": "時計の設定", "icon": icon})
+        else:
+            items.append({"kind": "app", "id": aid, "name": name, "icon": icon})
+    items.append({"kind": "sync", "name": "アプリの同期", "icon": ROOT + "/runtime/sync/icon.png"})
+    items.append({"kind": "remote", "name": "リモート接続", "icon": None})
+    return items
+
+
+def saver_on():
+    try:
+        with open(SAVER_PID) as f:
+            return exists("/proc/%d" % int(f.read()))
+    except (OSError, ValueError):
+        return False
+
+
+def remote_on():
+    return os.system("pidof cloudflared >/dev/null 2>&1") == 0
+
+
+def item_state(it):
+    """オン・オフのあるもの（時計セイバー・リモート接続）は True / False、ほかは None。"""
+    if it["kind"] == "saver":
+        return saver_on()
+    if it["kind"] == "remote":
+        return remote_on()
+    return None
+
+
+# ---------------------------------------------------------------- 描く
+
+
+class Home:
+    def __init__(self):
+        self.items = load_items()
+        self.page = 0
+        self.icons = {}  # パス → 中身（何度も読まない）
+
+    def pages(self):
+        return max(1, (len(self.items) + PER_PAGE - 1) // PER_PAGE)
+
+    def grid_h(self):
+        return H - HEADER_H - (FOOTER_H if self.pages() > 1 else 0)
+
+    def tile_rect(self, slot):
+        th = self.grid_h() // ROWS
+        return (slot % COLS) * TILE_W, HEADER_H + (slot // COLS) * th, TILE_W, th
+
+    def back_rect(self):
+        w = 210
+        return W - 16 - w, (HEADER_H - BTN_H) // 2, w, BTN_H
+
+    def icon(self, path):
+        if path not in self.icons:
+            try:
+                with open(path, "rb") as f:
+                    self.icons[path] = f.read()
+            except OSError:
+                self.icons[path] = None
+        return self.icons[path]
+
+    def draw_header(self):
+        lcd = M5.Lcd
+        lcd.fillRect(0, 0, W, HEADER_H, WHITE)
+        f = gfx.font(gfx.LARGE)
+        lcd.setFont(f)
+        lcd.setTextColor(BLACK, WHITE)
+        y = (HEADER_H - gfx.font_h(f)) // 2
+        lcd.drawString("M5 Launcher", 20, y)
+        bx, by, bw, bh = self.back_rect()
+        bat = gfx.battery()
+        if bat is not None:
+            lcd.drawRightString("%d%%" % bat, bx - 20, y)
+        lcd.drawRoundRect(bx, by, bw, bh, 10, BLACK)
+        lcd.drawRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 9, BLACK)
+        lcd.drawCenterString("Kindle に戻る", bx + bw // 2, by + (bh - gfx.font_h(f)) // 2)
+        lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
+
+    def draw_tile(self, slot, it, inverted=False):
+        lcd = M5.Lcd
+        x, y, w, h = self.tile_rect(slot)
+        fg, bg = (WHITE, BLACK) if inverted else (BLACK, WHITE)
+        lcd.fillRect(x + 4, y + 4, w - 8, h - 8, bg)
+        if it is None:
+            return
+        f = gfx.font(gfx.LARGE)
+        lcd.setFont(f)
+        fh = gfx.font_h(f)
+        lh = fh + LINE_GAP
+        state = item_state(it)
+        lines = gfx.wrap(it["name"], w - 16)
+        if state is not None:
+            lines = lines[:1] + ["オン" if state else "オフ"]
+        elif len(lines) > 2:
+            lines = [lines[0], gfx.fit("".join(lines[1:]), w - 16)]
+        top = y + (h - ICON - 10 - len(lines) * lh) // 2
+        ix = x + (w - ICON) // 2
+        data = self.icon(it["icon"]) if it["icon"] else None
+        drawn = False
+        if data and not inverted:
+            try:
+                lcd.drawImage(data, ix, top, 0, 0, 0, 0, ICON / 128)
+                drawn = True
+            except Exception as e:  # noqa: BLE001
+                print("icon:", it["icon"], e)
+        if not drawn:
+            lcd.fillRoundRect(ix, top, ICON, ICON, 16, fg)
+            lcd.setTextColor(bg, fg)
+            lcd.setTextSize(2)
+            lcd.drawCenterString(it["name"][:1], ix + ICON // 2, top + ICON // 2 - fh)
+            lcd.setTextSize(1)
+        ty = top + ICON + 10
+        for i, line in enumerate(lines):
+            if state is not None and i == len(lines) - 1:
+                # オン・オフは反転した札にする
+                tw = lcd.textWidth(line) + 24
+                lcd.fillRoundRect(x + (w - tw) // 2, ty - 2, tw, lh, 10, fg if state else bg)
+                if not state:
+                    lcd.drawRoundRect(x + (w - tw) // 2, ty - 2, tw, lh, 10, fg)
+                lcd.setTextColor(bg if state else fg, fg if state else bg)
+            else:
+                lcd.setTextColor(fg, bg)
+            lcd.drawCenterString(line, x + w // 2, ty + 2)
+            ty += lh
+
+    def draw_footer(self):
+        if self.pages() <= 1:
+            return
+        lcd = M5.Lcd
+        y0 = H - FOOTER_H
+        lcd.fillRect(0, y0, W, FOOTER_H, WHITE)
+        lcd.fillRect(0, y0, W, 2, BLACK)
+        f = gfx.font(gfx.LARGE)
+        lcd.setFont(f)
+        lcd.setTextColor(BLACK, WHITE)
+        cy = y0 + FOOTER_H // 2
+        lcd.drawCenterString("%d / %d" % (self.page + 1, self.pages()), W // 2, cy - gfx.font_h(f) // 2)
+        for left, x in ((True, 20), (False, W - 20 - 200)):
+            lcd.drawRoundRect(x, cy - BTN_H // 2, 200, BTN_H, 10, BLACK)
+            gfx.arrow(x + 40 if left else x + 160, cy, 18, left, BLACK)
+            lcd.drawCenterString("前へ" if left else "次へ", x + 110 if left else x + 90, cy - gfx.font_h(f) // 2)
+
+    def draw(self, flash=False):
+        lcd = M5.Lcd
+        lcd.setRotation(0)
+        lcd.setTextSize(1)
+        gfx.epd_mode("quality" if flash else "text")
+        lcd.startWrite()
+        try:
+            lcd.fillScreen(WHITE)
+            self.draw_header()
+            base = self.page * PER_PAGE
+            for slot in range(PER_PAGE):
+                i = base + slot
+                if i < len(self.items):
+                    self.draw_tile(slot, self.items[i])
+            self.draw_footer()
+        finally:
+            if flash:
+                lcd._depth -= 1
+                lcd._show(True)
+            else:
+                lcd.endWrite()
+
+    def redraw_tile(self, slot, inverted=False):
+        lcd = M5.Lcd
+        gfx.epd_mode("fast")
+        lcd.startWrite()
+        try:
+            self.draw_tile(slot, self.items[self.page * PER_PAGE + slot], inverted)
+        finally:
+            lcd.endWrite()
+
+    # ------------------------------------------------------------ 触ったところ
+
+    def hit(self, x, y):
+        bx, by, bw, bh = self.back_rect()
+        if y < HEADER_H and x >= bx - 20:
+            return ("back", None)
+        if self.pages() > 1 and y >= H - FOOTER_H:
+            return ("page", -1 if x < W // 2 else 1)
+        if HEADER_H <= y < HEADER_H + self.grid_h():
+            th = self.grid_h() // ROWS
+            slot = min(ROWS - 1, (y - HEADER_H) // th) * COLS + min(COLS - 1, x // TILE_W)
+            if self.page * PER_PAGE + slot < len(self.items):
+                return ("tile", slot)
+        return (None, None)
+
+    def turn(self, d):
+        n = self.pages()
+        if n > 1:
+            self.page = (self.page + d) % n
+            self.draw()
+
+
+# ---------------------------------------------------------------- 動かす
+
+
+def reset_screen(w, h):
+    """アプリの後始末（字体・回転など）をして、画面の大きさを w x h にする。"""
+    lcd = M5.Lcd
+    lcd._depth = 0
+    M5.FONT_SCALE = 1.0
+    lcd.setRotation(0)
+    lcd.setTextSize(1)
+    lcd.setFont(lcd.FONTS.EFontJA24)
+    lcd.clearClipRect()
+    M5.set_logical(w, h)
+    if not M5.SIM:
+        kindle.fb_clear(False)  # 左右の余白に前の絵が残らないように
+
+
+def run(path, name):
+    reset_screen(APP_W, APP_H)
+    gc.collect()
+    print("home: run", path)
+    t0 = time.ticks_ms()
+    code = run_app.run(path)
+    print("home: %s ended (%d) in %d s" % (name, code, time.ticks_diff(time.ticks_ms(), t0) // 1000))
+    reset_screen(W, H)
+    gc.collect()
+    return code
+
+
+def notice(text, secs=1.5):
+    gfx.modal(text)
+    time.sleep(secs)
+
+
+def toggle(it):
+    was = item_state(it)
+    if it["kind"] == "saver":
+        os.system("CLOCKSAVER_QUIET=1 sh %s/clocksaver.sh %s" % (sh_quote(ROOT), "stop" if was else "start"))
+        for _ in range(30):  # 起きる・止まるまで少し待つ
+            if saver_on() != was:
+                break
+            time.sleep(0.1)
+    else:
+        gfx.modal("リモート接続を%sにしています…" % ("オフ" if was else "オン"))
+        os.system("REMOTE_QUIET=1 sh %s/remote.sh %s >/dev/null 2>&1" % (sh_quote(ROOT), "stop" if was else "start"))
+    now = item_state(it)
+    if now == was:
+        log = "remote.log" if it["kind"] == "remote" else "clocksaver.log"
+        notice("%sを%sにできませんでした（%s を見てください）" % (it["name"], "オフ" if was else "オン", log), 3)
+    else:
+        notice("%s: %s" % (it["name"], "オン" if now else "オフ"))
+
+
+def wait_release():
+    while M5.Touch.getCount():
+        M5.update()
+        M5.wait_input(50)
+
+
+def finish(code):
+    if code == 75:
+        with open(RC, "w") as f:
+            f.write("75")
+    M5.end()
+    sys.exit(0)
+
+
+def main():
+    M5.set_logical(W, H)
+    M5.begin()
+    home = Home()
+    home.draw(True)
+    while True:
+        M5.update()
+        if M5.BtnA.wasPressed():
+            home.turn(-1)
+            continue
+        if M5.BtnC.wasPressed():
+            home.turn(1)
+            continue
+        if not M5.Touch.getCount():
+            M5.wait_input(1000, 250)  # 放っておかれている間は、CPU を休ませる
+            continue
+        kind, arg = home.hit(M5.Touch.getX(), M5.Touch.getY())
+        wait_release()
+        if kind == "back":
+            finish(0)
+        elif kind == "page":
+            home.turn(arg)
+        elif kind == "tile":
+            it = home.items[home.page * PER_PAGE + arg]
+            home.redraw_tile(arg, True)  # 押したことが分かるよう反転する
+            if it["kind"] in ("saver", "remote"):
+                toggle(it)
+                home.draw()
+                continue
+            if it["kind"] == "sync":
+                try:
+                    os.remove(CHANGED)
+                except OSError:
+                    pass
+                run(ROOT + "/runtime/sync", it["name"])
+                if exists(CHANGED):
+                    # ランチャー自身が新しくなったかもしれないので、読み直す（run.sh がもう一度起動する）
+                    os.remove(CHANGED)
+                    finish(75)
+                home = Home()  # アプリが増えた・減った
+            else:
+                if run("%s/apps/%s" % (ROOT, it["id"]), it["name"]):
+                    notice("%sが止まりました（last.log を見てください）" % it["name"], 3)
+            home.draw(True)
+
+
+main()

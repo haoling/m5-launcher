@@ -251,6 +251,7 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
     files.append(("runtime/launcher/gfx.py", ROOT / "device" / "launcher" / "gfx.py"))
     files.append(("runtime/launcher/console.py", ROOT / "device" / "launcher" / "console.py"))
     files.append(("runtime/sync/icon.png", ROOT / "apps" / "sync" / "icon.png"))
+    files.append(("runtime/icons/home.png", k / "runtime" / "icons" / "home.png"))  # 本棚の「M5 ランチャー」
     # なめらかな字（tools/make_kindle_fonts.py）。無ければ Kindle は点の字を拡大して描く
     if kindle_fonts and kindle_fonts.is_dir():
         for p in sorted(kindle_fonts.iterdir()):

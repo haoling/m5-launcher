@@ -1,8 +1,8 @@
 #!/bin/sh
 # Kindle に外から SSH で入れるようにする（Cloudflare Tunnel の cloudflared を使う時だけ動かす）。
 #
-#   sh remote.sh setup    cloudflared を落とし、本棚に「リモート接続」を置く（同期アプリも置くので、無くてもよい）
-#   sh remote.sh toggle   オンとオフを切り替える（本棚の「リモート接続」がこれを呼ぶ）
+#   sh remote.sh setup    cloudflared を落とす（初めてオンにしたときにも落とすので、無くてもよい）
+#   sh remote.sh toggle   オンとオフを切り替える（M5 ランチャーの「リモート接続」がこれを呼ぶ。REMOTE_QUIET=1 なら知らせを出さない）
 #   sh remote.sh start | stop | status
 #   ログ: <ROOT>/remote.log
 #
@@ -28,7 +28,7 @@ RUN=/var/tmp/m5k-remote
 PID=$RUN/pid
 TIMER=$RUN/timer
 INBOX_TOKEN=$ROOT/sd/books/remote.token
-BOOK=/mnt/us/documents/m5k_remote.sh
+BOOK=/mnt/us/documents/m5k_remote.sh   # 前の版が置いた本（setup で消す）
 URL=${CLOUDFLARED_URL:-https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm}
 
 log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
@@ -37,6 +37,7 @@ log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
 say() {
   log "$1"
   echo "$1"
+  [ -n "$REMOTE_QUIET" ] && return   # M5 ランチャーから（ランチャーが自分で出す）
   M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$ROOT/micropython" "$ROOT/runtime/toast.py" "$1" "${2:-2.5}" >>"$LOG" 2>&1
 }
 
@@ -63,15 +64,9 @@ fetch_bin() {
 setup() {
   set -e
   fetch_bin
-  mkdir -p "$(dirname "$TOKEN")" /mnt/us/documents
-  cat >"$BOOK" <<EOF
-#!/bin/sh
-# Name: リモート接続 ON/OFF
-# Author: M5 Launcher
-# DontUseFBInk
-exec sh $ROOT/remote.sh toggle
-EOF
-  echo "本棚に「リモート接続 ON/OFF」を置きました。"
+  mkdir -p "$(dirname "$TOKEN")"
+  rm -f "$BOOK"   # 前の版が本棚に置いた本（今は M5 ランチャーの中から切り替える）
+  echo "M5 ランチャーの「リモート接続」でオン・オフします。"
   [ -s "$TOKEN" ] || echo "トークンを $TOKEN に書いてください（1 行）。"
 }
 
@@ -96,7 +91,7 @@ find_dropbear() {
   return 1
 }
 
-# うまくいかなかったときに、本棚のリーダーで読めるように、ログの終わりを sd/books に写す
+# うまくいかなかったときに、リーダーで読めるように、ログの終わりを sd/books に写す
 log_to_book() {
   mkdir -p "$ROOT/sd/books"
   tail -n 60 "$LOG" >"$ROOT/sd/books/remote-log.txt" 2>/dev/null
