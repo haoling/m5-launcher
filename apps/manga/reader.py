@@ -189,8 +189,7 @@ class Reader:
                 self.queue = [q for q in self.queue if q[2] != p]
                 ub.fetch_page(self.bid, n, p)
             log("wait p%d %dms" % (n + 1, time.ticks_diff(time.ticks_ms(), t0)))
-        with open(p, "rb") as f:
-            data = f.read()
+        data = store.read_bytes(p)
         self.dims[n] = jpeg_size(data)
         return data
 
@@ -252,8 +251,8 @@ class Reader:
     def _want_now(self, n):
         """ページ n を急いで取る（裏の curl に入っていなければ、別にもう 1 本走らせる）。"""
         p = self._path(n)
-        if store.exists(p) or self._in_batch(p) or self.urgent == p or not self.online:
-            return
+        if store.exists(p) or self._in_batch(p) or self.urgent is not None or not self.online:
+            return  # 急ぎの curl は 1 本だけ（連打で何本も走らせない）。終わったら poll が今のページで呼び直す
         self.queue = [q for q in self.queue if q[2] != p]
         try:
             ub.fetch_page_bg(self.bid, n, p)
@@ -302,7 +301,7 @@ class Reader:
         self._bn += 1
         w = "%s/batch%d" % (ub.TMP, self._bn % 4)
         try:
-            ub.fetch_pages_bg(self.bid, [(j[0], j[1], j[2] + ".tmp") for j in jobs], w)
+            ub.fetch_pages_bg(self.bid, [(j[0], j[1], j[2] + ".btmp") for j in jobs], w)
         except OSError as e:
             print("manga: batch", e)
             return
@@ -330,13 +329,16 @@ class Reader:
             bt["seen"] += 1
             ok = r[0] == "200" and len(r) > 1 and r[1].lower().startswith("image/jpeg")
             if ok:
-                os.rename(p + ".tmp", p)
+                try:
+                    os.rename(p + ".btmp", p)  # 急ぎの取得（.tmp）と名前が重ならないように .btmp
+                except OSError:
+                    pass  # 急ぎの取得のほうが先に置いた
                 log("got p%d w%d" % (n + 1, width))
                 if p.endswith(".hi.jpg") and n == self.page and self.side:
                     redraw = True
             else:
                 try:
-                    os.remove(p + ".tmp")
+                    os.remove(p + ".btmp")
                 except OSError:
                     pass
                 if tries < 1 and r[0] != "0":
@@ -378,8 +380,11 @@ class Reader:
         """裏の取得・しおりの送信を見る。今のページが取り直せたら True。"""
         redraw = self._poll_batch()
         self._poll_urgent()
-        if self.waiting and self.have(self.page):
-            redraw = True
+        if self.waiting:
+            if self.have(self.page):
+                redraw = True
+            else:
+                self._want_now(self.page)
         if self.unsaved is not None and time.ticks_diff(time.ticks_ms(), self.unsaved) > 3000:
             self.save_now()
         if self.put_done and store.exists(self.put_done):
@@ -406,9 +411,8 @@ class Reader:
         """今のページを描く。まだ届いていなければ白い紙を出して戻る（届いたら poll が知らせる）。"""
         lcd = M5.Lcd
         if not self.have(self.page) and self.online:
-            if not self.waiting:
-                self._placeholder()
-                self.waiting = True
+            self._placeholder()  # めくるたびにページ番号を出し直す（軽い）
+            self.waiting = True
             self._want_now(self.page)
             return
         if self.waiting:
@@ -423,8 +427,7 @@ class Reader:
         iw, ih = self.dims[self.page]
         data, dw0 = low, iw
         if self.side and store.exists(self._hipath(self.page)):
-            with open(self._hipath(self.page), "rb") as f:
-                data = f.read()
+            data = store.read_bytes(self._hipath(self.page))
             dw0 = jpeg_size(data)[0] or iw
         t1 = time.ticks_ms()
         gfx.epd_mode("quality")

@@ -44,10 +44,17 @@ def _mkdir(p):
         pass
 
 
+def read_bytes(p):
+    """ファイルを丸ごと読む。MicroPython の read() は 256 バイトずつ読んで伸ばし直すので大きいと遅い
+    （ページ 1 枚に 0.5 秒かかった）。大きさを先に調べて 1 回で読む。"""
+    size = os.stat(p)[6]
+    with open(p, "rb") as f:
+        return f.read(size)
+
+
 def _read_json(p, default):
     try:
-        with open(p) as f:
-            return json.loads(f.read())
+        return json.loads(read_bytes(p))
     except (OSError, ValueError):
         return default
 

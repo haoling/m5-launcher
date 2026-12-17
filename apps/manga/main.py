@@ -124,8 +124,7 @@ def _draw_folder(x, y, w, h, color):
 def _draw_cover(path, x, y, w, h):
     """表紙を枠 (x, y, w, h) に収めて描く。描けたら True。"""
     try:
-        with open(path, "rb") as f:
-            data = f.read()
+        data = store.read_bytes(path)
     except OSError:
         return False
     iw, ih = reader.jpeg_size(data)
@@ -583,8 +582,7 @@ def volume_menu(bid, b, items, partial=False):
         pass
     elif cover:
         try:
-            with open(cover, "rb") as f:
-                data = f.read()
+            data = store.read_bytes(cover)
             iw, ih = reader.jpeg_size(data)
             if iw and ih:
                 sc = min(cw / iw, ch / ih)
