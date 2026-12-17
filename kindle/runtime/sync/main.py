@@ -4,7 +4,9 @@
 # - アプリ: <repo>/apps/index.json のうち、devices に "kindle" があるものだけ（.py のまま入れる）
 # - 本棚: /mnt/us/documents/m5k_<id>.sh（スクリプトレット。触るとそのアプリが起動する）
 #   消えたアプリは、ファイルと本を消す（進み具合 sd/ は残す）
-# - 配信元は /sd/config/kindle.json の {"repo": "https://<user>.github.io/<repo>/"} で変えられる
+# - 配信元は /sd/config/kindle.json の {"repo": "https://<user>.github.io/<repo>/"} で変えられる。
+#   環境変数 M5K_REPO があればそちらを使う（sync-run.sh がマージ前の run から同期するときの 1 回だけ）
+# - 環境変数 M5K_NO_WAIT があれば、終わっても触るのを待たずに戻る（SSH から動かすとき）
 #
 # 静的リンクの micropython は HTTPS も名前解決もできないので、取ってくるのは Kindle の curl に任せる。
 import binascii
@@ -21,6 +23,7 @@ ROOT = APP.rsplit("/", 2)[0]
 DOCS = os.getenv("M5K_DOCS") or "/mnt/us/documents"  # 試験用に変えられる
 PREFIX = "m5k_"
 STATE = ROOT + "/installed.json"
+NO_WAIT = bool(os.getenv("M5K_NO_WAIT"))
 
 
 class Log:
@@ -138,8 +141,7 @@ def write_text(path, text):
 
 
 def repo_url():
-    cfg = read_json("/sd/config/kindle.json", {})
-    url = cfg.get("repo") or DEFAULT_REPO
+    url = os.getenv("M5K_REPO") or read_json("/sd/config/kindle.json", {}).get("repo") or DEFAULT_REPO
     return url if url.endswith("/") else url + "/"
 
 
@@ -276,12 +278,15 @@ def main():
         count = sync_apps(repo)
         log.print("Kindle 向けのアプリは %d 個です。" % count)
         log.print("")
-        log.print("終わりました。触ると本棚に戻ります。")
+        log.print("終わりました。" + ("" if NO_WAIT else "触ると本棚に戻ります。"))
     except Exception as e:  # noqa: BLE001
         log.print("")
         log.print("失敗しました: " + str(e))
-        log.print("Wi-Fi を確かめて、もう一度試してください。触ると戻ります。")
-    wait_tap()
+        log.print("Wi-Fi を確かめて、もう一度試してください。" + ("" if NO_WAIT else "触ると戻ります。"))
+        if NO_WAIT:
+            raise SystemExit(1)
+    if not NO_WAIT:
+        wait_tap()
 
 
 main()
