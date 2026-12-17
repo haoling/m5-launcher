@@ -202,7 +202,7 @@ class Home:
         self.minute = t[4]
         lcd.drawString("%d:%02d" % (t[3], t[4]), 20, y)
         x = 20 + lcd.textWidth("00:00") + 28
-        x = draw_net(x, y, fh, netstat.status())
+        x = draw_net(x, y, fh, netstat.status_cached())
         bat = gfx.battery()
         if bat is not None:
             lcd.setFont(f)
