@@ -203,7 +203,9 @@ case "$1" in
   setup) setup ;;
   start) start ;;
   stop) stop ;;
-  toggle) if running; then stop; else start; fi ;;
+  # 本棚から呼ばれるときは、うまくいかなくても 0 で終わる（知らせは toast で出している。0 以外で終わると、
+  # 本棚のスクリプトレットの仕組みが別に「ログを見て」と出してしまう）
+  toggle) if running; then stop; else start; fi; exit 0 ;;
   status) if running; then echo on; else echo off; fi ;;
   *) echo "usage: $0 setup|toggle|start|stop|status" >&2; exit 1 ;;
 esac
