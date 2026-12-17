@@ -41,34 +41,80 @@ def _bars(v, default_max=5):
         return None
 
 
-def wifi():
-    if _get("com.lab126.wifid", "cmState") != "CONNECTED":
+def wifi(get=None):
+    get = get or _get
+    if get("com.lab126.wifid", "cmState") != "CONNECTED":
         return None
-    return _bars(_get("com.lab126.wifid", "signalStrength")) or (0, 5)
+    return _bars(get("com.lab126.wifid", "signalStrength")) or (0, 5)
 
 
-def lte():
+def lte(get=None):
     """LTE でつながっていれば (None, 5)（本数は出さない）。"""
-    if _get("com.lab126.wan", "cmState") != "CONNECTED":
+    get = get or _get
+    if get("com.lab126.wan", "cmState") != "CONNECTED":
         return None
     return (None, 5)
 
 
-def on_lte():
+def on_lte(get=None):
     """今 LTE で通信しているか。LTE の間は、自作アプリから通信しない（requests・同期・リモート接続が見る）。"""
-    return _get("com.lab126.cmd", "activeInterface") == "wan"
+    return (get or _get)("com.lab126.cmd", "activeInterface") == "wan"
 
 
 LTE_MESSAGE = "LTE でつながっている間は通信しません（Wi-Fi につないでください）"
 
 
-def status():
-    if on_lte():
-        return ("lte",) + (lte() or (None, 5))
-    b = wifi()
+def status(get=None):
+    if on_lte(get):
+        return ("lte",) + (lte(get) or (None, 5))
+    b = wifi(get)
     if b:
         return ("wifi",) + b
-    b = lte()
+    b = lte(get)
     if b:
         return ("lte",) + b
     return (None, 0, 5)
+
+
+# ヘッダー用: lipc-get-prop は Wi-Fi が切れた直後などに何秒も返らないことがあり、スリープから戻ったときの
+# 描き直しを 10 秒も止めていた。そこで裏で読ませてファイルに置き、ヘッダーは前に読めた値を出す
+CACHE = "/var/tmp/m5k-net.txt"
+_PROPS = (
+    ("com.lab126.cmd", "activeInterface"),
+    ("com.lab126.wifid", "cmState"),
+    ("com.lab126.wifid", "signalStrength"),
+    ("com.lab126.wan", "cmState"),
+)
+
+
+def refresh():
+    """裏で lipc を読ませる（待たない）。終わると CACHE が新しくなる。"""
+    if SIM:
+        return
+    cmd = "; ".join('echo "%s %s=$(lipc-get-prop %s %s 2>/dev/null)"' % (sv, pr, sv, pr) for sv, pr in _PROPS)
+    os.system("(%s) >%s.tmp 2>/dev/null && mv %s.tmp %s &" % (cmd, CACHE, CACHE, CACHE))
+
+
+def _read_cache():
+    try:
+        with open(CACHE) as f:
+            text = f.read()
+    except OSError:
+        return None
+    vals = {}
+    for line in text.split("\n"):
+        if "=" in line:
+            k, v = line.split("=", 1)
+            vals[k] = v.strip() or None
+    return vals
+
+
+def status_cached():
+    """前に裏で読めた通信の状態（status と同じ形）。読み直しも頼む。まだ一度も読めていなければ、その場で読む。"""
+    if SIM:
+        return status()
+    vals = _read_cache()
+    refresh()
+    if vals is None:
+        return status()
+    return status(lambda sv, pr: vals.get("%s %s" % (sv, pr)))
