@@ -12,12 +12,18 @@
 # - オンの間はスクリーンセーバーに入らないようにする（眠ると Wi-Fi が切れて外から届かない）
 # - REMOTE_HOURS 時間（既定 3、sd/config/remote.hours で変えられる）たつと自分でオフにする
 # - 会社などの Wi-Fi が QUIC（UDP）を通さなくてもつながるように、http2（TCP 443）で張る
+# - SSH の受け口（22 番）が開いていなければ、USBNetLite などの dropbear を 127.0.0.1:22 だけで起動する
+#   （会社などの Wi-Fi には開けない）。オフにすると、自分で起動した dropbear だけ止める。
+#   起動の仕方を変えたいときは sd/config/remote.sshd に 1 行でコマンドを書く
 # - システムのファイルは書き換えない。再起動すれば止まる
 ROOT=$(cd "$(dirname "$0")" && pwd)
 LOG=$ROOT/remote.log
 BIN=$ROOT/cloudflared
 TOKEN=$ROOT/sd/config/remote.token
 HOURS_FILE=$ROOT/sd/config/remote.hours
+SSHD_FILE=$ROOT/sd/config/remote.sshd
+KEYDIR=$ROOT/sd/config/dropbear
+SSHD_PID=/var/tmp/m5k-remote-sshd.pid
 RUN=/var/tmp/m5k-remote
 PID=$RUN/pid
 TIMER=$RUN/timer
@@ -69,6 +75,56 @@ EOF
   [ -s "$TOKEN" ] || echo "トークンを $TOKEN に書いてください（1 行）。"
 }
 
+# 22 番を待ち受けているか（/proc/net/tcp・tcp6 の LISTEN = 0A、ポート 0016）
+sshd_up() {
+  cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$2 ~ /:0016$/ && $4 == "0A" { f = 1 } END { exit !f }'
+}
+
+# dropbear を探して DB（呼び方。dropbearmulti なら「dropbearmulti dropbear」）と DB_HOME（入っている所）に入れる
+find_dropbear() {
+  DB_HOME=
+  for d in /mnt/us/usbnetlite /mnt/us/usbnet /mnt/us/extensions/usbnetlite /mnt/us/extensions/usbnet; do
+    for b in bin/dropbear sbin/dropbear bin/dropbearmulti sbin/dropbearmulti; do
+      [ -x "$d/$b" ] || continue
+      case "$b" in *multi) DB="$d/$b dropbear" ;; *) DB=$d/$b ;; esac
+      DB_HOME=$d
+      return 0
+    done
+  done
+  DB=$(command -v dropbear 2>/dev/null) && return 0
+  DB=$(command -v dropbearmulti 2>/dev/null) && { DB="$DB dropbear"; return 0; }
+  return 1
+}
+
+start_sshd() {
+  sshd_up && return 0
+  if [ -s "$SSHD_FILE" ]; then
+    log "sshd: $(cat "$SSHD_FILE")"
+    sh -c "$(cat "$SSHD_FILE")" >>"$LOG" 2>&1
+  else
+    find_dropbear || { log "sshd: dropbear not found"; return 1; }
+    # 鍵は USBNetLite のものを使う（同じ指紋になる）。無ければ自分の置き場に作る
+    keys=
+    for k in "$DB_HOME"/etc/dropbear/*host_key* "$DB_HOME"/etc/*host_key*; do
+      [ -n "$DB_HOME" ] && [ -f "$k" ] && keys="$keys -r $k"
+    done
+    if [ -z "$keys" ]; then
+      mkdir -p "$KEYDIR"
+      keys="-r $KEYDIR/dropbear_ed25519_host_key -R"
+    fi
+    log "sshd: $DB -p 127.0.0.1:22 -P $SSHD_PID$keys"
+    # shellcheck disable=SC2086
+    $DB -p 127.0.0.1:22 -P "$SSHD_PID" $keys >>"$LOG" 2>&1
+  fi
+  sleep 1
+  sshd_up
+}
+
+stop_sshd() {
+  [ -f "$SSHD_PID" ] && kill "$(cat "$SSHD_PID")" 2>/dev/null
+  rm -f "$SSHD_PID"
+}
+
 start() {
   running && { say "リモート接続: もうオンです"; return; }
   if [ ! -s "$TOKEN" ] && [ -s "$INBOX_TOKEN" ]; then
@@ -86,6 +142,8 @@ start() {
   lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
   no_sleep 1
   log "=== start"
+  sshd_msg=
+  start_sshd || sshd_msg="（SSH の受け口を起動できません）"
   # トークンは環境変数で渡す（ps に出さない）
   TUNNEL_TOKEN=$(cat "$TOKEN") bg "$BIN" tunnel --no-autoupdate --protocol http2 \
     --loglevel info --logfile "$LOG" run >/dev/null 2>&1 &
@@ -94,7 +152,11 @@ start() {
   hours=${hours:-3}
   # タイマーは自分の pid を書く（setsid が fork しても止められるように）。時間が来たら自分が stop になる
   bg sh -c "echo \$\$ >'$TIMER'; sleep $((hours * 3600)); exec sh '$ROOT/remote.sh' stop" >/dev/null 2>&1 &
-  say "リモート接続: オン（${hours} 時間）"
+  if [ -n "$sshd_msg" ]; then
+    say "リモート接続: オン$sshd_msg" 4
+  else
+    say "リモート接続: オン（${hours} 時間）"
+  fi
 }
 
 stop() {
@@ -102,6 +164,7 @@ stop() {
   [ -f "$TIMER" ] && [ "$(cat "$TIMER")" != "$$" ] && kill "$(cat "$TIMER")" 2>/dev/null
   p=$(cf_pids)
   [ -n "$p" ] && kill $p 2>/dev/null
+  stop_sshd
   rm -rf "$RUN"
   no_sleep 0
   log "=== stop"
