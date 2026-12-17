@@ -27,10 +27,11 @@ URL=${CLOUDFLARED_URL:-https://github.com/cloudflare/cloudflared/releases/latest
 
 log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
 
-# 画面の下の方に 1 行出す（eips は英数字だけ）
+# 画面の下に知らせを出す（時計セイバーのオン・オフと同じ出し方）。ログにも残す
 say() {
-  command -v eips >/dev/null 2>&1 && eips 1 38 "$(printf '%-40s' "$1")" >/dev/null 2>&1
+  log "$1"
   echo "$1"
+  M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$ROOT/micropython" "$ROOT/runtime/toast.py" "$1" "${2:-2.5}" >>"$LOG" 2>&1
 }
 
 running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
@@ -66,17 +67,17 @@ EOF
 }
 
 start() {
-  running && { say "remote: already ON"; return; }
+  running && { say "リモート接続: もうオンです"; return; }
   if [ ! -s "$TOKEN" ] && [ -s "$INBOX_TOKEN" ]; then
     mkdir -p "$(dirname "$TOKEN")"
     tr -d ' \r\n' <"$INBOX_TOKEN" >"$TOKEN" && rm -f "$INBOX_TOKEN"
     log "token moved from sd/books"
   fi
-  [ -s "$TOKEN" ] || { say "remote: no token (sd/config/remote.token)"; return 1; }
+  [ -s "$TOKEN" ] || { say "リモート接続: トークンがありません" 4; return 1; }
   if [ ! -x "$BIN" ]; then
-    say "remote: downloading cloudflared..."
+    say "リモート接続: 準備中（数分）" 1
     lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
-    fetch_bin >>"$LOG" 2>&1 || { say "remote: download failed (remote.log)"; return 1; }
+    fetch_bin >>"$LOG" 2>&1 || { say "リモート接続: 準備に失敗しました" 4; return 1; }
   fi
   mkdir -p "$RUN"
   lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
@@ -90,7 +91,7 @@ start() {
   hours=${hours:-3}
   bg sh -c "sleep $((hours * 3600)); sh '$ROOT/remote.sh' stop" >/dev/null 2>&1 &
   echo $! >"$TIMER"
-  say "remote: ON (${hours}h)"
+  say "リモート接続: オン（${hours} 時間）"
 }
 
 stop() {
@@ -101,7 +102,7 @@ stop() {
   rm -rf "$RUN"
   no_sleep 0
   log "=== stop"
-  say "remote: OFF"
+  say "リモート接続: オフ"
 }
 
 case "$1" in
