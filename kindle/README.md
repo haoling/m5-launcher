@@ -151,6 +151,7 @@ Kindle を家以外の Wi-Fi（会社など）につないだまま、外から 
 - 接続先は `/var/local/m5manga/server.json`（`{"url": "https://…/ubooquity", "user": "…", "password": "…"}`）。USB で見える `/mnt/us` ではなく、ここに SSH で置く
 - 一覧と表紙は OPDS（`/ubooquity/opds/comics`、Basic 認証）。ページ画像は `/ubooquity/pagereader/<id>?page=N&width=1264`、しおりは `/ubooquity/user-api/bookmark?docId=<id>`（どちらも Web と同じフォームログインのクッキー）
 - 一覧は表紙のグリッド（3x3）が既定で、右上のボタンで文字のリストと切り替える（設定 `grid`）。表紙は裏の curl で 1 冊ずつ（今のページ、次のページの順に）取り、届いたタイルだけ描き足す。Ubooquity の OPDS はフォルダに表紙が無いので、フォルダはアイコン
+- フォルダの中身は前に取ったものを `sd/manga/feeds/<href の sha256>.xml` に残し、次からはそれをすぐ出す。開いている間に裏の curl で最新を取り、巻の顔ぶれや題名・更新日時などが変わっていたら一覧を描き直してキャッシュも書き換える（通信できなければキャッシュのまま）。偽サーバの `FAKE_SERIES_N`・`FAKE_FEED_DELAY` で試せる
 - 試すときは `FAKE_COVER_DELAY=0.7` で偽サーバの表紙を遅らせられる（巻の多いシリーズ 201〜214 もある）
 - ページの展開は libjpeg-turbo（`kindle/build.sh` が静的にビルドして組み込む。`_lcd.jpg_load` / `jpg_draw`）。グレーのまま、要る大きさまで縮めながら展開して C のメモリに持ち、手が空いたら次のページを先に展開しておく。M5GFX の drawJpg より数倍速い
 - 読む画面だけ論理座標を 632x840 にして（`M5.set_logical`）、画面いっぱい（1264x1680）に描く。見開きは右・左に分け、下のサムネイルで横向き全画面

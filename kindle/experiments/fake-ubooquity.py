@@ -32,6 +32,8 @@ BOOKS = {"101": ("テスト漫画 第01巻", 6, {2}), "102": ("テスト漫画 �
 for _i in range(1, 15):
     BOOKS[str(200 + _i)] = ("ナ [長井作者] 長いシリーズの題名 第%02d巻 (テスト)" % _i, 3, set())
 COVER_DELAY = float(os.environ.get("FAKE_COVER_DELAY", "0"))
+SERIES_N = int(os.environ.get("FAKE_SERIES_N", "14"))  # 長いシリーズの巻数（一覧のキャッシュと裏の更新の試験で変える）
+FEED_DELAY = float(os.environ.get("FAKE_FEED_DELAY", "0"))  # フィードを遅れて返す
 PAGE_DELAY = float(os.environ.get("FAKE_PAGE_DELAY", "0"))  # 遅い回線（テザリング）のまね
 marks = {}
 log = []
@@ -148,7 +150,8 @@ class H(BaseHTTPRequestHandler):
             elif p == "/ubooquity/opds/comics/100/":
                 x = FEED_HEAD % "テスト漫画 全2巻" + book("101") + book("102") + "</feed>"
             elif p == "/ubooquity/opds/comics/200/":
-                x = FEED_HEAD % "長いシリーズ 全14巻" + "".join(book(str(200 + i)) for i in range(1, 15)) + "</feed>"
+                time.sleep(FEED_DELAY)
+                x = FEED_HEAD % "長いシリーズ 全14巻" + "".join(book(str(200 + i)) for i in range(1, SERIES_N + 1)) + "</feed>"
             elif p.startswith("/ubooquity/opds/comics/cover/"):
                 bid = p.split("/")[5]
                 time.sleep(COVER_DELAY)

@@ -444,8 +444,13 @@ def list_screen(title, items, idle=None, mark=None, sort_key=None):
                     del pending[k]
                 elif store.exists(p + ".err"):
                     del pending[k]
-        if idle is not None and idle():
-            return True
+        if idle is not None:
+            r = idle()
+            if r == "reload":  # 一覧の中身が変わった（items は入れ替え済み）
+                sort_items(items, sort_key)
+                st["page"] = min(st["page"], pages() - 1)
+            if r:
+                return True
         return False
 
     draw()
@@ -518,27 +523,104 @@ def list_screen(title, items, idle=None, mark=None, sort_key=None):
             draw()
 
 
-def load_feed(href):
-    """フィードを全部（次のページがあれば 20 ページまで）読む。"""
-    ui.message(["読み込み中…"])
-    feed = opds.parse(ub.get_text(href))
-    nxt = feed.next
-    count = 0
-    while nxt and count < 20:
-        more = opds.parse(ub.get_text(nxt))
-        feed.entries += more.entries
-        nxt = more.next
-        count += 1
+FEED_SEP = "\n<!--m5manga-next-->\n"  # キャッシュの中のページの区切り
+FEED_DIR = store.ROOT + "/feeds"
+
+
+def _feed_cache(href):
+    import hashlib
+
+    return "%s/%s.xml" % (FEED_DIR, "".join("%02x" % b for b in hashlib.sha256(href.encode()).digest()[:10]))
+
+
+def _parse_pages(pages):
+    feed = opds.parse(pages[0])
+    for x in pages[1:]:
+        feed.entries += opds.parse(x).entries
     return feed
 
 
-def browse(href, title=None):
-    """OPDS のフォルダをたどる。巻を開いたら、閉じたあとこのフォルダに戻る。"""
+def _save_feed(href, pages):
     try:
-        feed = load_feed(href)
+        store._mkdir(FEED_DIR)
+        with open(_feed_cache(href), "w") as f:
+            f.write(FEED_SEP.join(pages))
+    except OSError as e:
+        print("manga: feed cache", e)
+
+
+def _sig(feed):
+    """一覧の中身が変わったかを見るための印（フィードの更新時刻などは含めない）。"""
+    return [(e.kind, e.id, e.title, e.updated, e.size, e.href, e.cover) for e in feed.entries]
+
+
+def load_feed(href):
+    """フィードを返す。前に取ったもの（キャッシュ）があればそれをすぐ返す（2 つ目が True）。
+    無ければ全部（次のページがあれば 20 ページまで）取って、キャッシュに残す。"""
+    p = _feed_cache(href)
+    if store.exists(p):
+        try:
+            pages = store.read_bytes(p).decode("utf-8", "ignore").split(FEED_SEP)
+            return _parse_pages(pages), True
+        except Exception as e:  # noqa: BLE001  壊れたキャッシュは取り直す
+            print("manga: feed cache", e)
+    ui.message(["読み込み中…"])
+    pages = [ub.get_text(href)]
+    feed = opds.parse(pages[0])
+    nxt = feed.next
+    while nxt and len(pages) <= 20:
+        pages.append(ub.get_text(nxt))
+        more = opds.parse(pages[-1])
+        feed.entries += more.entries
+        nxt = more.next
+    _save_feed(href, pages)
+    return feed, False
+
+
+class FeedRefresh:
+    """フォルダを開いている間に、裏で最新のフィードを取る。poll() はまだなら None、
+    終われば取れたページの list（だめなら False）。"""
+
+    def __init__(self, href):
+        self.out = "%s/feed-%s.xml" % (ub.TMP, _feed_cache(href).rsplit("/", 1)[1][:-4])
+        self.pages = []
+        self.result = None
+        self._start(href)
+
+    def _start(self, href):
+        try:
+            ub.get_text_bg(href, self.out)
+        except OSError as e:
+            print("manga: refresh", e)
+            self.result = False
+
+    def poll(self):
+        if self.result is not None:
+            return self.result
+        text = ub.poll_text_bg(self.out)
+        if text is None:
+            return None
+        if text is False:
+            self.result = False
+            return False
+        self.pages.append(text)
+        nxt = opds.parse(text).next
+        if nxt and len(self.pages) <= 20:
+            self._start(nxt)
+            return self.result
+        self.result = self.pages
+        return self.result
+
+
+def browse(href, title=None):
+    """OPDS のフォルダをたどる。巻を開いたら、閉じたあとこのフォルダに戻る。
+    前に開いたフォルダはキャッシュからすぐ出し、裏で最新を取って、変わっていたら描き直す。"""
+    try:
+        feed, cached = load_feed(href)
     except OSError as e:
         ui.error(e)
         return
+    refresh = [FeedRefresh(href) if cached else None]
     title = title or feed.title
     books = [e for e in feed.entries if e.kind == "book"]
     for e in books:
@@ -570,6 +652,36 @@ def browse(href, title=None):
             print("manga: marks", e)
 
     def idle():
+        r = refresh_idle()
+        return marks_idle() or r
+
+    def refresh_idle():
+        if refresh[0] is None:
+            return False
+        pages = refresh[0].poll()
+        if pages is None:
+            return False
+        refresh[0] = None
+        if not pages:
+            return False  # 通信できなければキャッシュのまま
+        try:
+            fresh = _parse_pages(pages)
+        except Exception as e:  # noqa: BLE001
+            print("manga: refresh", e)
+            return False
+        if _sig(fresh) == _sig(feed):
+            return False
+        _save_feed(href, pages)
+        feed.entries = fresh.entries
+        nb = [e for e in feed.entries if e.kind == "book"]
+        for e in nb:
+            store.remember(e, href)
+        if nb:
+            store.save()
+        items[:] = make_items()
+        return "reload"
+
+    def marks_idle():
         if not fetching[0] or not store.exists(marks_dir + "/.done"):
             return False
         fetching[0] = False
@@ -601,7 +713,7 @@ def browse(href, title=None):
 
     while True:
         items = make_items()
-        it = list_screen(title, items, idle if fetching[0] else None, mark, sort_key=href)
+        it = list_screen(title, items, idle if (fetching[0] or refresh[0]) else None, mark, sort_key=href)
         if it is None:
             return
         mark = it.key

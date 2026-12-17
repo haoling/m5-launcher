@@ -267,6 +267,34 @@ def get_text(href):
     return data.decode("utf-8", "ignore")
 
 
+def get_text_bg(href, out):
+    """get_text の裏版（すぐ戻る）。終わると out + ".st" に HTTP の番号が書かれ、本文は out にある。"""
+    _mkdir(TMP)
+    for x in (out, out + ".st"):
+        try:
+            os.remove(x)
+        except OSError:
+            pass
+    st = _q(out + ".st")
+    os.system("(c=$(%s -o %s -w '%%{http_code}' %s 2>/dev/null); echo \"${c:-0}\" > %s.t; mv %s.t %s) >/dev/null 2>&1 &" % (
+        curl_args("basic"), _q(out), _q(abs_url(href)), st, st, st))
+
+
+def poll_text_bg(out):
+    """get_text_bg の結果。まだなら None、取れたら本文、だめなら False。"""
+    try:
+        with open(out + ".st") as f:
+            code = f.read().strip()
+    except OSError:
+        return None
+    if code != "200":
+        return False
+    try:
+        return _read(out).decode("utf-8", "ignore")
+    except OSError:
+        return False
+
+
 def get_file(href, path):
     """表紙など（Basic 認証）をファイルに落とす。できたら True。"""
     tmp = path + ".tmp"
