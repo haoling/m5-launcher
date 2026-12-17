@@ -63,6 +63,7 @@ next_time() {
 }
 
 set_alarm() {
+  TARGET=$1
   for r in /sys/class/rtc/rtc0 /sys/class/rtc/rtc1; do
     [ -w "$r/wakealarm" ] || continue
     echo 0 >"$r/wakealarm" 2>/dev/null
@@ -110,6 +111,7 @@ run() {
   rm -f "$CMD" "$REPLY" "$RUN/events"
   mkfifo "$CMD" "$REPLY" "$RUN/events"
   RPID=
+  TARGET=0
   log "=== start"
   [ -z "$CLOCKSAVER_QUIET" ] && ask "toast 時計セイバー: オン"
   IN_SS=0
@@ -123,17 +125,28 @@ run() {
       goingToScreenSaver)
         IN_SS=1
         sleep "$DELAY"
-        ask full
-        loop
+        # 待つ間に人が起こしていたら描かない（ホーム画面の上に時計が残る）
+        if [ "$(state)" = screenSaver ]; then
+          ask full
+          loop
+        else
+          log "goingToScreenSaver: already $(state), skip"
+        fi
         ;;
       outOfScreenSaver)
         IN_SS=0
         ;;
       wakeupFromSuspend)
-        # powerd が眠らせて起きた（充電をやめた後など）。まだスクリーンセーバーなら描き直して続ける
-        if [ "$IN_SS" = 1 ] && [ "$(state)" = screenSaver ]; then
+        # powerd が眠らせて起きた（充電をやめた後など）。RTC で予定どおり起きて、まだスクリーンセーバーなら
+        # 描き直して続ける。電源ボタンで起きたときは、powerd がまだ screenSaver と答えることがあるので
+        # 時刻でも確かめる（自分で眠らせたときの古いイベントもここに来る）
+        now=$(date +%s)
+        if [ "$IN_SS" = 1 ] && [ "${TARGET:-0}" -gt 0 ] && [ "$now" -ge $((TARGET - 1)) ] \
+          && [ "$(state)" = screenSaver ]; then
           ask part
           loop
+        else
+          log "wakeupFromSuspend ignored (now=$now target=${TARGET:-0})"
         fi
         ;;
       readyToSuspend)
