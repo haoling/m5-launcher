@@ -13,16 +13,17 @@ import os
 SIM = os.getenv("M5K_SIM") == "1"
 
 def _get(svc, prop):
-    """lipc-get-prop の答え（前後の空白を取る）。読めなければ None。"""
+    """lipc-get-prop の答え（前後の空白を取る）。読めなければ None。
+    Kindle の MicroPython（unix 版）には os.popen が無いので、答えをファイルに書かせて読む。"""
     if SIM:
         return os.getenv("M5K_NET_" + prop)
+    tmp = "/tmp/m5k-lipc.txt"
+    os.system("lipc-get-prop %s %s >%s 2>/dev/null" % (svc, prop, tmp))
     try:
-        f = os.popen("lipc-get-prop %s %s 2>/dev/null" % (svc, prop))
-        try:
+        with open(tmp) as f:
             v = f.read().strip()
-        finally:
-            f.close()
-    except Exception:  # noqa: BLE001
+        os.remove(tmp)
+    except OSError:
         return None
     return v or None
 
