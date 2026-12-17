@@ -11,7 +11,17 @@
 # SIGSTOP する（USB をつないだときに /mnt/us が外れないように）。戻すときは逆順に動かし直す。
 # 電源ボタンでスリープから戻ったら画面を出し直せるよう、powerd の outOfScreenSaver を待って
 # /var/tmp/m5k-wake に時刻を書く（M5.py が見る）。スリープの間は /var/tmp/m5k-saver を置く（M5.in_saver）。
-DIR=$(cd "$(dirname "$0")" && pwd)
+DIR=${M5K_RUNSH_ROOT:-$(cd "$(dirname "$0")" && pwd)}
+unset M5K_RUNSH_ROOT
+# 同期で run.sh や micropython が置き換えられても落ちないよう、/var/tmp の写しから動かす（runtime/mp.sh）
+MP=$DIR/micropython
+if [ -f "$DIR/runtime/mp.sh" ]; then
+  . "$DIR/runtime/mp.sh"
+  if [ "$0" != /var/tmp/m5k-run.sh ] && COPY=$(m5k_self_copy "$0" m5k-run.sh); then
+    M5K_RUNSH_ROOT=$DIR exec sh "$COPY" "$@"
+  fi
+  m5k_mp "$DIR"
+fi
 APP=${1:-home}
 OPEN=$2
 LOCK=/var/tmp/m5k-run.pid
@@ -55,7 +65,7 @@ restore() {
   fi
   # ホームが描き終わるのを少し待って、画面全体を描き直す（残像も消す）
   sleep 1
-  "$DIR/micropython" -c "import kindle;w,h=kindle.fb_open();kindle.fb_refresh(0,0,w,h,'gc16',True)" >/dev/null 2>&1
+  "$MP" -c "import kindle;w,h=kindle.fb_open();kindle.fb_refresh(0,0,w,h,'gc16',True)" >/dev/null 2>&1
   rm -f "$LOCK"
 }
 trap restore EXIT
@@ -109,10 +119,11 @@ if [ "$APP" = home ]; then
   # 75 = 同期で実行環境が新しくなったので、ランチャーを読み直す
   while :; do
     rm -f /var/tmp/m5k-home.rc  # 前の 75 が残っていると、戻るを押してもまた起動してしまう
-    "$DIR/micropython" -X heapsize=32M "$DIR/runtime/home.py" "$DIR" "$DIR/sd" 2>&1 | tee "$DIR/last.log"
+    command -v m5k_mp >/dev/null 2>&1 && m5k_mp "$DIR"  # 同期で新しくなっていれば写し直す
+    "$MP" -X heapsize=32M "$DIR/runtime/home.py" "$DIR" "$DIR/sd" 2>&1 | tee "$DIR/last.log"
     [ "$(cat /var/tmp/m5k-home.rc 2>/dev/null)" = 75 ] || break
   done
   rm -f /var/tmp/m5k-home.rc
 else
-  "$DIR/micropython" -X heapsize=32M "$DIR/runtime/run_app.py" "$APPDIR" "$DIR/sd" "$OPEN" 2>&1 | tee "$DIR/last.log"
+  "$MP" -X heapsize=32M "$DIR/runtime/run_app.py" "$APPDIR" "$DIR/sd" "$OPEN" 2>&1 | tee "$DIR/last.log"
 fi
