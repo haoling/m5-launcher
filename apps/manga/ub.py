@@ -338,6 +338,23 @@ def fetch_page_bg(book, n, path, width=WIDTH):
     os.system(sh)
 
 
+def fetch_pages_bg(book, jobs, wfile):
+    """いくつものページを裏で 1 本の curl で順に落とす（接続を使い回すので、1 枚ずつより速い）。
+    jobs は [(ページ, 幅, 一時ファイル), …]。1 枚終わるごとに wfile に「HTTP の番号 content-type」が 1 行増え、
+    全部終わると「end」の行が付く。一時ファイルの名前を変えるのは呼んだ側。"""
+    _ensure_login()
+    try:
+        os.remove(wfile)
+    except OSError:
+        pass
+    outs = " ".join("-o %s %s" % (_q(t), _q(page_url(book, n, w))) for n, w, t in jobs)
+    # -w を %{stderr} に出す（標準出力だとバッファされて、全部終わるまで書かれない。標準エラーはすぐ書かれる）。
+    # curl のエラーの行（curl: (28) …）も混ざるので、読む側は数字 3 桁で始まる行だけを見る
+    sh = "(%s -w '%%{stderr}%%{http_code} %%{content_type}\\n' %s 2> %s; echo end >> %s) >/dev/null 2>&1 &" % (
+        curl_args("cookie"), outs, _q(wfile), _q(wfile))
+    os.system(sh)
+
+
 def relogin():
     """裏の取得がログイン切れで失敗したときに呼ぶ。"""
     global _logged_in

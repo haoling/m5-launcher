@@ -455,19 +455,25 @@ def browse(href, title=None):
 # ---------------------------------------------------------------- 巻の画面
 
 
+_no_cover = set()  # 取れなかった表紙（何度も待たない）
+
+
 def _cover(bid):
     b = store.book(bid)
     p = store.book_dir(bid) + "/cover.jpg"
-    if not store.exists(p) and b.get("cover"):
+    if not store.exists(p) and b.get("cover") and bid not in _no_cover:
         try:
             ub.get_file(b["cover"], p)
         except OSError:
             pass
+        if not store.exists(p):
+            _no_cover.add(bid)
     return p if store.exists(p) else None
 
 
 def volume(bid):
     """巻の画面。読む・本ごとの設定・手動の同期。"""
+    partial = False  # 設定を切り替えただけなら、表紙は描き直さない（速く）
     while True:
         b = store.book(bid)
         n = b.get("n") or 0
@@ -483,7 +489,8 @@ def volume(bid):
         flat = []
         for it in items:
             flat += list(it) if isinstance(it, tuple) else [it]
-        act = volume_menu(bid, b, items)
+        act = volume_menu(bid, b, items, partial)
+        partial = False
         if act is None:
             return
         label = flat[act]
@@ -497,7 +504,9 @@ def volume(bid):
             continue
         if label.startswith("自動同期"):
             b["as"] = not b.get("as", True)
+            partial = True
         elif label.startswith("しおり"):
+            partial = True
             b["fx"] = not b.get("fx")
             if b["fx"]:
                 b["fp"] = [b.get("p", 0), b.get("h", 0)] if b.get("st") == "reading" else [0, 0]
@@ -538,11 +547,12 @@ def changed_status(bid, b):
             print("manga: status", e)
 
 
-def volume_menu(bid, b, items):
-    """表紙と題名の下にボタンを並べる。押したボタンの番号（横並びも 1 つずつ数える）、戻るなら None。"""
+def volume_menu(bid, b, items, partial=False):
+    """表紙と題名の下にボタンを並べる。押したボタンの番号（横並びも 1 つずつ数える）、戻るなら None。
+    partial なら表紙と上の帯はそのままで、文字とボタンだけ描き直す。"""
     s = ui.screen()
     lcd = M5.Lcd
-    cover = _cover(bid)
+    cover = None if partial else _cover(bid)
     top = ui.HEADER_H + 16
     cw, ch = 200, 280
     gap = 14
@@ -555,10 +565,19 @@ def volume_menu(bid, b, items):
         for k, label in enumerate(cols):
             rects.append((ui.MARGIN + k * (w + gap), y0 + row * (bh + gap), w, bh))
             labels.append(label)
-    ui.begin("quality")
-    lcd.fillScreen(ui.BG)
-    back = ui.header("巻", "戻る")[0]
-    if cover:
+    tx = ui.MARGIN + cw + 20
+    if partial:
+        ui.begin("fast")
+        lcd.fillRect(tx, top, s.w - tx, ch, ui.BG)
+        lcd.fillRect(0, y0, s.w, s.h - y0, ui.BG)
+        back = ui.header_rects("戻る")[0]
+    else:
+        ui.begin("quality")
+        lcd.fillScreen(ui.BG)
+        back = ui.header("巻", "戻る")[0]
+    if partial:
+        pass
+    elif cover:
         try:
             with open(cover, "rb") as f:
                 data = f.read()
@@ -570,7 +589,6 @@ def volume_menu(bid, b, items):
             pass
     else:
         lcd.drawRect(ui.MARGIN, top, cw, ch, ui.LIGHT)
-    tx = ui.MARGIN + cw + 20
     tw = s.w - tx - ui.MARGIN
     f = ui.font()
     lh = gfx.font_h(f) + 8

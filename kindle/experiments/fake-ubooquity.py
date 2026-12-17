@@ -32,6 +32,7 @@ BOOKS = {"101": ("テスト漫画 第01巻", 6, {2}), "102": ("テスト漫画 �
 for _i in range(1, 15):
     BOOKS[str(200 + _i)] = ("長いシリーズの題名がここに入る 第%02d巻" % _i, 3, set())
 COVER_DELAY = float(os.environ.get("FAKE_COVER_DELAY", "0"))
+PAGE_DELAY = float(os.environ.get("FAKE_PAGE_DELAY", "0"))  # 遅い回線（テザリング）のまね
 marks = {}
 log = []
 
@@ -156,6 +157,7 @@ class H(BaseHTTPRequestHandler):
             if not self._cookie():
                 return self._send(200, b"\x89PNG\r\n\x1a\nfake", "image/png")
             bid = p.rsplit("/", 1)[1]
+            time.sleep(PAGE_DELAY)
             n = int(q.get("page", ["0"])[0])
             w = int(q.get("width", ["0"])[0])
             time.sleep(0.05)

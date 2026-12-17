@@ -156,6 +156,15 @@ def header(title, left=None, right=None):
     return lr, rr
 
 
+def header_rects(left=None, right=None):
+    """header() と同じボタンの矩形（描かない）。"""
+    s = screen()
+    bw, bh = 150, HEADER_H - 16
+    lr = (MARGIN // 2, 8, bw, bh) if left else None
+    rr = (s.w - MARGIN // 2 - bw, 8, bw, bh) if right else None
+    return lr, rr
+
+
 def message(lines, title=None):
     s = screen()
     lcd = M5.Lcd

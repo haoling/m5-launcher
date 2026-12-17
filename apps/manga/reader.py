@@ -6,7 +6,8 @@
 #
 # 見開き（横長の画像）は、右半分 → 左半分の 2 回に分けて縦向きで出し（設定で切れる）、
 # 画面の下に見開き全体のサムネイルを出す。サムネイルを触ると、横向きの全画面で見開きを出す。
-# 見開きは幅 1264 だと半分が粗いので、裏で幅 2528 に取り直す。
+# 見開きは幅 1264 だと半分が粗いので、裏で幅 2528 に取り直す（先読みの後）。
+# 裏の取得は 1 本の curl に数枚まとめて順に（接続を使い回す）。かかった時間は /tmp/m5manga/timing.log。
 #
 # 位置は (ページ, 側)。側は 0 = 1 枚全体、1 = 見開きの右半分、2 = 左半分。
 
@@ -25,6 +26,21 @@ PW, PH = 1264, 1680  # 画面のドット
 K = PW / W  # 論理座標 1 = 画面 2 ドット
 THUMB_W = 420  # 見開きのサムネイルの幅（画面のドット）
 SAVE_AFTER_MS = 10000  # ページを移ってからこれだけ止まったら、しおりをサーバへ送る
+
+
+_logf = None
+
+
+def log(msg):
+    """どこで時間がかかっているかを /tmp/m5manga/timing.log に残す（実機で cat して見る）。"""
+    global _logf
+    try:
+        if _logf is None:
+            _logf = open(ub.TMP + "/timing.log", "a")
+        _logf.write("%d %s\n" % (time.ticks_ms(), msg))
+        _logf.flush()
+    except OSError:
+        pass
 
 
 def jpeg_size(data):
@@ -74,7 +90,10 @@ class Reader:
         self.side = side
         self.online = online
         self.dims = {}  # ページ → (幅, 高さ)
-        self.inflight = {}  # 裏で取っているファイル → (ページ, 幅, やり直した回数)
+        self.queue = []  # 裏で取る予定 [(ページ, 幅, ファイル, やり直した回数)]（先頭から）
+        self.batch = None  # 裏で走っている curl: {"w": 結果のファイル, "jobs": [...], "seen": 読んだ行数}
+        self._bn = 0
+        self.hi_asked = set()
         self.turns = 0
         self.moved_at = None  # しおりを送っていない移動の時刻
         self.put_done = None  # 裏で送ったしおりの結果のファイル
@@ -87,14 +106,22 @@ class Reader:
         return store.page_path(self.bid, n)
 
     def _load(self, n):
-        """ページ n の中身。無ければ（裏で取っている途中でも）取ってくるまで待つ。"""
+        """ページ n の中身。無ければ取ってくるまで待つ（裏で取っている途中なら、それを待つ）。"""
         p = self._path(n)
         if not store.exists(p):
             if not self.online:
                 raise OSError("このページはまだ取ってきていません（オフライン）")
             self._loading(n)
-            self.inflight.pop(p, None)
-            ub.fetch_page(self.bid, n, p)
+            t0 = time.ticks_ms()
+            if self._in_batch(p):
+                # 二重に落とすと両方遅くなるので、裏の curl が持ってくるのを待つ
+                while self._in_batch(p) and time.ticks_diff(time.ticks_ms(), t0) < 90000:
+                    time.sleep_ms(100)
+                    self._poll_batch()
+            if not store.exists(p):
+                self.queue = [q for q in self.queue if q[2] != p]
+                ub.fetch_page(self.bid, n, p)
+            log("wait p%d %dms" % (n + 1, time.ticks_diff(time.ticks_ms(), t0)))
         with open(p, "rb") as f:
             data = f.read()
         self.dims[n] = jpeg_size(data)
@@ -124,73 +151,125 @@ class Reader:
         return store.setting("split") and self.is_spread(n)
 
     def _loading(self, n):
-        """取ってくる間、上に小さく「読み込み中」を出す。"""
+        """取ってくる間、上に「読み込み中」を出す。"""
         lcd = M5.Lcd
-        gfx.epd_mode("fastest")
-        f = ui.font(16)
-        text = "読み込み中 %d / %d" % (n + 1, self.n)
-        tw = lcd.textWidth(text) + 32
-        th = gfx.font_h(f) + 16
+        gfx.epd_mode("fast")
+        f = ui.font(24)
+        text = "読み込み中  %d / %d" % (n + 1, self.n)
+        tw = lcd.textWidth(text) + 48
+        th = gfx.font_h(f) + 24
         x = (W - tw) // 2
-        lcd.fillRoundRect(x, 8, tw, th, 6, 0x000000)
+        lcd.fillRoundRect(x, 12, tw, th, 8, 0x000000)
         lcd.setTextColor(0xFFFFFF, 0x000000)
-        lcd.drawCenterString(text, W // 2, 8 + (th - gfx.font_h(f)) // 2)
+        lcd.drawCenterString(text, W // 2, 12 + (th - gfx.font_h(f)) // 2)
         lcd.display()
 
-    def _fetch_bg(self, n, width=ub.WIDTH, path=None):
+    # 裏の取得は 1 本の curl に数枚ずつまとめる（同時に何本も走らせると、TLS のやり取りで CPU も回線も取り合う）
+
+    BATCH = 3
+
+    def _in_batch(self, p):
+        return self.batch is not None and any(j[2] == p for j in self.batch["jobs"][self.batch["seen"]:])
+
+    def _fetch_bg(self, n, width=ub.WIDTH, path=None, front=False):
         p = path or self._path(n)
-        if p in self.inflight or store.exists(p):
+        if store.exists(p) or self._in_batch(p) or any(q[2] == p for q in self.queue):
             return
-        self.inflight[p] = (n, width, 0)
-        ub.fetch_page_bg(self.bid, n, p, width)
+        if front:
+            self.queue.insert(0, (n, width, p, 0))
+        else:
+            self.queue.append((n, width, p, 0))
 
-    def prefetch(self):
-        if not self.online:
+    def _pump(self):
+        if self.batch is not None or not self.queue or not self.online:
             return
-        for k in (self.page + 1, self.page + 2, self.page + 3, self.page - 1):
-            if 0 <= k < self.n:
-                try:
-                    self._fetch_bg(k)
-                except OSError as e:
-                    print("manga: prefetch", e)
-                    return
+        jobs = []
+        while self.queue and len(jobs) < self.BATCH:
+            j = self.queue.pop(0)
+            if not store.exists(j[2]):
+                jobs.append(j)
+        if not jobs:
+            return
+        self._bn += 1
+        w = "%s/batch%d" % (ub.TMP, self._bn % 4)
+        try:
+            ub.fetch_pages_bg(self.bid, [(j[0], j[1], j[2] + ".tmp") for j in jobs], w)
+        except OSError as e:
+            print("manga: batch", e)
+            return
+        self.batch = {"w": w, "jobs": jobs, "seen": 0, "t": time.ticks_ms()}
 
-    def _want_hi(self, n):
-        """見開きを幅 2528 で取り直す（まだなら）。"""
-        w, h = self.dims.get(n, (0, 0))
-        if self.online and w > h > 0 and w < ub.WIDTH * 2 - 8:
-            try:
-                self._fetch_bg(n, ub.WIDTH * 2, self._path(n) + ".hi")
-            except OSError:
-                pass
+    def _poll_batch(self):
+        """裏の curl の進み具合を見る。今のページが高い解像度に替わったら True。"""
+        import os
 
-    def poll(self):
-        """裏の取得・しおりの送信を見る。今のページが取り直せたら True。"""
+        bt = self.batch
+        if bt is None:
+            return False
+        try:
+            with open(bt["w"]) as f:
+                lines = f.read().split("\n")
+        except OSError:
+            return False
         redraw = False
-        for p in list(self.inflight):
-            n, width, tries = self.inflight[p]
-            if store.exists(p):
-                del self.inflight[p]
+        relog = False
+        done = "end" in lines
+        lines = [ln for ln in lines if ln[:3].isdigit()]
+        while bt["seen"] < len(bt["jobs"]) and (bt["seen"] < len(lines) or done):
+            n, width, p, tries = bt["jobs"][bt["seen"]]
+            r = lines[bt["seen"]].split(" ", 1) if bt["seen"] < len(lines) else ["0", ""]
+            bt["seen"] += 1
+            ok = r[0] == "200" and len(r) > 1 and r[1].lower().startswith("image/jpeg")
+            if ok:
+                final = p[:-3] if p.endswith(".hi") else p
+                os.rename(p + ".tmp", final)
+                log("got p%d w%d" % (n + 1, width))
                 if p.endswith(".hi"):
-                    import os
-
-                    os.rename(p, p[:-3])
                     self.dims.pop(n, None)
                     if n == self.page:
                         redraw = True
-            elif store.exists(p + ".err"):
-                import os
-
-                os.remove(p + ".err")
-                if tries >= 1:
-                    del self.inflight[p]
-                    continue
+            else:
+                try:
+                    os.remove(p + ".tmp")
+                except OSError:
+                    pass
+                if tries < 1 and r[0] != "0":
+                    relog = True  # ログイン切れ（ダミーの PNG が返る）かもしれない
+                    self.queue.insert(0, (n, width, p, tries + 1))
+        if done:
+            self.batch = None
+            log("batch %dms" % time.ticks_diff(time.ticks_ms(), bt["t"]))
+            if relog:
                 try:
                     ub.relogin()
-                    self.inflight[p] = (n, width, tries + 1)
-                    ub.fetch_page_bg(self.bid, n, p, width)
                 except OSError:
-                    del self.inflight[p]
+                    pass
+            self._pump()
+        return redraw
+
+    def prefetch(self):
+        """今のページの先（と 1 つ前）を、近い順に裏で取る。見開きの高い解像度は後回し。"""
+        if not self.online:
+            return
+        hi = [q for q in self.queue if q[2].endswith(".hi")]
+        self.queue = []
+        for k in (self.page + 1, self.page + 2, self.page + 3, self.page + 4, self.page + 5, self.page - 1):
+            if 0 <= k < self.n:
+                self._fetch_bg(k)
+        self.queue += [q for q in hi if abs(q[0] - self.page) <= 2]
+        self._pump()
+
+    def _want_hi(self, n):
+        """見開きを幅 2528 で取り直す（まだなら。先読みの後）。"""
+        w, h = self.dims.get(n, (0, 0))
+        if self.online and w > h > 0 and w < ub.WIDTH * 2 - 8 and n not in self.hi_asked:
+            self.hi_asked.add(n)  # 元の幅が 2528 より小さいと、取り直しても幅は増えない。1 回だけ
+            self._fetch_bg(n, ub.WIDTH * 2, self._path(n) + ".hi")
+            self._pump()
+
+    def poll(self):
+        """裏の取得・しおりの送信を見る。今のページが取り直せたら True。"""
+        redraw = self._poll_batch()
         if self.put_done and store.exists(self.put_done):
             with open(self.put_done) as f:
                 code = f.read().strip()
@@ -213,7 +292,9 @@ class Reader:
 
     def draw(self, flash=False):
         lcd = M5.Lcd
+        t0 = time.ticks_ms()
         data = self._load(self.page)
+        t1 = time.ticks_ms()
         iw, ih = self.dims[self.page]
         gfx.epd_mode("quality")
         lcd.startWrite()
@@ -233,7 +314,9 @@ class Reader:
             self._img(data, (PW - dw) / 2, (PH - dh) / 2, dw, dh, off, sc)
             self._draw_thumb(data, iw, ih)
         lcd._depth = 0
+        t2 = time.ticks_ms()
         lcd._show(flash)
+        log("draw p%d side%d load %dms decode %dms show %dms" % (self.page + 1, self.side, time.ticks_diff(t1, t0), time.ticks_diff(t2, t1), time.ticks_diff(time.ticks_ms(), t2)))
         if self.side:
             self._want_hi(self.page)
 
@@ -466,6 +549,7 @@ class Reader:
                         return act
                     self.draw(True)
                     continue
+                log("turn %d" % step)
                 if step > 0:
                     if not self.forward():
                         return "finished"
@@ -474,7 +558,9 @@ class Reader:
                         continue
                 else:
                     continue
+                t0 = time.ticks_ms()
                 self.moved()
+                log("save %dms" % time.ticks_diff(time.ticks_ms(), t0))
                 self.draw(self._flash_now())
                 self.prefetch()
         finally:

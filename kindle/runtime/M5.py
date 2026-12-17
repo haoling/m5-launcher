@@ -411,6 +411,8 @@ def set_logical(w, h):
     if _begun:
         fw, fh = (1264, 1680) if SIM else kindle.fb_open()
         _lcd.init(fw, fh, w, h)
+        if not SIM and not NOINPUT:
+            kindle.fb_clear(False)  # 大きさが変わると左右の余白に前の絵が残るので消す
 
 
 def begin():
