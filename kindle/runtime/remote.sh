@@ -143,9 +143,11 @@ start_sshd() {
 stop_sshd() {
   [ -f "$SSHD_PID" ] || return 0
   kill "$(cat "$SSHD_PID")" 2>/dev/null
+  # 接続ごとの子は KILL で止める（jobman の dropbear は TERM で終わるときに free() でつまずき、
+  # 「*** Error in ... free(): invalid pointer」をログに出すため。止まること自体は変わらない）
   for n in dropbearmulti dropbear; do
     p=$(pidof $n 2>/dev/null)
-    [ -n "$p" ] && kill $p 2>/dev/null
+    [ -n "$p" ] && kill -9 $p 2>/dev/null
   done
   rm -f "$SSHD_PID"
 }
@@ -208,7 +210,9 @@ case "$1" in
   setup) setup ;;
   start) start ;;
   stop) stop ;;
-  toggle) if running; then stop; else start; fi ;;
+  # 本棚から呼ばれるときは、うまくいかなくても 0 で終わる（知らせは toast で出している。0 以外で終わると、
+  # 本棚のスクリプトレットの仕組みが別に「ログを見て」と出してしまう）
+  toggle) if running; then stop; else start; fi; exit 0 ;;
   status) if running; then echo on; else echo off; fi ;;
   *) echo "usage: $0 setup|toggle|start|stop|status" >&2; exit 1 ;;
 esac
