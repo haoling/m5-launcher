@@ -7,8 +7,8 @@
 #
 # - CI（pages.yml）はどの run でも Kindle の実行環境を artifact「kindle-sync」に、アプリを「site-sync」に入れる
 #   （14 日残る）。artifact はトークンが無いと取れないので、受け取り箱の Worker が中継する（/api/runs/<run ID>/）
-# - 同期の中身は本棚の「M5 アプリの同期」と同じ（画面にも出る）。終わっても触るのを待たずに戻る
-# - 1 回だけの切り替え。次に本棚の「M5 アプリの同期」を開くと、いつもの配信元（Pages）に戻る
+# - 同期の中身はM5 ランチャーの「アプリの同期」と同じ（画面にも出る）。終わっても触るのを待たずに戻る
+# - 1 回だけの切り替え。次に M5 ランチャーの「アプリの同期」を開くと、いつもの配信元（Pages）に戻る
 # - 受け取り箱の場所は M5K_INBOX か sd/config/inbox.json の "server"（無ければ https://m5-inbox.poko.be/）
 ROOT=$(cd "$(dirname "$0")" && pwd)
 

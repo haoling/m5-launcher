@@ -48,13 +48,29 @@ PC（qemu-arm）でも、画面と入力の無い試験用の動き方で動か�
 
 注意: jobman（脱獄のジョブ管理）が動いていると、タッチを専有できず（EBUSY）、触っても届かない。
 
-## 配り方と同期（本棚から起動する）
+## M5 ランチャー
 
-Kindle では独自のランチャーを持たず、Kindle の本棚をランチャーにします。アプリ 1 本ごとに「本」（スクリプトレット `/mnt/us/documents/m5k_<id>.sh`）を置き、開くとそのアプリが起動します。
+本棚には「M5 ランチャー」（スクリプトレット `/mnt/us/documents/m5k_home.sh`）だけを置きます。開くと Kindle のホームを止めて、
+M5 ランチャー（`runtime/home.py`）が画面を占有します。「Kindle に戻る」を押すまで Kindle のホームは出ません。
+
+- 画面は Oasis の比率に合わせて 720x960（1.75 倍で 1260x1680）。4 x 4 のタイルにアプリ・時計セイバー（開くと設定画面で、オン・オフもそこで。タイルにオン・オフを出す）・
+  アプリの同期・リモート接続（触るとオン・オフ）を並べる。16 個を超えたらページを分ける（ページ送りボタンでも）
+- アプリは同じプロセスの中で動かし（`run_app.run`）、終わったら（`launcher.home()`・例外でも）ランチャーに戻る。アプリの画面は今までどおり 540x960
+- 止め方（`run.sh`）: KOReader の既定と同じく、ステータスバー（pillow）を無効にして、ウィンドウ管理（awesome）を SIGSTOP する。
+  Kindle の Java（cvm）とホーム（KPPMainApp）は止めない（戻るのが速い。メモリは実機で 175MB ほど空いていて足りる）。
+  ランチャーの間は、使わない裏方（KOReader の TOGGLED_SERVICES と同じ stored・webreader・kfxreader・kfxview・todo・tmd・rcm・archive・scanner・statusbar）を
+  止め、USB の管理（volumd）を SIGSTOP する（USB をつないでも `/mnt/us` が外れないように）。「Kindle に戻る」で全部元に戻す
+- 電源ボタンでスリープから戻ると、Kindle のスクリーンセーバー（や時計セイバー）の絵が残るので、`run.sh` が powerd の
+  `outOfScreenSaver` を待って `/var/tmp/m5k-wake` に時刻を書き、`M5.py` が 1 秒後に画面全体を出し直す
+- M5Paper のランチャーにある、起動を速くする・メモリを節約する仕掛け（タイルのキャッシュ、待ち時間の先読み、眠る nap）は持たない
+- 本はリーダーの中で選ぶ（`sd/books/`）。前の版が本棚に並べたアプリごと・本ごとの本（`m5k_*.sh`・`m5kb_*.sh`）は、同期アプリが片づける
+- SSH から `sh /mnt/us/m5kindle/run.sh <アプリ>` で 1 本だけ動かすこともできる（ランチャーが動いている間は断る）
+
+## 配り方と同期
 
 - 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く））
 - 実行環境は Pages の `kindle/` に載せる（CI の `kindle` ジョブが `build.sh` で micropython を作り、`tools/build_site.py --kindle-bin` が `kindle/files.txt` と中身を並べる）
-- 同期アプリは `runtime/sync/main.py`（`sh run.sh sync`、本棚では「M5 アプリの同期」）。実行環境を新しくし、アプリを入れ替え、本を並べる。消えたアプリはファイルと本を消す（進み具合 `sd/` は残す）。取ってくるのは Kindle の `curl`（静的リンクの micropython は HTTPS と名前解決ができないため）
+- 同期アプリは `runtime/sync/main.py`（`sh run.sh sync`、ランチャーでは「アプリの同期」）。実行環境を新しくし、アプリを入れ替え、名前・並び順を `installed.json` に書く。実行環境が変わったら、ランチャーが自分を読み直す。消えたアプリはファイルを消す（進み具合 `sd/` は残す）。取ってくるのは Kindle の `curl`（静的リンクの micropython は HTTPS と名前解決ができないため）
 - 配信元は `sd/config/kindle.json` の `{"repo": "https://<user>.github.io/<repo>/"}` で変えられる
 
 初回だけ、SSH で次を実行します（実行環境を `/mnt/us/m5kindle/` に入れて、同期アプリを起動する）。
@@ -75,8 +91,8 @@ sh /mnt/us/m5kindle/sync-run.sh main         # いつもの配信元（Pages）�
 ```
 
 - CI はどの run（PR も）でも、Kindle の実行環境を artifact `kindle-sync`、アプリを `site-sync` に入れて 14 日残します。artifact はトークンが無いと取れないので、受け取り箱の Worker が中継します（`/api/runs/<run ID>/kindle/…`・`/api/runs/<run ID>/apps/…`。M5Paper のアプリ同期と同じ仕組み）
-- 中身は本棚の「M5 アプリの同期」と同じで、実行環境（`micropython`・`runtime/` など）もその run の版になります。画面にも出て、終わっても触るのを待たずに戻ります
-- 切り替えはその 1 回だけです。本棚の「M5 アプリの同期」を開くと、いつもの配信元（Pages）の版に戻ります
+- 中身はランチャーの「アプリの同期」と同じで、実行環境（`micropython`・`runtime/` など）もその run の版になります。画面にも出て、終わっても触るのを待たずに戻ります
+- 切り替えはその 1 回だけです。ランチャーの「アプリの同期」を開くと、いつもの配信元（Pages）の版に戻ります
 - 受け取り箱の場所は `sd/config/inbox.json` の `server`（無ければ `https://m5-inbox.poko.be/`）
 - `kindle-sync` はこの仕組みより後の run にしかありません。また `sync-run.sh` 自体は、この仕組みが Pages に載った後の同期で入ります
 
@@ -87,10 +103,10 @@ sh /mnt/us/m5kindle/sync-run.sh main         # いつもの配信元（Pages）�
 `tools/make_kindle_fonts.py` で作る、JIS X 0208 の全部）で描く。縦書き用の `noto-<大きさ>v.vlw` があれば `M5.Lcd.FONTS.VerticalJA12/16/24`（番号 2000 + 大きさ）として見せ、リーダーは「縦書き」のフォントを選ぶと縦書きになる。字の幅・高さは論理座標で返す。字体が無ければ efont を拡大して描く。
 DejaVu は近い大きさのものを伸び縮みさせて使う。
 
-## 受け取り箱と本棚の本
+## 受け取り箱と本
 
 - 受け取り箱（`apps/inbox`）も Kindle で動く。通信は `runtime/requests.py`（Kindle の curl に頼む）、Wi-Fi は Kindle 本体に任せる（`runtime/network.py`）。送信ページに出す名前は「Kindle」
-- `sd/books/` にある本（EPUB・テキスト・.m5b）は、アプリを終えるたびに `runtime/kbooks.py` が本棚に 1 冊ずつ並べる（`/mnt/us/documents/m5kb_<目印>.sh`）。開くと `sh run.sh reader /sd/books/…` でリーダーがその本を開く。無くなった本は本棚からも消す
+- 受け取った本は `sd/books/` に入り、リーダーの本の一覧に出る（本棚には並べない）
 
 ## ファイルサーバー
 
@@ -99,8 +115,8 @@ DejaVu は近い大きさのものを伸び縮みさせて使う。
 
 ## 時計セイバー（スリープ画面の時計）
 
-本棚の「時計セイバー（オン・オフ）」を開くたびに、スリープ画面に時計を出すかどうかが切り替わる（画面の下に「オン」「オフ」が 2.5 秒出る）。
-「時計セイバーの設定」では、M5Paper の時計の設定画面と同じように、時計を描いて見せながら表示・配置・字体・背景などを選べ、オン・オフもできる（`apps/clock/clock_kindle.py`。Kindle では時計の `main.py` がこの設定画面になる）。
+ランチャーの「時計セイバー」を開くと設定画面になり、そこでスリープ画面に時計を出すかどうかも切り替える（ランチャーのタイルに「オン」「オフ」が出る）。
+設定画面では、M5Paper の時計の設定画面と同じように、時計を描いて見せながら表示・配置・字体・背景などを選べ、オン・オフもできる（`apps/clock/clock_kindle.py`。Kindle では時計の `main.py` がこの設定画面になる）。
 Kindle を再起動すると止まる（システムのファイルは書き換えない）。描くのは M5Paper の時計アプリ（`apps/clock`）の `clock_face` で、設定（`sd/config/clock.json`）と配置（`sd/config/clock_layouts.json`）も M5Paper と同じ形。
 
 - `clocksaver.sh`: powerd のイベントを待ち、スクリーンセーバーに入ったら時計を描く。描いたらすぐ、次に描き直す時刻を RTC の `wakealarm`（rtc0・rtc1）に書いて自分で眠らせる（`echo mem > /sys/power/state`）。予定より前に起きたら電源ボタンとみなして Kindle に任せる。充電中は眠らせずに待つ。ログは `m5kindle/clocksaver.log`
@@ -114,9 +130,9 @@ Kindle を再起動すると止まる（システムのファイルは書き換�
 ## リモート接続（外から SSH）
 
 Kindle を家以外の Wi-Fi（会社など）につないだまま、外から SSH で入れるようにする。Kindle から Cloudflare へ外向きにトンネルを張る（`runtime/remote.sh`、cloudflared の arm 版）。
-本棚の「リモート接続 ON/OFF」を開くと切り替わり、オンの間はスクリーンセーバーに入らない（眠ると Wi-Fi が切れるため）。3 時間（`sd/config/remote.hours`）で自分でオフになる。会社の Wi-Fi が UDP を通さなくてもよいように `--protocol http2`（TCP 443）で張る。
+ランチャーの「リモート接続」を触ると切り替わり、オンの間はスクリーンセーバーに入らない（眠ると Wi-Fi が切れるため）。3 時間（`sd/config/remote.hours`）で自分でオフになる。会社の Wi-Fi が UDP を通さなくてもよいように `--protocol http2`（TCP 443）で張る。
 
-- 本棚の「リモート接続 ON/OFF」は同期アプリが置く。cloudflared は初めてオンにしたときに落とす（SSH なら `sh /mnt/us/m5kindle/remote.sh setup` でも）
+- cloudflared は初めてオンにしたときに落とす（SSH なら `sh /mnt/us/m5kindle/remote.sh setup` でも）
 - トンネルのトークンは `m5kindle/sd/config/remote.token`（配信物には入れない）。SSH が無いときは、トークンだけを書いた `remote.token` というファイルを受け取り箱で送れば（`sd/books/` に届く）、オンにしたときにそこへ移す
 - Cloudflare 側: トンネルの ingress は `ssh://localhost:22`。Access の SSH アプリで守り、無人の踏み台からは Service Token で `cloudflared access ssh` する
 - ファイルサーバーは `ssh -L 8080:localhost:80` で通す

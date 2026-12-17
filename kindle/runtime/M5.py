@@ -471,12 +471,50 @@ _flip = False
 _accel_t = 0
 
 
+# スリープ（スクリーンセーバー）から戻ったら、画面全体を出し直す。Kindle の絵（スクリーンセーバーや時計セイバー）が
+# 上に残っているため。run.sh が powerd の outOfScreenSaver を待ち、来るたびにこのファイルに時刻を書く
+WAKE = "/var/tmp/m5k-wake"
+WAKE_DELAY = 1000  # 起きてから描き直すまで（ms）。Kindle が起きたときに描くものより後にする
+_wake_seen = None
+_wake_at = None
+
+
+def _check_wake(now):
+    global _wake_seen, _wake_at
+    if NOINPUT:
+        return
+    try:
+        t = os.stat(WAKE)[8]
+    except OSError:
+        t = None
+    if _wake_seen is None:
+        _wake_seen = t or 0
+    elif t and t != _wake_seen:
+        _wake_seen = t
+        _wake_at = time.ticks_add(now, WAKE_DELAY)
+    if _wake_at is not None and time.ticks_diff(now, _wake_at) >= 0:
+        _wake_at = None
+        redraw()
+
+
+def redraw():
+    """画面全体（左右の余白も）を出し直す。"""
+    if SIM:
+        return
+    kindle.fb_clear(False)
+    _lcd.set_flip(not _flip)  # 向きを 2 回変えると、全体を出す印が付く
+    _lcd.set_flip(_flip)
+    if Lcd._depth == 0:
+        _lcd.flush(True)
+
+
 def _check_orientation():
     global _flip, _accel_t
     now = time.ticks_ms()
     if time.ticks_diff(now, _accel_t) < 500:
         return
     _accel_t = now
+    _check_wake(now)
     try:
         with open(ACCEL) as f:
             y = int(f.read().split()[1])
@@ -567,8 +605,10 @@ def update():
             _set_touch()
 
 
-def wait_input(ms):
-    """ms まで、入力が来るのを待つ（来たらすぐ戻る）。nap から使う。"""
+def wait_input(ms, step=10):
+    """ms まで、入力が来るのを待つ（来たらすぐ戻る）。nap から使う。
+    step はタッチを待つ 1 回の長さ（ms）。ボタンはその合間に見るので、長くすると CPU は休めるがボタンの反応が遅れる
+    （ランチャーで放っておかれている間は長めにする）。"""
     if SIM or _touch_fd is None:
         time.sleep_ms(ms)
         return
@@ -576,7 +616,7 @@ def wait_input(ms):
     end_t = time.ticks_add(time.ticks_ms(), ms)
     while time.ticks_diff(end_t, time.ticks_ms()) > 0:
         _check_orientation()  # 待っている間にさかさまにされても、すぐ回す
-        ev = kindle.ev_read(_touch_fd, 10)
+        ev = kindle.ev_read(_touch_fd, min(step, max(1, time.ticks_diff(end_t, time.ticks_ms()))))
         if ev is not None:
             _push_back(_touch_fd, ev)
             return
