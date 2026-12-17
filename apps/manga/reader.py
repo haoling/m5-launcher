@@ -81,7 +81,7 @@ def _trim_pages(d, near=0):
         return
     if total <= PAGES_MAX:
         return
-    files.sort(reverse=True)
+    store.msort(files, reverse=True)
     for dist, path, size in files:
         if total <= PAGES_MAX or dist <= 3:
             break

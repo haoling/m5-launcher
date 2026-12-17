@@ -236,12 +236,13 @@ def sort_items(items, key):
     mode = sort_mode(key)
     if mode is None:
         return
-    navs = sorted([it for it in items if it.kind != "book"], key=lambda it: _natural(it.title))
+    navs = [it for it in items if it.kind != "book"]
+    store.msort(navs, key=lambda it: _natural(it.title))
     books = [it for it in items if it.kind == "book"]
     if mode == "size":
-        books.sort(key=lambda it: (-it.size, _natural(it.title)))
+        store.msort(books, key=lambda it: (-it.size, _natural(it.title)))
     elif mode == "date":
-        books.sort(key=lambda it: it.updated, reverse=True)
+        store.msort(books, key=lambda it: it.updated, reverse=True)
     elif mode == "shuffle":
         order = _shuffled.get(key)
         if order is None or any(it.key not in order for it in books):
@@ -253,9 +254,9 @@ def sort_items(items, key):
                 keys[i], keys[j] = keys[j], keys[i]
             order = {k: i for i, k in enumerate(keys)}
             _shuffled[key] = order
-        books.sort(key=lambda it: order[it.key])
+        store.msort(books, key=lambda it: order[it.key])
     else:
-        books.sort(key=lambda it: _natural(it.title))
+        store.msort(books, key=lambda it: _natural(it.title))
     items[:] = navs + books
 
 
@@ -303,6 +304,7 @@ def list_screen(title, items, idle=None, mark=None, sort_key=None):
     st = {"grid": bool(store.setting("grid")), "page": 0, "first": 0}
     hdr = [None, None]
     sort_items(items, sort_key)
+    reader.log("list sorted %d" % len(items))
     asked = set()  # 取りに行った表紙（この画面のあいだ）
     pending = {}  # 今のページで、表紙を待っているタイル: 番号 → パス
 
@@ -454,6 +456,7 @@ def list_screen(title, items, idle=None, mark=None, sort_key=None):
         return False
 
     draw()
+    reader.log("list drawn")
     ui.wait_release()
     while True:
         ev = ui.event(tick, 400)
@@ -560,20 +563,31 @@ def load_feed(href):
     p = _feed_cache(href)
     if store.exists(p):
         try:
+            reader.log("feed cache " + href)
             pages = store.read_bytes(p).split(FEED_SEP.encode())
-            return _parse_pages(pages), True
+            reader.log("feed cache read %d" % sum(len(x) for x in pages))
+            feed = _parse_pages(pages)
+            reader.log("feed cache parsed %d" % len(feed.entries))
+            return feed, True
         except Exception as e:  # noqa: BLE001  壊れたキャッシュは取り直す
             print("manga: feed cache", e)
     ui.message(["読み込み中…"])
+    reader.log("feed get " + href)
     pages = [ub.get_text(href)]
+    reader.log("feed got %d chars" % len(pages[0]))
     feed = opds.parse(pages[0])
+    reader.log("feed parsed %d entries next=%s" % (len(feed.entries), feed.next))
     nxt = feed.next
     while nxt and len(pages) <= 20:
+        ui.message(["読み込み中… %d" % len(feed.entries)])
         pages.append(ub.get_text(nxt))
+        reader.log("feed got %d chars" % len(pages[-1]))
         more = opds.parse(pages[-1])
         feed.entries += more.entries
         nxt = more.next
+        reader.log("feed parsed %d entries next=%s" % (len(feed.entries), nxt))
     _save_feed(href, pages)
+    reader.log("feed saved")
     return feed, False
 
 
@@ -603,6 +617,7 @@ class FeedRefresh:
         if text is False:
             self.result = False
             return False
+        reader.log("refresh got %d chars" % len(text))
         self.pages.append(text)
         nxt = opds.parse(text).next
         if nxt and len(self.pages) <= 20:
@@ -627,6 +642,7 @@ def browse(href, title=None):
         store.remember(e, href)
     if books:
         store.save()
+    reader.log("browse remembered %d books" % len(books))
     mark = None
 
     def make_items():
@@ -713,6 +729,7 @@ def browse(href, title=None):
 
     while True:
         items = make_items()
+        reader.log("browse items")
         it = list_screen(title, items, idle if (fetching[0] or refresh[0]) else None, mark, sort_key=href)
         if it is None:
             return

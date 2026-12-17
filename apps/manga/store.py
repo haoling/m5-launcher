@@ -37,6 +37,44 @@ _books = {}  # 読み込んだ巻の記録
 _written = {}  # 巻 → 最後に書いた JSON（変わっていなければ書かない）
 
 
+def msort(lst, key=None, reverse=False):
+    """lst をその場で並べ替える（安定）。MicroPython の list.sort は素朴なクイックソートで、
+    もう並んでいる列（サーバの一覧は名前順で来る）だと比べる回数が n^2/2 になり、しかも key を
+    比べるたびに呼ぶ。1000 冊で終わらなかった。鍵は先に 1 回ずつ作り、マージソートで並べる。"""
+    n = len(lst)
+    if n < 2:
+        return
+    keys = [key(x) for x in lst] if key else list(lst)
+    idx = list(range(n))
+    tmp = [0] * n
+    width = 1
+    while width < n:
+        for lo in range(0, n, width * 2):
+            mid = min(lo + width, n)
+            hi = min(lo + width * 2, n)
+            i, j, k = lo, mid, lo
+            while i < mid and j < hi:
+                a, b = keys[idx[i]], keys[idx[j]]
+                if (b > a if reverse else b < a):
+                    tmp[k] = idx[j]
+                    j += 1
+                else:
+                    tmp[k] = idx[i]
+                    i += 1
+                k += 1
+            while i < mid:
+                tmp[k] = idx[i]
+                i += 1
+                k += 1
+            while j < hi:
+                tmp[k] = idx[j]
+                j += 1
+                k += 1
+        idx, tmp = tmp, idx
+        width *= 2
+    lst[:] = [lst[i] for i in idx]
+
+
 def _mkdir(p):
     try:
         os.mkdir(p)
@@ -162,7 +200,7 @@ def recent(limit=50):
     """最近開いた巻 [(id, 記録), …]（新しい順）。"""
     load()
     ids = [(v[0], k) for k, v in _index.items() if v[0]]
-    ids.sort(reverse=True)
+    msort(ids, reverse=True)
     return [(k, book(k)) for _, k in ids[:limit]]
 
 
@@ -175,7 +213,7 @@ def dirty_ids():
 def downloaded():
     load()
     items = [(k, book(k)) for k, v in _index.items() if v[2]]
-    items.sort(key=lambda kv: kv[1].get("t", ""))
+    msort(items, key=lambda kv: kv[1].get("t", ""))
     return items
 
 
@@ -265,7 +303,7 @@ def trim_cache(keep=None):
     except OSError:
         return
     total = sum(d[2] for d in dirs)
-    dirs.sort()
+    msort(dirs)
     for at, bid, size in dirs:
         if total <= CACHE_LIMIT:
             break
