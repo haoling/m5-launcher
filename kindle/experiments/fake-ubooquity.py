@@ -29,7 +29,7 @@ SALT = "d0809793df2c3be1a77a229781cfe1cdb1a2a"
 SESSION = "sess123"
 BOOKS = {"101": ("テスト漫画 第01巻", 6, {2}), "102": ("テスト漫画 第02巻", 4, set())}
 # 表紙のグリッドを試す、巻の多いシリーズ（201〜214）。表紙は FAKE_COVER_DELAY 秒ずつ遅れて返す
-for _i in range(1, 15):
+for _i in range(1, max(15, int(os.environ.get("FAKE_SERIES_N", "14")) + 1)):
     BOOKS[str(200 + _i)] = ("ナ [長井作者] 長いシリーズの題名 第%02d巻 (テスト)" % _i, 3, set())
 COVER_DELAY = float(os.environ.get("FAKE_COVER_DELAY", "0"))
 SERIES_N = int(os.environ.get("FAKE_SERIES_N", "14"))  # 長いシリーズの巻数（一覧のキャッシュと裏の更新の試験で変える）

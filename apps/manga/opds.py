@@ -141,20 +141,26 @@ def _size(info):
 
 
 def parse(xml):
+    """フィードを読む。xml は bytes か str。
+    MicroPython の str は日本語を含むと find や切り出しのたびに頭から数え直す（文字の番号を
+    バイトの位置に直す）ので、大きなフィード（1000 冊で 550KB）を str のまま切ると 2 乗で遅い
+    （qemu で 15 秒）。全体は bytes のまま切り、entry 1 つずつを str にする。"""
+    if isinstance(xml, str):
+        xml = xml.encode()
     feed = Feed()
-    head_end = xml.find("<entry")
-    head = xml if head_end < 0 else xml[:head_end]
+    head_end = xml.find(b"<entry")
+    head = (xml if head_end < 0 else xml[:head_end]).decode("utf-8", "ignore")
     feed.title = _text(head, "title")
     for ln in _links(head):
         if ln.get("rel") == "next":
             feed.next = ln.get("href")
     i = head_end
     while i >= 0:
-        j = xml.find("</entry>", i)
+        j = xml.find(b"</entry>", i)
         if j < 0:
             break
-        block = xml[i:j]
-        i = xml.find("<entry", j)
+        block = xml[i:j].decode("utf-8", "ignore")
+        i = xml.find(b"<entry", j)
         e = Entry()
         e.title = _text(block, "title")
         e.id = _text(block, "id")

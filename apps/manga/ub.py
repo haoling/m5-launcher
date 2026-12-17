@@ -146,8 +146,9 @@ def _offline_reason():
 
 def _read(path, keep=False):
     try:
+        size = os.stat(path)[6]
         with open(path, "rb") as f:
-            d = f.read()
+            d = f.read(size)  # read() だけだと 256 バイトずつ伸ばすので大きいと遅い
     except OSError:
         d = b""
     if not keep:

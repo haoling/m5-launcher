@@ -543,8 +543,8 @@ def _parse_pages(pages):
 def _save_feed(href, pages):
     try:
         store._mkdir(FEED_DIR)
-        with open(_feed_cache(href), "w") as f:
-            f.write(FEED_SEP.join(pages))
+        with open(_feed_cache(href), "wb") as f:
+            f.write(FEED_SEP.encode().join(x.encode() if isinstance(x, str) else x for x in pages))
     except OSError as e:
         print("manga: feed cache", e)
 
@@ -560,7 +560,7 @@ def load_feed(href):
     p = _feed_cache(href)
     if store.exists(p):
         try:
-            pages = store.read_bytes(p).decode("utf-8", "ignore").split(FEED_SEP)
+            pages = store.read_bytes(p).split(FEED_SEP.encode())
             return _parse_pages(pages), True
         except Exception as e:  # noqa: BLE001  壊れたキャッシュは取り直す
             print("manga: feed cache", e)
