@@ -73,6 +73,17 @@ def _forget(app):
             del sys.modules[name]
 
 
+CURRENT = "/var/tmp/m5k-app"  # 動いているアプリのディレクトリ（アプリセイバーの「開いたまま眠る」が見る）
+
+
+def _mark_app(app):
+    try:
+        with _open(CURRENT, "w") as f:
+            f.write(app if app else "")
+    except OSError:
+        pass
+
+
 def run(app, open_=None):
     """app（アプリのディレクトリ）の main.py を動かし、終わったら終了コードを返す。
 
@@ -100,6 +111,7 @@ def run(app, open_=None):
     if app_id == "fileserver":
         os.system(FIREWALL % "-I")
 
+    _mark_app(app)
     cwd = os.getcwd()
     sys.path.insert(1, app)
     os.chdir(app)
@@ -130,6 +142,7 @@ def run(app, open_=None):
             print("flush:", e)
         if app_id == "fileserver":
             os.system(FIREWALL % "-D")
+        _mark_app("")
         _forget(app)
         try:
             sys.path.remove(app)
