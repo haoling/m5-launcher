@@ -7,7 +7,7 @@
 # さかさまに持つと（傾きセンサー）、画面を 180 度回し、ボタンとタッチも合わせる（_check_orientation）。
 #
 # 環境変数 M5K_SIM=1 で、画面と入力の無い PC（qemu）でも動く（試験用。M5K_TAPS="x,y;w5;x,y" で順に触り（w<秒> はその間触らない）、
-# M5K_SHOTS=<ディレクトリ> なら触る前の画面を shotNN.pgm に書く）。
+# h<x>,<y>,<秒>[,<x2>,<y2>] は長押し（x2,y2 で最後にずらす）、M5K_SHOTS=<ディレクトリ> なら触る前の画面を shotNN.pgm に書く）。
 import os
 import time
 
@@ -388,6 +388,7 @@ _scale = None  # タッチの座標 → 画面の座標
 _sim_taps = []
 _shot_n = 0
 _sim_idle = 0
+_sim_hold = None  # 長押しの間 (離す時刻, 最後の x, 最後の y)
 _sim_until = None
 
 
@@ -439,6 +440,10 @@ def begin():
         for p in (os.getenv("M5K_TAPS") or "").split(";"):
             if p.startswith("w"):  # w<秒>: その間は触らない（サーバーの試験など）
                 _sim_taps.append(float(p[1:]))
+            elif p.startswith("h"):  # h<x>,<y>,<秒>[,<x2>,<y2>]: 秒のあいだ押したまま（長押し。x2,y2 があれば最後にそこへずらす）
+                v = p[1:].split(",")
+                _sim_taps.append((int(v[0]), int(v[1]), float(v[2]), int(v[3 if len(v) > 4 else 0]),
+                                  int(v[4 if len(v) > 4 else 1])))
             elif p:
                 x, y = p.split(",")
                 _sim_taps.append((int(x), int(y)))
@@ -593,8 +598,16 @@ def update():
         b._pressed = b._pending
         b._pending = False
     if SIM:
-        global _sim_idle
+        global _sim_idle, _sim_hold
         if Touch.down:
+            if _sim_hold is not None:  # 長押し・ずらし: 時刻まで押したまま、最後に指をずらしてから離す
+                until, x2, y2 = _sim_hold
+                if time.time() < until:
+                    return
+                if (Touch.x, Touch.y) != (x2, y2):
+                    Touch.x, Touch.y = x2, y2
+                    return
+                _sim_hold = None
             Touch.down = False
             _sim_idle = 0
             return
@@ -616,7 +629,10 @@ def update():
             _sim_taps.pop(0)
             _sim_until = None
         if _sim_taps:
-            Touch.x, Touch.y = _sim_taps.pop(0)
+            t = _sim_taps.pop(0)
+            Touch.x, Touch.y = t[0], t[1]
+            if len(t) > 2:
+                _sim_hold = (time.time() + t[2], t[3], t[4])
             Touch.down = True
         else:
             raise SystemExit("M5K_SIM: no more taps")
