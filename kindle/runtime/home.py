@@ -60,6 +60,7 @@ LINE_GAP = 12
 RC = "/var/tmp/m5k-home.rc"  # run.sh に返す終了コード（75 = 読み直す）
 CHANGED = "/var/tmp/m5k-runtime-changed"  # 同期アプリが、実行環境を新しくしたときに置く
 SAVER_PID = "/var/tmp/m5k-clocksaver/pid"
+PIC_PID = "/var/tmp/m5k-picsaver/pid"
 
 
 def sh_quote(s):
@@ -96,19 +97,31 @@ def load_items():
             # 時計は 1 枚。開くとスリープ画面の時計（時計セイバー）の設定画面（Kindle では時計の main.py）で、
             # オン・オフもその中で切り替える。タイルには今オンかオフかを出す
             items.append({"kind": "app", "id": aid, "name": "時計セイバー", "icon": icon, "saver": True})
+            # 画像セイバー（スリープ画面に画像をランダムに出す。時計セイバーと排他）は時計の隣に置く
+            items.append({"kind": "picsaver", "name": "画像セイバー", "icon": None})
         else:
             items.append({"kind": "app", "id": aid, "name": name, "icon": icon})
+    if not any(it["kind"] == "picsaver" for it in items):
+        items.append({"kind": "picsaver", "name": "画像セイバー", "icon": None})
     items.append({"kind": "sync", "name": "アプリの同期", "icon": ROOT + "/runtime/sync/icon.png"})
     items.append({"kind": "remote", "name": "リモート接続", "icon": None})
     return items
 
 
-def saver_on():
+def pid_alive(path):
     try:
-        with open(SAVER_PID) as f:
+        with open(path) as f:
             return exists("/proc/%d" % int(f.read()))
     except (OSError, ValueError):
         return False
+
+
+def saver_on():
+    return pid_alive(SAVER_PID)
+
+
+def picsaver_on():
+    return pid_alive(PIC_PID)
 
 
 def remote_on():
@@ -121,6 +134,8 @@ def item_state(it):
         return saver_on()
     if it["kind"] == "remote":
         return remote_on()
+    if it["kind"] == "picsaver":
+        return picsaver_on()
     return None
 
 
@@ -398,6 +413,31 @@ def toggle(it):
         notice("リモート接続: %s" % ("オン" if now else "オフ"))
 
 
+def toggle_picsaver(it):
+    """画像セイバーのオン・オフを切り替える（オンにすると時計セイバーは止まる）。"""
+    was = picsaver_on()
+    sh = "%s/picsaver.sh" % ROOT
+    n = 0
+    if not was:
+        try:
+            n = len([f for f in os.listdir(ROOT + "/sd/saver")
+                     if not f.startswith(".") and f.lower().rsplit(".", 1)[-1] in ("jpg", "jpeg", "png", "bmp")])
+        except OSError:
+            pass
+    os.system("PICSAVER_QUIET=1 sh %s %s >/dev/null 2>&1" % (sh_quote(sh), "stop" if was else "start"))
+    for _ in range(20):  # 起きる・止まるまで少し待つ
+        if picsaver_on() != was:
+            break
+        time.sleep(0.1)
+    now = picsaver_on()
+    if now == was:
+        notice("画像セイバーを%sにできませんでした（picsaver.log を見てください）" % ("オフ" if was else "オン"), 3)
+    elif now and not n:
+        notice("画像セイバー: オン。m5kindle/sd/saver/ に画像（JPEG・PNG）がまだありません", 3)
+    else:
+        notice("画像セイバー: %s" % ("オン（%d 枚）" % n if now else "オフ"))
+
+
 def wait_release():
     while M5.Touch.getCount():
         M5.update()
@@ -459,6 +499,10 @@ def main():
             home.redraw_tile(arg, True)  # 押したことが分かるよう反転する
             if it["kind"] == "remote":
                 toggle(it)
+                home.draw()
+                continue
+            if it["kind"] == "picsaver":
+                toggle_picsaver(it)
                 home.draw()
                 continue
             if it["kind"] == "sync":

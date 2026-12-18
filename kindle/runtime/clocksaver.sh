@@ -229,6 +229,8 @@ stop() {
 
 start() {
   running && return
+  # 画像セイバー（picsaver.sh）とは排他
+  [ -f "$ROOT/picsaver.sh" ] && PICSAVER_QUIET=1 sh "$ROOT/picsaver.sh" stop >/dev/null 2>&1
   # 常駐する方は /var/tmp の写しで動かす（同期でこのスクリプトが置き換えられても続きを読めるように）
   self=$0
   command -v m5k_self_copy >/dev/null 2>&1 && self=$(m5k_self_copy "$0" m5k-clocksaver.sh) || self=$0
