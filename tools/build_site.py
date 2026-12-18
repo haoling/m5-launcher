@@ -245,7 +245,7 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
              ("clocksaver.sh", k / "runtime" / "clocksaver.sh"), ("remote.sh", k / "runtime" / "remote.sh"),
              ("picsaver.sh", k / "runtime" / "picsaver.sh"),
              ("sync-run.sh", k / "runtime" / "sync-run.sh"), ("runtime/mp.sh", k / "runtime" / "mp.sh"),
-             ("runtime/saver.sh", k / "runtime" / "saver.sh")]
+             ("runtime/saver.sh", k / "runtime" / "saver.sh"), ("runtime/netwait.sh", k / "runtime" / "netwait.sh")]
     for p in sorted((k / "runtime").rglob("*")):
         if p.is_file() and p.suffix == ".py" and not any(part in SKIP for part in p.parts):
             files.append(("runtime/" + p.relative_to(k / "runtime").as_posix(), p))

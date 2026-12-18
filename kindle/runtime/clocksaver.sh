@@ -24,6 +24,8 @@ MP=$ROOT/micropython
 [ -f "$ROOT/runtime/saver.sh" ] && . "$ROOT/runtime/saver.sh"
 command -v m5k_saver_should_draw >/dev/null 2>&1 || m5k_saver_should_draw() { return 0; }
 command -v m5k_saver_settle >/dev/null 2>&1 || m5k_saver_settle() { sleep "${1:-3}"; }
+# 実験: sd/config/netprobe があれば、描き直すたびに Wi-Fi が何秒でつながるかを測ってログに書く（runtime/netwait.sh）
+[ -f "$ROOT/runtime/netwait.sh" ] && . "$ROOT/runtime/netwait.sh"
 RUN=/var/tmp/m5k-clocksaver
 PID=$RUN/pid
 CMD=$RUN/cmd
@@ -147,7 +149,13 @@ loop() {
       fi
     fi
     ask part
+    probe
   done
+}
+
+# 実験用（sd/config/netprobe があるときだけ）。起きている時間が延びるので、AWAKE_MAX で powerd に任せる回が増える
+probe() {
+  [ -f "$ROOT/sd/config/netprobe" ] && command -v m5k_net_probe >/dev/null 2>&1 && M5K_ROOT=$ROOT m5k_net_probe "$LOG"
 }
 
 run() {
@@ -203,6 +211,7 @@ run() {
           AWAKE=0
           WOKE=$now
           ask part
+          probe
           loop
         else
           log "wakeupFromSuspend ignored (now=$now target=${TARGET:-0})"
