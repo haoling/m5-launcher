@@ -25,6 +25,7 @@ PID=$RUN/pid
 CMD=$RUN/cmd
 REPLY=$RUN/reply
 DELAY=${DELAY:-3}   # スクリーンセーバーに入ってから描くまでの秒数（Kindle の絵の後に描く）
+AWAKE_MAX=${AWAKE_MAX:-45}   # 自分で眠らせる間に起きていてよい合計の秒数（powerd のタイマーは 60 秒）
 POWER_STATE=${POWER_STATE:-/sys/power/state}
 
 log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
@@ -82,7 +83,11 @@ wait_until() {
   prev=$(date +%s)
   while :; do
     now=$(date +%s)
-    [ $((now - prev)) -gt 10 ] && POWERD_SLEPT=1
+    if [ $((now - prev)) -gt 10 ]; then
+      POWERD_SLEPT=1
+      AWAKE=0
+      WOKE=$now
+    fi
     [ "$now" -ge "$1" ] && break
     [ "$(state)" = screenSaver ] || return 1
     prev=$now
@@ -94,6 +99,9 @@ wait_until() {
 # スクリーンセーバーの間、描き直しと眠りを繰り返す。人が起こしたら戻る
 # 自分で眠らせるのは、スクリーンセーバーに入ってから一度 powerd が眠らせた後だけ。入ってすぐは Kindle の
 # アプリがまだ切り替えの途中のことがあり、そこで眠らせると起きたときにホーム画面が固まる（12-17 実機）
+# powerd の「起きてから 60 秒で眠る」タイマーは、自分で眠らせている間も起きていた時間だけ進む（10 分ごとなら
+# 25 回ほどで届く、12-18 実機ログ）。届いた瞬間に自分でも眠らせると、二重に眠って目覚ましを使い切り、
+# 起きなくなる。そこで起きていた合計が AWAKE_MAX 秒を超えたら、次の 1 回は powerd に眠らせてタイマーを戻す
 loop() {
   while :; do
     st=$(state)
@@ -104,14 +112,26 @@ loop() {
     target=$(next_time)
     # powerd が眠らせても、この時刻に起きる
     set_alarm "$target"
+    if [ "$POWERD_SLEPT" = 1 ] && [ "$AWAKE" -ge "$AWAKE_MAX" ] && ! charging; then
+      log "awake ${AWAKE}s since powerd slept, let powerd sleep this time"
+      POWERD_SLEPT=0
+    fi
     if charging || [ "$POWERD_SLEPT" != 1 ]; then
       # 充電中は眠らせない（powerd も眠らない）。powerd がまだ一度も眠らせていなければ任せる
       wait_until "$target" || return
     else
       sync
+      st=$(state)
+      if [ "$st" != screenSaver ]; then
+        log "state=$st before suspend, stop"
+        return
+      fi
+      now=$(date +%s)
+      AWAKE=$((AWAKE + now - WOKE + 1))
       out=$( (echo mem >"$POWER_STATE") 2>&1)
       rc=$?
       now=$(date +%s)
+      WOKE=$now
       if [ "$rc" != 0 ]; then
         log "suspend failed rc=$rc $out"
         sleep 5
@@ -135,6 +155,8 @@ run() {
   RPID=
   TARGET=0
   POWERD_SLEPT=0
+  AWAKE=0
+  WOKE=0
   log "=== start"
   [ -z "$CLOCKSAVER_QUIET" ] && ask "toast 時計セイバー: オン"
   IN_SS=0
@@ -168,6 +190,8 @@ run() {
         if [ "$IN_SS" = 1 ] && [ "${TARGET:-0}" -gt 0 ] && [ "$now" -ge $((TARGET - 1)) ] \
           && [ "$(state)" = screenSaver ]; then
           POWERD_SLEPT=1
+          AWAKE=0
+          WOKE=$now
           ask part
           loop
         else
