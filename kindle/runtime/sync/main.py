@@ -5,6 +5,8 @@
 # - 本棚: M5 ランチャー 1 冊だけ（/mnt/us/documents/m5k_home.sh）。アプリはランチャーの中に並ぶ
 #   （名前・並び順などを installed.json に書いておく）。前の版が並べたアプリごと・本ごとの本は消す
 #   消えたアプリは、ファイルを消す（進み具合 sd/ は残す）
+# - ほかの配信元から入ったアプリ（installed.json で "src" のあるもの）は消さない。その中で
+#   "kindle": {"sync": "<ファイル>"} を持つものは、ここから同期の続きとして呼ぶ（sync_addons）
 # - 配信元は /sd/config/kindle.json の {"repo": "https://<user>.github.io/<repo>/"} で変えられる。
 #   環境変数 M5K_REPO があればそちらを使う（sync-run.sh がマージ前の run から同期するときの 1 回だけ）
 # - 環境変数 M5K_NO_WAIT があれば、終わっても触るのを待たずに戻る（SSH から動かすとき）
@@ -387,7 +389,7 @@ def sync_apps(repo):
         state[aid] = keep[aid]
         write_text(STATE, json.dumps(state))
     for aid in list(state):
-        if aid in keep:
+        if aid in keep or state[aid].get("src"):
             continue
         remove_tree(ROOT + "/apps/" + aid)
         log.print("消しました: " + aid)
@@ -395,6 +397,30 @@ def sync_apps(repo):
         write_text(STATE, json.dumps(state))
     sync_shelf()
     return len(keep)
+
+
+def sync_addons():
+    """ほかの配信元から入ったアプリ（installed.json の "src"）のうち、"kindle": {"sync": "<ファイル>"} を持つものの
+    sync(ctx) を順に呼ぶ。ctx はこのファイルの関数など（log・status・Task・plan・run_tasks・fetch・read_json など）。
+    sync は入れたアプリの数を返す。1 つ失敗しても、ほかは続ける。"""
+    for aid, a in list(read_json(STATE, {}).items()):
+        hook = (a.get("kindle") or {}).get("sync")
+        if not a.get("src") or not hook or "/" in hook:
+            continue
+        path = ROOT + "/apps/" + aid + "/" + hook
+        if not exists(path):
+            continue
+        log.print("")
+        log.print(a.get("name") or aid)
+        try:
+            with open(path) as f:
+                code = f.read()
+            g = {"__name__": "sync_" + aid}
+            exec(code, g)
+            n = g["sync"](globals())
+            log.print("%s で入れたアプリは %d 個です。" % (a.get("name") or aid, n))
+        except Exception as e:  # noqa: BLE001
+            log.print("失敗しました: " + str(e))
 
 
 def sync_shelf():
@@ -440,6 +466,7 @@ def main():
         log.print("実行環境: " + ("%d 個のファイルを新しくしました" % n if n else "変わりなし"))
         count = sync_apps(repo)
         log.print("Kindle 向けのアプリは %d 個です。" % count)
+        sync_addons()
         log.print("")
         status.show("終わりました", force=True)
         log.print("終わりました。" + ("" if NO_WAIT else "触ると戻ります。"))
