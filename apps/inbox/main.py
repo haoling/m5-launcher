@@ -51,6 +51,12 @@ HASHES = "/sd/config/inbox_hashes.json"
 
 TITLE = "受け取り箱"
 con = Console(title=TITLE)
+if getattr(M5, "KINDLE", False):
+    # Kindle（Oasis）は画面が細かく、24 ドットの字だと大きすぎて 1 行に少ししか入らないので、ログは 16 ドットの字にする
+    # （見出しと端末 ID はそのまま）
+    con.font = gfx.font(16)
+    con.line_h = gfx.font_h(con.font) + 2
+    con.rows = max(1, (con.h - con.top) // con.line_h)
 
 
 # ---------------------------------------------------------------- ファイル操作
