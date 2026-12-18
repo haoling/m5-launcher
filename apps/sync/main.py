@@ -7,6 +7,10 @@
 # リーダーが /sd/fonts/wanted.json に書いたもの）と、もう入っているものを、microSD の /fonts に取ってくる。
 # ランチャーを更新したときは、終わった後の再起動から新しいランチャーになる。
 #
+# ほかの配信元のアプリ（.sync.json の無い /sd/apps/<id>）のうち、app.json に "sync": "<ファイル>" を
+# 持つものは、同期の続きとして呼ぶ（sync_addons）。非公開のアプリ同期などが、タイルを増やさずに
+# この同期の中で自分の配信元のアプリを入れるための口（Kindle の同期の "kindle": {"sync": …} と同じ考え）。
+#
 # 設定ファイル（microSD）:
 #   /sd/config/wifi.json      {"ssid": "...", "password": "..."}
 #                              複数なら {"networks": [{"ssid": ..., "password": ...}, ...]}
@@ -26,6 +30,8 @@ import struct
 import time
 
 import binascii
+import sys
+
 import launcher
 from launcher.console import Console
 
@@ -349,6 +355,43 @@ def sync_fonts(base):
     con.print("共通フォント: 取得 %d" % got if got else "共通フォントは最新です")
 
 
+def sync_addons(debug):
+    """ほかの配信元のアプリ（.sync.json の無いもの）のうち、app.json に "sync": "<ファイル>" を持つものの
+    sync(ctx) を順に呼ぶ。<ファイル> はアプリのディレクトリの .py（.mpy でもよい）。
+    ctx はこの同期の道具（con・debug・device と、ファイル操作・ネットワークの関数）。Wi-Fi はつないである。
+    sync は入れたアプリの数を返す（返さなくてもよい）。1 つ失敗しても、ほかは続ける。"""
+    ctx = {"con": con, "debug": debug, "device": launcher.device(), "exists": exists, "is_dir": is_dir,
+           "makedirs": makedirs, "rmtree": rmtree, "load_json": load_json, "save_json": save_json,
+           "connect_wifi": connect_wifi}
+    for name in sorted(os.listdir(SD_APPS)):
+        d = SD_APPS + "/" + name
+        if name.startswith(".") or exists(d + "/" + STATE):
+            continue
+        meta = load_json(d + "/app.json")
+        hook = meta.get("sync") if isinstance(meta, dict) else None
+        if not isinstance(hook, str) or "/" in hook or not (hook.endswith(".py") or hook.endswith(".mpy")):
+            continue
+        mod = hook.rsplit(".", 1)[0]
+        if not exists(d + "/" + hook) and not exists(d + "/" + mod + ".mpy"):
+            continue
+        title = meta.get("name") or name
+        con.print("")
+        con.print(title + "…")
+        old = set(sys.modules)
+        sys.path.insert(0, d)
+        try:
+            n = __import__(mod).sync(ctx)
+            if isinstance(n, int):
+                con.print("%s: 全 %d" % (title, n))
+        except Exception as e:  # noqa: BLE001
+            con.print("失敗 " + title + ": " + str(e))
+        finally:
+            sys.path.remove(d)
+            for k in list(sys.modules):  # 次のアプリと名前が重なっても困らないように
+                if k not in old:
+                    del sys.modules[k]
+
+
 def main():
     sd = is_dir("/sd")
     conf = load_json("/sd/config/launcher.json", {}) or {}
@@ -404,6 +447,8 @@ def main():
 
     con.print("")
     con.print("完了: 更新 %d / 削除 %d / 全 %d" % (updated, removed, len(apps)))
+
+    sync_addons(debug)
 
 
 try:
