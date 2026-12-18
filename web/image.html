@@ -41,6 +41,7 @@
         <ul class="muted">
           <li>端末（M5GFX）はプログレッシブ JPEG を描けないので、必ずベースラインで書き出します。色の成分は持たない 1 成分のグレー JPEG なので、カラーの JPEG より小さく、端末での表示も速くなります。</li>
           <li>M5Paper の電源を切るときの画面（<code>/config/shutdown.jpg</code>）は、縦 540×960 で作ってください。</li>
+          <li>Kindle Oasis の画像セイバー（<code>m5kindle/sd/saver/</code>）に置く画像は、Kindle Oasis（縦 1264×1680、画面の細かさそのまま）で作るといちばんきれいです。</li>
         </ul>
       </div>
     </details>
@@ -54,6 +55,7 @@
         <div class="ctrl chips">
           <label class="chip"><input type="radio" name="dev" value="paper" checked> M5Paper <small>540×960</small></label>
           <label class="chip"><input type="radio" name="dev" value="core2"> M5Core2 <small>320×240</small></label>
+          <label class="chip"><input type="radio" name="dev" value="oasis"> Kindle Oasis <small>1264×1680</small></label>
           <label class="chip"><input type="radio" name="dev" value="custom"> 指定する</label>
           <span id="customBox" hidden><input type="number" id="cw" min="8" max="4096" value="960"> × <input type="number" id="ch" min="8" max="4096" value="540"></span>
         </div>
@@ -141,7 +143,7 @@
   import { loadDevices, sendFile } from "./inbox.js";
 
   const $ = (id) => document.getElementById(id);
-  const SIZES = { paper: [540, 960], core2: [320, 240] };
+  const SIZES = { paper: [540, 960], core2: [320, 240], oasis: [1264, 1680] };
   const items = []; // { file, bmp, name, rot, zoom, cx, cy, thumb }
   let cur = null;
 

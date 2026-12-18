@@ -134,6 +134,17 @@ Kindle を再起動すると止まる（システムのファイルは書き換�
 - 天気（スマホの Gadgetbridge 経由）は使わない
 - 試し方: `kindle/experiments/sleepclock-probe.sh`（方式を決めたときの実験）
 
+## 画像セイバー（スリープ画面に画像をランダムに）
+
+ランチャーの「画像セイバー」を触るとオン・オフが切り替わる（タイルに「オン」「オフ」が出る）。オンの間、スリープ（スクリーンセーバー）に入るたびに
+`m5kindle/sd/saver/` の画像（JPEG・PNG・BMP、フォルダの直下だけ）から 1 枚をランダムに選んで画面いっぱいに出す（縦横比はそのまま、余りは白。前回と同じものは続けて出さない）。
+時計セイバーとは排他で、片方をオンにするともう片方は止まる。時計と違って途中で起きて描き直さず、電池の表示もない（描いたら眠るのは Kindle に任せる）。
+ランチャーが動いていないとき（Kindle 本来の画面から眠ったとき）は描かない（`runtime/saver.sh` の判定。時計セイバーと共通）。Kindle を再起動すると止まる。
+
+- `picsaver.sh`: powerd の `goingToScreenSaver` を待ち、Kindle が自分のスリープ画面を描き終わるのを待ってから `runtime/picsaver.py` を起動して 1 枚描く。ログは `m5kindle/picsaver.log`。SSH から `sh picsaver.sh show` で今すぐ 1 枚描ける
+- `runtime/picsaver.py`: JPEG は libjpeg（マンガと同じ `_lcd.jpg_load`）で画面の細かさ（1260x1680）のまま描く。PNG・BMP は 720x960 の座標で描くので少し粗い（写真は JPEG がおすすめ）。読めない画像は飛ばして別のものを試す
+- 前に出した画像の名前は `sd/config/picsaver.last`
+
 ## リモート接続（外から SSH）
 
 Kindle を家以外の Wi-Fi（会社など）につないだまま、外から SSH で入れるようにする。Kindle から Cloudflare へ外向きにトンネルを張る（`runtime/remote.sh`、cloudflared の arm 版）。

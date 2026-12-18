@@ -48,6 +48,19 @@ cf_pids() { pidof cloudflared 2>/dev/null; }
 
 running() { [ -n "$(cf_pids)" ]; }
 
+# cloudflared が動き出す・止まるのを待つ（最大 $2 秒）。M5 ランチャーは戻ってすぐ pidof でオン・オフを見るので、
+# 起動の直後（setsid の fork・exec の途中）や TERM の直後（--grace-period の間）に見られて、
+# 「オン／オフにできませんでした」と出ていた
+wait_cf() {
+  i=0
+  while [ "$i" -lt $(($2 * 10)) ]; do
+    if [ "$1" = up ]; then running && return 0; else running || return 0; fi
+    usleep 100000 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # 端末から切り離して裏で動かす（setsid が無ければ nohup）
 bg() {
   if command -v setsid >/dev/null 2>&1; then setsid "$@"; else nohup "$@"; fi
@@ -182,6 +195,7 @@ start() {
   TUNNEL_TOKEN=$(cat "$TOKEN") bg "$BIN" tunnel --no-autoupdate --protocol http2 --grace-period 1s \
     --loglevel info --logfile "$LOG" run >/dev/null 2>&1 &
   echo $! >"$PID"
+  wait_cf up 15 || log "cloudflared did not start"
   hours=${REMOTE_HOURS:-$(cat "$HOURS_FILE" 2>/dev/null)}
   hours=${hours:-3}
   # タイマーは自分の pid を書く（setsid が fork しても止められるように）。時間が来たら自分が stop になる。
@@ -201,6 +215,12 @@ stop() {
   [ -f "$TIMER" ] && [ "$(cat "$TIMER")" != "$$" ] && kill "$(cat "$TIMER")" 2>/dev/null
   p=$(cf_pids)
   [ -n "$p" ] && kill $p 2>/dev/null
+  # 5 秒たっても残っていたら KILL
+  if ! wait_cf down 5; then
+    p=$(cf_pids)
+    [ -n "$p" ] && kill -9 $p 2>/dev/null
+    wait_cf down 2
+  fi
   stop_sshd
   rm -rf "$RUN"
   no_sleep 0
