@@ -20,6 +20,10 @@ LOG=$ROOT/clocksaver.log
 # 同期で micropython やこのスクリプトが置き換えられても落ちないよう、/var/tmp の写しから動かす（runtime/mp.sh）
 MP=$ROOT/micropython
 [ -f "$ROOT/runtime/mp.sh" ] && . "$ROOT/runtime/mp.sh"
+# ランチャーが動いているときだけ描く・Kindle のスリープ画面を待つ（runtime/saver.sh、画像セイバーと共通）
+[ -f "$ROOT/runtime/saver.sh" ] && . "$ROOT/runtime/saver.sh"
+command -v m5k_saver_should_draw >/dev/null 2>&1 || m5k_saver_should_draw() { return 0; }
+command -v m5k_saver_settle >/dev/null 2>&1 || m5k_saver_settle() { sleep "${1:-3}"; }
 RUN=/var/tmp/m5k-clocksaver
 PID=$RUN/pid
 CMD=$RUN/cmd
@@ -168,9 +172,15 @@ run() {
   while read -r ev args; do
     case "$ev" in
       goingToScreenSaver)
-        IN_SS=1
         POWERD_SLEPT=0
-        sleep "$DELAY"
+        if ! m5k_saver_should_draw; then
+          # M5 ランチャーを使っていないとき（Kindle 本来の画面から眠った）は Kindle に任せる
+          IN_SS=0
+          log "goingToScreenSaver: launcher not running, leave it to Kindle"
+          continue
+        fi
+        IN_SS=1
+        m5k_saver_settle "$DELAY"
         # 待つ間に人が起こしていたら描かない（ホーム画面の上に時計が残る）
         if [ "$(state)" = screenSaver ]; then
           ask full

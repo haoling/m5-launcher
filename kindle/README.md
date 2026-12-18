@@ -126,6 +126,7 @@ DejaVu は近い大きさのものを伸び縮みさせて使う。
 Kindle を再起動すると止まる（システムのファイルは書き換えない）。描くのは M5Paper の時計アプリ（`apps/clock`）の `clock_face` で、設定（`sd/config/clock.json`）と配置（`sd/config/clock_layouts.json`）も M5Paper と同じ形。
 
 - `clocksaver.sh`: powerd のイベントを待ち、スクリーンセーバーに入ったら時計を描く。描いたらすぐ、次に描き直す時刻を RTC の `wakealarm`（rtc0・rtc1）に書いて自分で眠らせる（`echo mem > /sys/power/state`）。予定より前に起きたら電源ボタンとみなして Kindle に任せる。充電中は眠らせずに待つ。ログは `m5kindle/clocksaver.log`
+- 描くのは M5 ランチャー（かアプリ。`run.sh`）が動いているときだけ。Kindle 本来の画面（ホーム・本）から眠ったときは、Kindle のスリープ画面（本の表紙など）に任せる。描く前に、Kindle が自分のスリープ画面を描き終わる（`/dev/fb0` が変わらなくなる）のを待つ。どちらも `runtime/saver.sh`（画像セイバーと共通）
 - `runtime/clocksaver.py`: 常駐して描く係（FIFO で命令を受ける）。画面は Oasis の比率に合わせて 720x960（`M5K_LOGICAL`、1260x1680 に 1.75 倍）、入力は開かない（`M5K_NOINPUT`）
 - 配置: 内蔵の配置は 540x960 で書いてあり、書き出すときに短い辺の向きだけ伸ばす（`clock_layouts._fit`）。余白が広すぎる 6 つ（標準・日付が上・大きく・横向き・横向き・日付が左・横向き・大きく）は文字盤を大きくした置き方にする（`clock_layouts.WIDE`）
 - 言葉の字体: `tools/make_clock_fonts.py --scale 1.75 --out <kindle-fonts>/clock` で Kindle の細かさに作ったもの（`fonts/clock/`）。無ければアプリの字体を拡大して描く
