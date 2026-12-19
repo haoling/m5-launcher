@@ -119,7 +119,7 @@ if mkfifo "$FIFO"; then
     echo "$(cut -d' ' -f1 /proc/uptime) powerd $ev" >>/var/tmp/m5k-wake.log
     case "$ev" in
       goingToScreenSaver) : >"$SAVER" ;;
-      outOfScreenSaver) rm -f "$SAVER"; date +%s >"$WAKE" ;;
+      outOfScreenSaver) date +%s >"$WAKE"; rm -f "$SAVER" ;;  # 先に WAKE（入力を捨てる間を途切れさせない）
     esac
   done <"$FIFO") &
 fi
