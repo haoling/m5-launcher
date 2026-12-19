@@ -539,6 +539,12 @@ def in_saver():
         return False
 
 
+def _asleep():
+    """入力を捨てる間か。スリープ（セイバー）の画面の間と、起きて画面を出し直すまで。
+    この間のボタン・タッチをアプリに渡すと、セイバーの絵の上でページがめくれたりする（バックライトは消えたまま）。"""
+    return in_saver() or _wake_at is not None
+
+
 def redraw():
     """画面全体（左右の余白も）を出し直す。"""
     if SIM:
@@ -638,17 +644,20 @@ def update():
             raise SystemExit("M5K_SIM: no more taps")
         return
     _check_orientation()
+    drop = _asleep()
     while True:
         ev = kindle.ev_read(_keys_fd, 0)
         if ev is None:
             break
         t, c, v = ev
-        if t == EV_KEY and v == 1 and _key(c) is not None:
+        if not drop and t == EV_KEY and v == 1 and _key(c) is not None:
             _key(c)._pressed = True
     while True:
         ev = kindle.ev_read(_touch_fd, 0)
         if ev is None:
             break
+        if drop:
+            continue
         t, c, v = ev
         if t == EV_ABS and c == ABS_MT_POSITION_X:
             _raw_x = v
@@ -675,10 +684,14 @@ def wait_input(ms, step=10):
         _check_orientation()  # 待っている間にさかさまにされても、すぐ回す
         ev = kindle.ev_read(_touch_fd, min(step, max(1, time.ticks_diff(end_t, time.ticks_ms()))))
         if ev is not None:
+            if _asleep():
+                continue  # スリープ中のタッチは捨てて待ち続ける
             _push_back(_touch_fd, ev)
             return
         ev = kindle.ev_read(_keys_fd, 0)
         if ev is not None:
+            if _asleep():
+                continue
             _push_back(_keys_fd, ev)
             return
 
