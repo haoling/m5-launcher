@@ -99,6 +99,17 @@ sh /mnt/us/m5kindle/sync-run.sh 12345678     # その run のビルドを入れ�
 sh /mnt/us/m5kindle/sync-run.sh main         # いつもの配信元（Pages）に戻す
 ```
 
+PC や踏み台からは、PR 番号でも入れられます（`tools/kindle-push.sh`。SSH で上の `sync-run.sh` を呼ぶだけ。PR 番号から run ID を調べるのに `gh` を使います）。
+
+```sh
+tools/kindle-push.sh 194                 # PR の先頭のコミットのビルド（終わっていない・失敗していれば止まる）
+tools/kindle-push.sh -H colorsoft 194    # SSH の宛先（既定 kindle）
+tools/kindle-push.sh 12345678901         # run ID（PR か run の URL でもよい）
+tools/kindle-push.sh main                # いつもの配信元（Pages）に戻す。引数なしは run の一覧
+```
+
+非公開のアプリは、非公開リポジトリの `tools/kindle-push.sh`（同じ使い方）で入れます。
+
 - CI はどの run（PR も）でも、Kindle の実行環境を artifact `kindle-sync`、アプリを `site-sync` に入れて 14 日残します。artifact はトークンが無いと取れないので、受け取り箱の Worker が中継します（`/api/runs/<run ID>/kindle/…`・`/api/runs/<run ID>/apps/…`。M5Paper のアプリ同期と同じ仕組み）
 - 中身はランチャーの「アプリの同期」と同じで、実行環境（`micropython`・`runtime/` など）もその run の版になります。画面にも出て、終わっても触るのを待たずに戻ります
 - 切り替えはその 1 回だけです。ランチャーの「アプリの同期」を開くと、いつもの配信元（Pages）の版に戻ります
