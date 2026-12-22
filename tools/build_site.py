@@ -17,6 +17,8 @@
   kindle/files.txt          Kindle の実行環境（/mnt/us/m5kindle/）の一覧。1 行に「sha256 大きさ パス」
   kindle/...                その中身（--kindle-bin の micropython、run.sh、runtime/、--kindle-fonts の fonts/）と
                             install.sh（初回用）
+  kpm/manifest.json         KPM（Kindle Package Manager）の配布元。manifest.v2.json も同じ中身（kindle/kpm/）
+  kpm/packages/...          そのパッケージ（.kpkg）
 
 使い方:
   python3 tools/build_site.py --firmware-dir build/firmware --fonts-dir build/shared-fonts --out _site
@@ -277,9 +279,51 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
         lines.append(f"{sha256(src)} {src.stat().st_size} {rel}")
     (dest / "files.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     shutil.copy2(k / "install.sh", dest / "install.sh")
-    # Kindle のブラウザで落として本棚から開く、Wi-Fi の SSH を通すスクリプトレット（Colorsoft など）
-    shutil.copy2(k / "colorsoft" / "ssh-wifi.sh", dest / "ssh-wifi.sh")
     print(f"kindle: {len(lines)} files")
+
+
+# KPM のパッケージ（kindle/kpm/<id>/ の中身を、manifest.json を足して .kpkg にする）。版は入れ方を変えたときだけ上げる
+KPM_PACKAGES = {
+    "m5launcher": {"name": "M5 Launcher", "author": "haoling", "version": [1, 0, 0],
+                   "description": "M5 ランチャーの実行環境を入れて、本棚に「M5 ランチャー」を置く（アプリはランチャーの「アプリの同期」で入れる）"},
+}
+
+
+def build_kpm(out):
+    """KPM の配布元（manifest v2）を kpm/ に並べる。.kpkg は manifest.json とファイルを根に置いた tar.gz（KPM の kpm-helper.py と同じ）。"""
+    import gzip
+    import io
+    import tarfile
+    dest = out / "kpm"
+    packages = {}
+    for pid, meta in KPM_PACKAGES.items():
+        src = ROOT / "kindle" / "kpm" / pid
+        manifest = {"manifest_version": 2, "id": pid, "name": meta["name"], "author": meta["author"],
+                    "description": meta["description"], "version": meta["version"], "dependencies": [],
+                    "supported_platforms": ["kindlehf"]}
+        ver = ".".join(str(v) for v in meta["version"])
+        rel = f"packages/{pid}/artifacts/{pid}_{ver}_kindlehf.kpkg"
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            def add(name, data, mode):
+                info = tarfile.TarInfo(name)
+                info.size, info.mode, info.mtime = len(data), mode, 0
+                tar.addfile(info, io.BytesIO(data))
+            add("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode(), 0o644)
+            for p in sorted(src.iterdir()):
+                if p.is_file():
+                    add(p.name, p.read_bytes(), 0o755 if p.suffix == ".sh" else 0o644)
+        (dest / rel).write_bytes(gzip.compress(buf.getvalue(), mtime=0))
+        packages[pid] = {"name": meta["name"], "author": meta["author"], "description": meta["description"],
+                         "artifacts": [{"url": rel, "version": meta["version"], "dependencies": [],
+                                        "supported_platforms": ["kindlehf"]}]}
+    repo = {"manifest_version": 2, "id": "haoling-m5", "name": "M5 Launcher",
+            "description": "M5 ランチャー（haoling/m5-launcher）", "packages": packages}
+    text = json.dumps(repo, ensure_ascii=False)
+    for name in ("manifest.json", "manifest.v2.json"):
+        (dest / name).write_text(text, encoding="utf-8")
+    print(f"kpm: {len(packages)} packages")
 
 
 def build_fonts(out, fonts_dir):
@@ -317,6 +361,7 @@ def main():
     build_fonts(out, Path(args.fonts_dir) if args.fonts_dir else None)
     build_kindle(out, Path(args.kindle_bin) if args.kindle_bin else None,
                  Path(args.kindle_fonts) if args.kindle_fonts else None)
+    build_kpm(out)
 
 
 if __name__ == "__main__":
