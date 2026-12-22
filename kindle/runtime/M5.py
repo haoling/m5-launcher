@@ -520,6 +520,22 @@ def begin():
     _touch_tf = _touch_transform(_scale)
 
 
+def screen_size():
+    """画面のドット数と細かさ（幅, 高さ, dpi）。dpi は FBInk が機種から決めた値で、分からなければ 300 とする
+    （Oasis・Colorsoft は 300）。試験（M5K_SIM=1）では M5K_SCREEN="1264x1680@300" で変えられる。"""
+    if SIM:
+        v = os.getenv("M5K_SCREEN") or "1264x1680@300"
+        wh, dpi = v.split("@") if "@" in v else (v, "300")
+        w, h = wh.split("x")
+        return int(w), int(h), int(dpi) or 300
+    w, h = kindle.fb_open()
+    try:
+        dpi = kindle.fb_dpi()  # 古い実行ファイルには無い
+    except AttributeError:
+        dpi = 0
+    return w, h, dpi or 300
+
+
 def end():
     global _touch_fd, _keys_fd
     for fd in (_touch_fd, _keys_fd):
