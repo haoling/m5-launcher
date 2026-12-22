@@ -87,6 +87,15 @@ static mp_obj_t k_fb_close(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(k_fb_close_obj, k_fb_close);
 
+// 画面の細かさ（dpi）。FBInk が機種から決めた値（Oasis・Colorsoft は 300）。分からなければ 0
+static mp_obj_t k_fb_dpi(void) {
+    check_open();
+    FBInkState st;
+    fbink_get_state(&cfg, &st);
+    return mp_obj_new_int(st.screen_dpi);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(k_fb_dpi_obj, k_fb_dpi);
+
 static mp_obj_t k_fb_clear(size_t n_args, const mp_obj_t *args) {
     check_open();
     FBInkConfig c = cfg;
@@ -209,6 +218,7 @@ static const mp_rom_map_elem_t kindle_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_kindle)},
     {MP_ROM_QSTR(MP_QSTR_fb_open), MP_ROM_PTR(&k_fb_open_obj)},
     {MP_ROM_QSTR(MP_QSTR_fb_close), MP_ROM_PTR(&k_fb_close_obj)},
+    {MP_ROM_QSTR(MP_QSTR_fb_dpi), MP_ROM_PTR(&k_fb_dpi_obj)},
     {MP_ROM_QSTR(MP_QSTR_fb_clear), MP_ROM_PTR(&k_fb_clear_obj)},
     {MP_ROM_QSTR(MP_QSTR_fb_print), MP_ROM_PTR(&k_fb_print_obj)},
     {MP_ROM_QSTR(MP_QSTR_fb_blit), MP_ROM_PTR(&k_fb_blit_obj)},

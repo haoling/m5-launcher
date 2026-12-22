@@ -6,13 +6,13 @@
 #   ┌──────────────────────────────────────┐
 #   │ 16:05 Wi-Fi ▂▄▆  87%   [Kindle に戻る] │ ← ヘッダー（時刻・通信とアンテナ・電池。1 分ごとに描き直す）
 #   ├──────────────────────────────────────┤
-#   │ ┌────┐ ┌────┐ ┌────┐ ┌────┐          │
-#   │ │icon│ │icon│ │icon│ │icon│          │ ← 4 x 4 のタイル。触ると起動
-#   │ │名前│ │名前│ │名前│ │名前│          │   リモート接続は触るとオン・オフ。時計セイバーは設定画面
-#   │ └────┘ └────┘ └────┘ └────┘          │
+#   │ ┌──┐┌──┐┌──┐┌──┐┌──┐┌──┐            │
+#   │ │ic││ic││ic││ic││ic││ic│            │ ← タイル（Oasis は 6 x 6。画面の物理的な大きさで変わる）。触ると起動
+#   │ │名││名││名││名││名││名│            │   リモート接続は触るとオン・オフ。時計セイバーは設定画面
+#   │ └──┘└──┘└──┘└──┘└──┘└──┘            │
 #   │   ...                                 │
 #   ├──────────────────────────────────────┤
-#   │ [◀ 前へ]      1/2      [次へ ▶]       │ ← 16 個より多いときだけ。ページ送りボタンでも
+#   │ [◀ 前へ]      1/2      [次へ ▶]       │ ← 1 ページに入りきらないときだけ。ページ送りボタンでも
 #   └──────────────────────────────────────┘
 #
 # 画面は Oasis の比率に合わせて 720x960（1.75 倍で 1260x1680）。アプリは今までどおり 540x960 で動かす。
@@ -48,11 +48,25 @@ APP_W, APP_H = 540, 960
 BLACK, WHITE, GRAY, LIGHT = 0x000000, 0xFFFFFF, 0x888888, 0xCCCCCC
 
 HEADER_H = 80
-COLS, ROWS = 4, 4
-PER_PAGE = COLS * ROWS
-TILE_W = W // COLS  # 180
 FOOTER_H = 100
-ICON = 120
+# タイルの大きさは画面の物理的な大きさ（ドット数 ÷ dpi）から決める。幅およそ 0.7 インチ（18mm）、高さはその 1.22 倍。
+# Oasis・Colorsoft（幅 4.2 インチ）は 6 x 6、もっと大きい画面なら列が増え、小さい画面なら減る。
+TILE_INCH = 0.7
+TILE_ASPECT = 1.22
+
+
+def grid_layout(screen):
+    """(列, 行, タイルの幅, アイコンの大きさ, 名前の字の大きさ)。screen は M5.screen_size() の (幅, 高さ, dpi)。"""
+    fw, fh, dpi = screen
+    cols = max(3, min(10, int(fw / dpi / TILE_INCH + 0.5)))
+    tile_w = W // cols
+    rows = max(3, min(10, int((H - HEADER_H) / (tile_w * TILE_ASPECT) + 0.5)))
+    icon = tile_w * 3 // 5  # 6 列なら 72（128 の絵が 1.75 倍の画面でほぼ等倍の 126 ドットになる）
+    return cols, rows, tile_w, icon, (12 if tile_w < 100 else 16 if tile_w < 160 else 24)
+
+
+COLS, ROWS, TILE_W, ICON, NAME_FONT = grid_layout(M5.screen_size())
+PER_PAGE = COLS * ROWS
 BTN_H = 60
 # 行の間隔に足す分。Kindle のなめらかな字（Noto）は、fontHeight（元の efont の 24 ドット）より背が高い
 LINE_GAP = 12
@@ -254,17 +268,17 @@ class Home:
         lcd.fillRect(x + 4, y + 4, w - 8, h - 8, bg)
         if it is None:
             return
-        f = gfx.font(gfx.LARGE)
+        f = gfx.font(NAME_FONT)
         lcd.setFont(f)
         fh = gfx.font_h(f)
-        lh = fh + LINE_GAP
+        lh = fh + LINE_GAP * NAME_FONT // 24
         state = item_state(it)
-        lines = gfx.wrap(it["name"], w - 16)
+        lines = gfx.wrap(it["name"], w - 12)
         if state is not None:
             lines = lines[:1] + ["オン" if state else "オフ"]
         elif len(lines) > 2:
-            lines = [lines[0], gfx.fit("".join(lines[1:]), w - 16)]
-        top = y + (h - ICON - 10 - len(lines) * lh) // 2
+            lines = [lines[0], gfx.fit("".join(lines[1:]), w - 12)]
+        top = y + (h - ICON - 8 - 2 * lh) // 2  # 名前が 1 行でも 2 行でも、アイコンの高さをそろえる
         ix = x + (w - ICON) // 2
         data = self.icon(it["icon"]) if it["icon"] else None
         drawn = False
@@ -275,16 +289,16 @@ class Home:
             except Exception as e:  # noqa: BLE001
                 print("icon:", it["icon"], e)
         if not drawn:
-            lcd.fillRoundRect(ix, top, ICON, ICON, 16, fg)
+            lcd.fillRoundRect(ix, top, ICON, ICON, 12, fg)
             lcd.setTextColor(bg, fg)
             lcd.setTextSize(2)
             lcd.drawCenterString(it["name"][:1], ix + ICON // 2, top + ICON // 2 - fh)
             lcd.setTextSize(1)
-        ty = top + ICON + 10
+        ty = top + ICON + 8
         for i, line in enumerate(lines):
             if state is not None and i == len(lines) - 1:
                 # オン・オフは反転した札にする
-                tw = lcd.textWidth(line) + 48
+                tw = lcd.textWidth(line) + 32
                 lcd.fillRoundRect(x + (w - tw) // 2, ty - 2, tw, lh, lh // 2, fg if state else bg)
                 if not state:
                     lcd.drawRoundRect(x + (w - tw) // 2, ty - 2, tw, lh, lh // 2, fg)
