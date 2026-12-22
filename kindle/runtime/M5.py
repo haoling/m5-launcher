@@ -799,5 +799,6 @@ def snapshot(path):
     """今のスプライト（Kindle の画面の細かさ）を PGM で書く（試験用）。"""
     w, h, data = _lcd.snapshot()
     with open(path, "wb") as f:
-        f.write(b"P5 %d %d 255\n" % (w, h))
+        # カラーの画面（M5K_COLOR=1 の試験も）は RGB なので PPM（P6）、ふだんは PGM（P5）
+        f.write(b"P%d %d %d 255\n" % (6 if len(data) == w * h * 3 else 5, w, h))
         f.write(data)
