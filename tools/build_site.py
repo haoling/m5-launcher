@@ -277,6 +277,8 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
         lines.append(f"{sha256(src)} {src.stat().st_size} {rel}")
     (dest / "files.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     shutil.copy2(k / "install.sh", dest / "install.sh")
+    # Kindle のブラウザで落として本棚から開く、Wi-Fi の SSH を通すスクリプトレット（Colorsoft など）
+    shutil.copy2(k / "colorsoft" / "ssh-wifi.sh", dest / "ssh-wifi.sh")
     print(f"kindle: {len(lines)} files")
 
 
