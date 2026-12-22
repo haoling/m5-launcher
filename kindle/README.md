@@ -35,6 +35,9 @@ ssh root@<Kindle の IP> sh /mnt/us/m5kindle/run.sh
   - startWrite〜endWrite の外で描いたものは、次の `M5.update()` でまとめて出す
   - `gfx.epd_mode` の quality / text / fast / fastest は、FBInk の GC16 / GL16 / DU / A2 になる
 - 入力: タッチ（event9）と、ページ送りボタン（上にある方 = BtnA = 前、下 = BtnC = 次。Oasis は上が KEY_PAGEDOWN）。BtnB（ダイヤルの押し込み）は無い
+- 入力の場所は `/proc/bus/input/devices` から探す（タッチ = ABS_MT_POSITION_X を持つもの、ページ送り = 仮想でないもので KEY_PAGEUP/DOWN を持つもの）。
+  Oasis はタッチ event9（cyttsp5_mt）・ボタン event4、Colorsoft（FW 5.20）はタッチ event1（pt_mt）でボタン無し（タッチだけで動かす）。
+  タッチの向きがずれる機種は `sd/config/input.json` に `{"touch": "swap,invx,invy"}`（要るものだけ）。環境変数 `M5K_TOUCH`・`M5K_KEYS` で決め打ちもできる
 - `launcher.gfx` は M5Paper と同じファイル（`device/launcher/gfx.py`）をそのまま入れる。`home()`・`power_off()` は「アプリを終えて Kindle に戻る」
 - `/sd/...` は `/mnt/us/m5kindle/sd/...` に読み替える（`runtime/os.py` と `run_app.py`）
 

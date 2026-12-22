@@ -3,7 +3,7 @@
 # 画面: _lcd（M5GFX のスプライト 540x960）に描き、まとめて Kindle の画面へ拡大して出す。
 #   startWrite〜endWrite の外で描いたものは、次の M5.update()（入力待ちの度に呼ばれる）で出す。
 #   M5Paper は描くたびに出すが、Kindle では 1 回にまとめた方が速くちらつかない。
-# 入力: タッチ（M5.Touch）と、ページ送りボタン（BtnA = 前 / BtnC = 次。BtnB は無い）。
+# 入力: タッチ（M5.Touch）と、ページ送りボタン（BtnA = 前 / BtnC = 次。BtnB は無い。Colorsoft などボタンの無い機種はタッチだけ）。
 # さかさまに持つと（傾きセンサー）、画面を 180 度回し、ボタンとタッチも合わせる（_check_orientation）。
 #
 # 環境変数 M5K_SIM=1 で、画面と入力の無い PC（qemu）でも動く（試験用。M5K_TAPS="x,y;w5;x,y" で順に触り（w<秒> はその間触らない）、
@@ -27,8 +27,55 @@ EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 47, 53, 54, 57
 BTN_TOUCH = 330
 KEY_PAGEUP, KEY_PAGEDOWN = 104, 109
-TOUCH_DEV = os.getenv("M5K_TOUCH") or "/dev/input/event9"
-KEYS_DEV = os.getenv("M5K_KEYS") or "/dev/input/event4"
+# 入力の場所は機種で違う（Oasis: タッチ event9 cyttsp5_mt・ページ送り event4 gpio-keys、Colorsoft: タッチ event1 pt_mt・
+# ページ送り無し）。/proc/bus/input/devices から探す（_find_inputs）。環境変数で決め打ちもできる
+TOUCH_DEV = os.getenv("M5K_TOUCH")
+KEYS_DEV = os.getenv("M5K_KEYS")
+# タッチの向きの補正。sd/config/input.json の {"touch": "swap,invx,invy"}（使うものだけ、カンマ区切り）。
+# 無ければ、タッチの X の幅が Y より広いとき（横向きの座標のパネル）だけ swap にする
+INPUT_CONF = (__file__.rsplit("/", 2)[0] if __file__.count("/") >= 2 else "..") + "/sd/config/input.json"
+
+
+def _bits_has(words, bit):
+    """/proc/bus/input/devices の「B: KEY=…」（上位の語から並ぶ 16 進）に bit が立っているか。"""
+    try:
+        vals = [int(w, 16) for w in words.split()]
+    except ValueError:
+        return False
+    vals.reverse()  # vals[0] が 0 ビット目からの語
+    # 語の幅は long（armhf は 32 ビット）。64 ビットの機種でも 16 進の桁数で見分ける
+    width = 64 if any(len(w) > 8 for w in words.split()) else 32
+    i = bit // width
+    return i < len(vals) and (vals[i] >> (bit % width)) & 1 == 1
+
+
+def _find_inputs():
+    """(タッチ, ページ送りボタン) の /dev/input/eventN を探す。ボタンの無い機種は None。"""
+    touch = keys = None
+    try:
+        with open("/proc/bus/input/devices") as f:
+            blocks = f.read().split("\n\n")
+    except OSError:
+        return "/dev/input/event9", "/dev/input/event4"
+    for b in blocks:
+        info = {}
+        for line in b.split("\n"):
+            if len(line) > 3 and line[1] == ":":
+                k, _, v = line[3:].partition("=")
+                info[line[0] + k] = v.strip().strip('"')
+        ev = [h for h in info.get("HHandlers", "").split() if h.startswith("event")]
+        if not ev:
+            continue
+        dev = "/dev/input/" + ev[0]
+        # タッチ: ABS_MT_POSITION_X（53）を持つもの
+        if touch is None and _bits_has(info.get("BABS", ""), ABS_MT_POSITION_X):
+            touch = dev
+        # ページ送り: 本物のボタン（仮想のキーボード kindle-input-pt などは除く）で KEY_PAGEUP / KEY_PAGEDOWN を持つもの。
+        # 電源ボタンだけのもの（Colorsoft の bd71828-pwrkey）は取らない（専有すると眠れなくなる）
+        if keys is None and "virtual" not in info.get("SSysfs", "") and \
+                (_bits_has(info.get("BKEY", ""), KEY_PAGEUP) or _bits_has(info.get("BKEY", ""), KEY_PAGEDOWN)):
+            keys = dev
+    return touch or "/dev/input/event9", keys
 
 
 class _Fonts:
@@ -385,6 +432,7 @@ _touch_fd = _keys_fd = None
 _raw_x = _raw_y = 0
 _raw_down = False
 _scale = None  # タッチの座標 → 画面の座標
+_touch_tf = ()  # タッチの向きの補正（_touch_transform）
 _sim_taps = []
 _shot_n = 0
 _sim_idle = 0
@@ -417,7 +465,7 @@ def set_logical(w, h):
 
 
 def begin():
-    global _touch_fd, _keys_fd, _scale, _sim_taps, _begun
+    global _touch_fd, _keys_fd, _scale, _touch_tf, _sim_taps, _begun
     _begun = True
     if SIM:
         w, h = 1264, 1680
@@ -448,14 +496,21 @@ def begin():
                 x, y = p.split(",")
                 _sim_taps.append((int(x), int(y)))
         return
-    _touch_fd = _open_input(TOUCH_DEV)
-    _keys_fd = _open_input(KEYS_DEV)
+    touch_dev, keys_dev = TOUCH_DEV, KEYS_DEV
+    if not touch_dev:
+        touch_dev, found_keys = _find_inputs()
+        if not keys_dev:
+            keys_dev = found_keys
+    print("M5: touch %s, keys %s" % (touch_dev, keys_dev))
+    _touch_fd = _open_input(touch_dev)
+    _keys_fd = _open_input(keys_dev) if keys_dev else None
     try:
         xmin, xmax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_X)
         ymin, ymax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_Y)
         _scale = (xmin, xmax - xmin + 1, ymin, ymax - ymin + 1, w, h)
     except OSError:
         _scale = (0, w, 0, h, w, h)
+    _touch_tf = _touch_transform(_scale)
 
 
 def end():
@@ -468,10 +523,34 @@ def end():
         kindle.fb_close()
 
 
+def _touch_transform(scale):
+    try:
+        import json
+        with open(INPUT_CONF) as f:
+            v = json.load(f).get("touch")
+        if v is not None:
+            return tuple(x.strip() for x in v.split(",") if x.strip())
+    except (OSError, ValueError, AttributeError):
+        pass
+    xmin, xr, ymin, yr, w, h = scale
+    # 画面は縦長なのにタッチの X の方が広い → パネルの座標が横向き。X と Y を入れ替える
+    return ("swap",) if (xr > yr) != (w > h) else ()
+
+
 def _set_touch():
     if _raw_down:
         xmin, xr, ymin, yr, w, h = _scale
-        p = _lcd.touch_xy((_raw_x - xmin) * w // xr, (_raw_y - ymin) * h // yr)
+        rx, ry, tf = _raw_x, _raw_y, _touch_tf
+        if "swap" in tf:
+            # 入れ替えるときは、X の範囲を画面の縦（h）に、Y の範囲を横（w）に当てる
+            fx, fy = (ry - ymin) * w // yr, (rx - xmin) * h // xr
+        else:
+            fx, fy = (rx - xmin) * w // xr, (ry - ymin) * h // yr
+        if "invx" in tf:
+            fx = w - 1 - fx
+        if "invy" in tf:
+            fy = h - 1 - fy
+        p = _lcd.touch_xy(fx, fy)
         if p is not None:
             Touch.x, Touch.y = p
             Touch.down = True
@@ -645,7 +724,7 @@ def update():
         return
     _check_orientation()
     drop = _asleep()
-    while True:
+    while _keys_fd is not None:
         ev = kindle.ev_read(_keys_fd, 0)
         if ev is None:
             break
@@ -688,7 +767,7 @@ def wait_input(ms, step=10):
                 continue  # スリープ中のタッチは捨てて待ち続ける
             _push_back(_touch_fd, ev)
             return
-        ev = kindle.ev_read(_keys_fd, 0)
+        ev = kindle.ev_read(_keys_fd, 0) if _keys_fd is not None else None
         if ev is not None:
             if _asleep():
                 continue
