@@ -166,8 +166,19 @@ Face face_for(int id) {
                          : id == 16 ? (const lgfx::IFont *)&fonts::efontJA_16
                                     : (const lgfx::IFont *)&fonts::efontJA_24;
     int px = id == 12 ? 12 : (id == 16 ? 16 : 24);
-    const lgfx::IFont *v = load_vlw((int)lroundf(px * S), vertical);
+    int want = (int)lroundf(px * S);
+    const lgfx::IFont *v = load_vlw(want, vertical);
     if (v) return {e, v, 1.0f};
+    // 倍率がちょうど合う字が無い（読む画面の 632x840 は 2 倍で、12/16/24 ドットが 24/32/48 になる）ときは、
+    // いちばん近い大きさのなめらかな字を伸び縮みさせて使う。点の字を拡大すると明朝のように見えるため
+    static const int vsizes[] = {21, 28, 42};
+    int best = 0;
+    for (int s : vsizes) {
+        if (!best || abs(s - want) < abs(best - want)) {
+            if (load_vlw(s, vertical)) best = s;
+        }
+    }
+    if (best) return {e, load_vlw(best, vertical), (float)want / best};
     return {e, e, S};  // なめらかな字が無いときは、点の字をそのまま拡大する
 }
 
