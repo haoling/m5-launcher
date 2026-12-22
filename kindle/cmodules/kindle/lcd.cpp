@@ -7,6 +7,8 @@
 // Python 側の M5.py が、これを M5.Lcd の形にして見せる。
 //
 // 色は 0xRRGGBB（M5.Lcd と同じ）。スプライトは 8 ビットのグレースケールで持ち、出すときに 16 階調にする。
+// カラーの画面（Colorsoft など、FBInk の has_color_panel）では、スプライトを RGB（24 ビット）で持ち、そのまま出す。
+// 環境変数 M5K_COLOR=0 / 1 で切り替えられる（1 は画面の無い試験で色を見るとき）。
 
 #include <math.h>
 #include <stdint.h>
@@ -49,6 +51,17 @@ int out_x = 0;  // 左の余白
 bool flip = false;  // Kindle をさかさまに持っている（画面に出すときに 180 度回す）
 int fb_w = 0, fb_h = 0;
 uint8_t *outbuf = nullptr;
+int CB = 1;  // スプライトの 1 ドットのバイト数（1 = グレー、3 = RGB。カラーの画面だけ 3）
+
+// カラーの画面か（FBInk の has_color_panel。M5K_COLOR で上書き）
+bool want_color() {
+    const char *e = getenv("M5K_COLOR");
+    if (e && *e) return *e == '1';
+    if (kindle_fbfd() < 0) return false;
+    FBInkState st;
+    fbink_get_state(kindle_fbcfg(), &st);
+    return st.has_color_panel;
+}
 
 // --- 字体
 // 番号: 12 / 16 / 24 は efont 日本語、1000 + 大きさは DejaVu（M5.Lcd.FONTS.DejaVu24 など）、
@@ -264,10 +277,12 @@ static mp_obj_t l_init(size_t n_args, const mp_obj_t *args) {
         ow = fb_w;
         oh = (int)((long)PH * fb_w / PW);
     }
-    if (!sp || ow != SW || oh != SH) {
+    int cb = want_color() ? 3 : 1;
+    if (!sp || ow != SW || oh != SH || cb != CB) {
         delete sp;
+        CB = cb;
         sp = new lgfx::LGFX_Sprite();
-        sp->setColorDepth(lgfx::grayscale_8bit);
+        sp->setColorDepth(CB == 3 ? lgfx::rgb888_3Byte : lgfx::grayscale_8bit);
         if (!sp->createSprite(ow, oh)) {
             mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("createSprite"));
         }
@@ -283,7 +298,7 @@ static mp_obj_t l_init(size_t n_args, const mp_obj_t *args) {
     }
     out_x = (fb_w - SW) / 2;
     delete[] outbuf;
-    outbuf = new uint8_t[(size_t)SW * SH];
+    outbuf = new uint8_t[(size_t)SW * SH * CB];
     clear_dirty();
     mark_all();
     mp_obj_t t[3] = {mp_obj_new_int(out_x), mp_obj_new_int(SW), mp_obj_new_int(SH)};
@@ -321,7 +336,26 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
     // 1 画素でもあれば、灰色が白に化けないよう GL16（灰色も出せる、ちらつかない）にする。
     int mode = flash ? 1 : pending_mode;
     bool gray = false;
-    for (int y = 0; y < oh; y++) {
+    bool tint = false;  // 色のある画素がある（カラーの画面だけ）
+    if (CB == 3) {
+        // RGB のまま出す（スプライトの並びも r, g, b）。白黒の速いモードのために、灰色・色があるかを見る
+        for (int y = 0; y < oh; y++) {
+            const uint8_t *row = src + ((size_t)(dy0 + y) * SW + dx0) * 3;
+            uint8_t *dst = outbuf + (size_t)(flip ? oh - 1 - y : y) * ow * 3;
+            for (int x = 0; x < ow; x++) {
+                uint8_t r = row[x * 3], g = row[x * 3 + 1], b = row[x * 3 + 2];
+                int d1 = r - g, d2 = g - b;
+                if (d1 > 12 || d1 < -12 || d2 > 12 || d2 < -12) tint = true;
+                gray |= r != 0x00 && r != 0xFF;
+                uint8_t *o = dst + (size_t)(flip ? ow - 1 - x : x) * 3;
+                o[0] = r;
+                o[1] = g;
+                o[2] = b;
+            }
+        }
+        gray |= tint;
+    }
+    for (int y = 0; CB == 1 && y < oh; y++) {
         const uint8_t *row = src + (size_t)(dy0 + y) * SW + dx0;
         // さかさまのときは、上下も左右も逆に並べる
         uint8_t *dst = outbuf + (size_t)(flip ? oh - 1 - y : y) * ow;
@@ -341,13 +375,18 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
     FBInkConfig c = *kindle_fbcfg();
     c.no_refresh = true;
     c.ignore_alpha = true;
-    int rc = fbink_print_raw_data(fd, outbuf, ow, oh, (size_t)ow * oh, (short)px, (short)py, &c);
+    int rc = fbink_print_raw_data(fd, outbuf, ow, oh, (size_t)ow * oh * CB, (short)px, (short)py, &c);
     if (rc < 0) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_print_raw_data failed (%d)"), rc);
     }
     c.no_refresh = false;
     c.wfm_mode = wfm_for(mode);
     c.is_flashing = flash;
+    if (tint && (mode == 1 || mode == 2)) {
+        // 色のある所は GCC16（カラー用）。FBInk の注に従い、FULL（点滅あり）と組にする
+        c.wfm_mode = WFM_GCC16;
+        c.is_flashing = true;
+    }
     rc = fbink_refresh(fd, (uint32_t)py, (uint32_t)px, (uint32_t)ow, (uint32_t)oh, &c);
     if (rc < 0) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_refresh failed (%d)"), rc);
@@ -610,6 +649,7 @@ namespace {
 struct JSlot {
     int key = -1;
     int w = 0, h = 0, ow = 0, oh = 0;
+    int c = 1;  // 1 ドットのバイト数（1 = グレー、3 = RGB）
     uint8_t *px = nullptr;
     uint32_t used = 0;
 };
@@ -639,7 +679,7 @@ JSlot *jfind(int key) {
 void jfree(JSlot &j) {
     if (j.px) {
         free(j.px);
-        jbytes -= (size_t)j.w * j.h;
+        jbytes -= (size_t)j.w * j.h * j.c;
     }
     j.px = nullptr;
     j.key = -1;
@@ -683,12 +723,14 @@ static mp_obj_t l_jpg_load(size_t n_args, const mp_obj_t *args) {
     }
     cinfo.scale_num = m;
     cinfo.scale_denom = 8;
-    cinfo.out_color_space = JCS_GRAYSCALE;
+    // カラーの画面では、色のある JPEG は RGB のまま展開する
+    int cc = (CB == 3 && cinfo.num_components >= 3) ? 3 : 1;
+    cinfo.out_color_space = cc == 3 ? JCS_RGB : JCS_GRAYSCALE;
     cinfo.dct_method = JDCT_ISLOW;
     cinfo.do_fancy_upsampling = FALSE;
     jpeg_calc_output_dimensions(&cinfo);
     int w = (int)cinfo.output_width, h = (int)cinfo.output_height;
-    size_t need = (size_t)w * h;
+    size_t need = (size_t)w * h * cc;
     // 入りきらなければ古いものから捨てる
     while (jbytes + need > JMAX) {
         JSlot *lru = nullptr;
@@ -717,16 +759,37 @@ static mp_obj_t l_jpg_load(size_t n_args, const mp_obj_t *args) {
     while (cinfo.output_scanline < cinfo.output_height) {
         JSAMPROW rows[16];
         int n = 0;
-        for (; n < 16 && (int)cinfo.output_scanline + n < h; n++) rows[n] = px + (size_t)(cinfo.output_scanline + n) * w;
+        for (; n < 16 && (int)cinfo.output_scanline + n < h; n++) rows[n] = px + (size_t)(cinfo.output_scanline + n) * w * cc;
         jpeg_read_scanlines(&cinfo, rows, n);
     }
     jpeg_finish_decompress(&cinfo);
     jpeg_destroy_decompress(&cinfo);
+    if (cc == 3) {
+        // 白黒をカラーで保存しただけのページ（色のある画素が 0.5% 未満）はグレーにする。
+        // 色のまま出すと、めくるたびにカラー用の点滅する書き換えになってしまう
+        size_t npx = (size_t)w * h, tinted = 0;
+        for (size_t i = 0; i < npx; i++) {
+            const uint8_t *q = px + i * 3;
+            int d1 = q[0] - q[1], d2 = q[1] - q[2];
+            if (d1 > 24 || d1 < -24 || d2 > 24 || d2 < -24) tinted++;
+        }
+        if (tinted * 200 < npx) {
+            for (size_t i = 0; i < npx; i++) {
+                const uint8_t *q = px + i * 3;
+                px[i] = (uint8_t)((q[0] * 77 + q[1] * 150 + q[2] * 29) >> 8);
+            }
+            uint8_t *g = (uint8_t *)realloc(px, npx ? npx : 1);
+            if (g) px = g;
+            cc = 1;
+            need = npx;
+        }
+    }
     slot->key = key;
     slot->w = w;
     slot->h = h;
     slot->ow = ow;
     slot->oh = oh;
+    slot->c = cc;
     slot->px = px;
     slot->used = ++jtick;
     jbytes += need;
@@ -778,6 +841,34 @@ static mp_obj_t l_jpg_draw(size_t n_args, const mp_obj_t *args) {
         if (xf[i] > 256) xf[i] = 256;
     }
     uint8_t *dst = (uint8_t *)sp->getBuffer();
+    if (CB == 3) {
+        // RGB のスプライト: 展開したもの（グレーか RGB）を 1 色ずつ伸び縮みして書く
+        int jc = j->c;
+        for (int y = y0; y < y1; y++) {
+            float v = by + (y - dy + 0.5f) * ky - 0.5f;
+            if (v < 0) v = 0;
+            if (v > H - 1) v = (float)(H - 1);
+            int b0 = (int)v;
+            if (b0 >= H - 1) b0 = H - 2 < 0 ? 0 : H - 2;
+            int wy = (int)((v - b0) * 256.0f);
+            const uint8_t *r0 = j->px + (size_t)b0 * W * jc;
+            const uint8_t *r1 = H > 1 ? r0 + (size_t)W * jc : r0;
+            uint8_t *o = dst + ((size_t)y * SW + x0) * 3;
+            for (int i = 0; i < n; i++) {
+                int a = W == 1 ? 0 : xi[i], t = W == 1 ? 0 : xf[i];
+                int a1 = W == 1 ? 0 : a + 1;
+                for (int k = 0; k < 3; k++) {
+                    int ch = jc == 3 ? k : 0;
+                    int top = r0[a * jc + ch] * (256 - t) + r0[a1 * jc + ch] * t;
+                    int bot = r1[a * jc + ch] * (256 - t) + r1[a1 * jc + ch] * t;
+                    o[i * 3 + k] = (uint8_t)((top * (256 - wy) + bot * wy) >> 16);
+                }
+            }
+        }
+        free(xi);
+        mark_hr(x0, y0, x1 - x0, y1 - y0);
+        return mp_const_none;
+    }
     for (int y = y0; y < y1; y++) {
         float v = by + (y - dy + 0.5f) * ky - 0.5f;
         if (v < 0) v = 0;
@@ -805,11 +896,11 @@ static mp_obj_t l_jpg_draw(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_jpg_draw_obj, 9, 9, l_jpg_draw);
 
-// snapshot() -> (w, h, bytes): スプライトの中身（回転なし、8 ビット）。試験で画面を画像にするのに使う
+// snapshot() -> (w, h, bytes): スプライトの中身（回転なし、8 ビット。カラーの画面では RGB の 24 ビット）。試験で画面を画像にするのに使う
 static mp_obj_t l_snapshot(void) {
     need();
     mp_obj_t t[3] = {mp_obj_new_int(SW), mp_obj_new_int(SH),
-                     mp_obj_new_bytes((const byte *)sp->getBuffer(), (size_t)SW * SH)};
+                     mp_obj_new_bytes((const byte *)sp->getBuffer(), (size_t)SW * SH * CB)};
     return mp_obj_new_tuple(3, t);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_snapshot_obj, l_snapshot);
