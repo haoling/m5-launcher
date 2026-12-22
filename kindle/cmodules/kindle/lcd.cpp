@@ -905,6 +905,10 @@ static mp_obj_t l_snapshot(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_snapshot_obj, l_snapshot);
 
+// is_color() -> bool: カラーで描いているか（init のあと。Colorsoft など）。アプリがカラーの画像を頼むかを決めるのに使う
+static mp_obj_t l_is_color(void) { return mp_obj_new_bool(CB == 3); }
+static MP_DEFINE_CONST_FUN_OBJ_0(l_is_color_obj, l_is_color);
+
 // clear_dirty(): まだ出していない範囲を空にする（画面の無い試験用）
 static mp_obj_t l_clear_dirty(void) {
     clear_dirty();
@@ -1023,6 +1027,7 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_draw_image), MP_ROM_PTR(&l_draw_image_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_qr), MP_ROM_PTR(&l_draw_qr_obj)},
     {MP_ROM_QSTR(MP_QSTR_snapshot), MP_ROM_PTR(&l_snapshot_obj)},
+    {MP_ROM_QSTR(MP_QSTR_is_color), MP_ROM_PTR(&l_is_color_obj)},
     {MP_ROM_QSTR(MP_QSTR_jpg_load), MP_ROM_PTR(&l_jpg_load_obj)},
     {MP_ROM_QSTR(MP_QSTR_jpg_has), MP_ROM_PTR(&l_jpg_has_obj)},
     {MP_ROM_QSTR(MP_QSTR_jpg_draw), MP_ROM_PTR(&l_jpg_draw_obj)},
