@@ -482,6 +482,13 @@ def begin():
             setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
         except OSError:
             pass
+    # 画面のドットのまま（伸び縮みさせずに）描く字を、M5.Lcd.FONTS.Dot21 / 28 / 42 として見せる
+    for px in (21, 28, 42):
+        try:
+            os.stat("%s/noto-%d.vlw" % (fdir, px))
+            setattr(_Fonts, "Dot%d" % px, 4000 + px)
+        except OSError:
+            pass
     if not SIM and not NOINPUT:
         kindle.fb_clear(True)  # 余白（左右）に残っている Kindle の画面を消す
     if SIM or NOINPUT:

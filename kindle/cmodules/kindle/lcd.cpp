@@ -66,6 +66,7 @@ bool want_color() {
 // --- 字体
 // 番号: 12 / 16 / 24 は efont 日本語、1000 + 大きさは DejaVu（M5.Lcd.FONTS.DejaVu24 など）、
 // 2000 + 大きさは縦書き用（M5.Lcd.FONTS.VerticalJA24 など。漢字などを左に 90 度回した字形。リーダーが使う）。
+// 4000 + 大きさは、なめらかな字を伸び縮みさせずに画面のドットのまま描く（M5.Lcd.FONTS.Dot42 など。大きさは画面のドット数）。
 // 論理座標での大きさ（幅・高さ）は元の字体で測り、スプライトには拡大した大きさの字で描く。
 struct Face {
     const lgfx::IFont *logical;  // 元の字体（論理座標での高さに使う）
@@ -148,6 +149,12 @@ Face face_for(int id) {
     if (id >= 3000 && id < 3000 + NLOADED && loaded[id - 3000].buf) {
         Loaded &L = loaded[id - 3000];
         return {nullptr, &L.font, S / L.scale};
+    }
+    if (id >= 4000) {
+        // 拡大しない字: 論理座標の倍率に関わらず、作ったときの大きさのまま描く（高さは論理座標に戻して返す）
+        const lgfx::IFont *d = load_vlw(id - 4000);
+        if (d) return {nullptr, d, 1.0f};
+        id = 24;  // 字体が無ければ、ふつうの字
     }
     bool vertical = id >= 2000;
     if (vertical) id -= 2000;

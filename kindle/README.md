@@ -114,6 +114,19 @@ sh /mnt/us/m5kindle/sync-run.sh main         # いつもの配信元（Pages）�
 `tools/make_kindle_fonts.py` で作る、JIS X 0208 の全部）で描く。縦書き用の `noto-<大きさ>v.vlw` があれば `M5.Lcd.FONTS.VerticalJA12/16/24`（番号 2000 + 大きさ）として見せ、リーダーは「縦書き」のフォントを選ぶと縦書きになる。字の幅・高さは論理座標で返す。字体が無ければ efont を拡大して描く。
 DejaVu は近い大きさのものを伸び縮みさせて使う。
 
+### 拡大しないで描く（Kindle 専用のアプリ）
+
+M5Paper と共用しないアプリは、1.75 倍の拡大を使わずに、画面いっぱいに画面のドットどおり描けます。
+
+- `M5.set_logical(632, 840)`: 論理座標の 1 ドットが画面のちょうど 2 ドット（1264x1680、余白なし）。線や図形の太さがそろい、字の置き場所も端数が出ない。
+  `M5.set_logical(1264, 1680)` なら 1 ドットずつ
+- 字は `M5.Lcd.setFont(M5.Lcd.FONTS.Dot42)`（ほかに `Dot28`・`Dot21`）。画面で 42 / 28 / 21 ドットの大きさの字を、伸び縮みさせずに描く。
+  `EFontJA24` などは論理座標の倍率に合わせて伸び縮みさせるので、1.75 倍でない画面では縁が少しぎざぎざになる。
+  幅・高さ（`textWidth`・`fontHeight`）はどちらも論理座標で返す。字体が無いとき・前の版の実行環境では `Dot42` などが無いので、
+  `getattr(M5.Lcd.FONTS, "Dot42", M5.Lcd.FONTS.EFontJA24)` のようにする
+- 画像は `_lcd.jpg_load`・`_lcd.jpg_draw`（JPEG）が画面のドットで描く
+- アプリを終わるときは、ランチャーが大きさを元に戻す
+
 ## 受け取り箱と本
 
 - 受け取り箱（`apps/inbox`）も Kindle で動く。通信は `runtime/requests.py`（Kindle の curl に頼む）、Wi-Fi は Kindle 本体に任せる（`runtime/network.py`）。送信ページに出す名前は「Kindle」
