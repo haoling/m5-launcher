@@ -63,7 +63,7 @@ M5 ランチャー（`runtime/home.py`）が画面を占有します。「Kindle
 - 止め方（`run.sh`）: KOReader の既定と同じく、ステータスバー（pillow）を無効にして、ウィンドウ管理（awesome）を SIGSTOP する。
   Kindle の Java（cvm）とホーム（KPPMainApp）は止めない（戻るのが速い。メモリは実機で 175MB ほど空いていて足りる）。
   ランチャーの間は、使わない裏方（KOReader の TOGGLED_SERVICES と同じ stored・webreader・kfxreader・kfxview・todo・tmd・rcm・archive・scanner・statusbar）を
-  止め、USB の管理（volumd）を SIGSTOP する（USB をつないでも `/mnt/us` が外れないように）。「Kindle に戻る」で全部元に戻す
+  止め（RAM が 700MB 以上の機種＝Colorsoft では止めない。戻った直後に起き直す負荷で純正のコミックが遅くなるため）、USB の管理（volumd）を SIGSTOP する（USB をつないでも `/mnt/us` が外れないように）。「Kindle に戻る」で全部元に戻す
 - LTE でつながっている間（`com.lab126.cmd activeInterface` が `wan`）は、自作のアプリから通信しない。`run.sh` が PATH の先頭に見張りの `curl`
   （`/var/tmp/m5k-bin/curl`。LTE なら終了コード 7 で断る）を置き、`requests.py`・同期アプリは `netstat.on_lte()` で先に断る。リモート接続は LTE ではオンにせず、
   オンの間に LTE に切り替わったら 1 分以内に止める。ヘッダーの LTE はアンテナを出さない

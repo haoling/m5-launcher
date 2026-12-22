@@ -100,8 +100,13 @@ if [ -n "$r" ] && [ "$r" != 0 ]; then
 fi
 lipc-set-prop com.lab126.pillow disableEnablePillow disable
 killall -STOP awesome
+# 裏方を止めるのは RAM の少ない機種（Oasis 482MB）だけ。Colorsoft（977MB）は止めなくても空きが足りる
+# （裏方を動かしたままランチャーを開いて空き約 170MB、ランチャーは約 34MB）。止めると戻った直後に
+# 10 個がいっせいに起き直してメモリを取り合い、純正のコミックのめくりが遅くなっていた
+MEM_KB=$(sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null)
 if [ "$APP" = home ]; then
   : >"$STOPPED"
+  [ "${MEM_KB:-0}" -ge 700000 ] && SERVICES=
   for j in $SERVICES; do
     if status "$j" 2>/dev/null | grep -q running; then
       stop "$j" >/dev/null 2>&1 && echo "$j" >>"$STOPPED"
