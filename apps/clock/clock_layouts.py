@@ -17,6 +17,7 @@
 #                                                 白い帯（背景画像に白い板を敷くときだけ描く。省略可）
 #     "words": {"x": 560, "y": 40, "w": 380, "h": 320, "align": "center", "size": 72, "color": "#000000"},
 #                                                 言葉の欄。size は字のいちばん大きい高さ（欄に入るまで小さくする）
+#                                                 lines は 2（既定。「午前10時」「10分すぎ」の 2 行）か 1（つなげて 1 行）
 #     "date": {"style": "1line", "x": 750, "y": 400, "align": "center", "size": 24, "color": "#000000"},
 #                                                 日付と曜日。style は "2lines"（数字を大きく 2 行）・"1line"（1 行）・
 #                                                 "window"（アナログの文字盤の中の小窓）・"none"（出さない）
@@ -551,7 +552,7 @@ class _Part:
                 raise self._bad(k, "ありません")
             return default
         if v not in options:
-            raise self._bad(k, " %s のどれでもありません" % " / ".join(options))
+            raise self._bad(k, " %s のどれでもありません" % " / ".join(str(o) for o in options))
         return v
 
     def flag(self, k, default=False):
@@ -589,7 +590,7 @@ def normalize(raw, kind):
         p = _Part(raw, "words")
         lay["words"] = {"x": p.num("x"), "y": p.num("y"), "w": p.num("w", lo=40), "h": p.num("h", lo=24),
                         "align": p.align(), "size": p.num("size", 72, lo=24, hi=400),
-                        "color": p.color("color", 0x000000)}
+                        "color": p.color("color", 0x000000), "lines": p.choice("lines", (1, 2), 2)}
 
     p = _Part(raw, "date", False)
     style = p.choice("style", ("2lines", "1line", "window", "none"), "none" if not p.d else _REQ)

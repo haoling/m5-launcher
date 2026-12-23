@@ -138,7 +138,7 @@ function normalize(raw) {
   } else {
     p = new Part(raw, "words");
     lay.words = { x: p.num("x"), y: p.num("y"), w: p.num("w", undefined, 40), h: p.num("h", undefined, 24),
-      align: p.align(), size: p.num("size", 72, 24, 400), color: p.color("color", "#000000") };
+      align: p.align(), size: p.num("size", 72, 24, 400), color: p.color("color", "#000000"), lines: p.choice("lines", [1, 2], 2) };
   }
   p = new Part(raw, "date", false);
   const style = p.choice("style", ["2lines", "1line", "window", "none"], Object.keys(p.d).length ? undefined : "none");
@@ -712,7 +712,8 @@ function render() {
   } else {
     const d = lay.words;
     if (look.plate && !lay.band) roundRect(d.x + 2, d.y + 2, d.w - 4, d.h - 4, 16, "#ffffff");
-    const lines = phrase(t.hour, t.minute, t.width);
+    let lines = phrase(t.hour, t.minute, t.width);
+    if (d.lines === 1) lines = [lines.join("")];
     let size = d.size;
     for (; size > 12; size -= 2) {
       ctx.font = `${size}px ${SANS}`;
@@ -921,7 +922,7 @@ const FIELDS = {
   hour: [["x", "x", "num"], ["y", "上の端", "num"], ["h", "高さ", "num"], ["align", "寄せ", "sel", ALIGN_OPTS], ["color", "色", "color", "#000000"]],
   ruler: [["x", "x", "num"], ["y", "y", "num"], ["w", "幅", "num"], ["h", "高さ", "num"], ["color", "色", "color", "#000000"], ["fill", "今の範囲", "color", "#AAAAAA"]],
   words: [["x", "x", "num"], ["y", "y", "num"], ["w", "幅", "num"], ["h", "高さ", "num"], ["align", "寄せ", "sel", ALIGN_OPTS],
-    ["size", "字の高さ（上限）", "num"], ["color", "色", "color", "#000000"]],
+    ["size", "字の高さ（上限）", "num"], ["lines", "行", "sel", [[2, "2 行"], [1, "1 行につなげる"]]], ["color", "色", "color", "#000000"]],
   date: [["style", "書き方", "sel", [["2lines", "2 行（数字を大きく）"], ["1line", "1 行"], ["window", "文字盤の小窓"], ["none", "出さない"]]],
     ["x", "x", "num"], ["y", "上の端", "num"], ["align", "寄せ", "sel", ALIGN_OPTS], ["size", "字の高さ", "sel", null], ["color", "色", "color", "#000000"]],
   weather: [["at", "場所", "sel", [["below", "日付の下"], ["above", "日付の上"], ["notes", "電池の行の上"], ["xy", "位置を決める"], ["none", "出さない"]]],
