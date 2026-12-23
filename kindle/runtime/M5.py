@@ -80,13 +80,15 @@ def _find_inputs():
 
 
 def _find_power():
-    """電源ボタン（KEY_POWER）を持つ本物の入力の /dev/input/eventN（無ければ None）。
+    """電源ボタン（KEY_POWER）を持つ本物の入力の /dev/input/eventN をすべて。
+    Oasis は snvs-powerkey（event0）と max77796-key（event1）の 2 つあり、押して来るのは片方だけなので両方読む。
     Colorsoft は bd71828-pwrkey。専有しないで読む（powerd も読むため）。"""
+    found = []
     try:
         with open("/proc/bus/input/devices") as f:
             blocks = f.read().split("\n\n")
     except OSError:
-        return None
+        return found
     for b in blocks:
         info = {}
         for line in b.split("\n"):
@@ -95,8 +97,8 @@ def _find_power():
                 info[line[0] + k] = v.strip().strip('"')
         ev = [h for h in info.get("HHandlers", "").split() if h.startswith("event")]
         if ev and "virtual" not in info.get("SSysfs", "") and _bits_has(info.get("BKEY", ""), KEY_POWER):
-            return "/dev/input/" + ev[0]
-    return None
+            found.append("/dev/input/" + ev[0])
+    return found
 
 
 class _Fonts:
@@ -449,7 +451,8 @@ BtnC = _Btn()
 Touch = _Touch()
 Power = _Power()
 
-_touch_fd = _keys_fd = _power_fd = None
+_touch_fd = _keys_fd = None
+_power_fds = []
 _raw_x = _raw_y = 0
 _raw_down = False
 _scale = None  # タッチの座標 → 画面の座標
@@ -486,7 +489,7 @@ def set_logical(w, h):
 
 
 def begin():
-    global _touch_fd, _keys_fd, _power_fd, _scale, _touch_tf, _sim_taps, _begun
+    global _touch_fd, _keys_fd, _scale, _touch_tf, _sim_taps, _begun
     _begun = True
     if SIM:
         w, h = 1264, 1680
@@ -533,13 +536,15 @@ def begin():
     _touch_fd = _open_input(touch_dev)
     _keys_fd = _open_input(keys_dev) if keys_dev else None
     # 電源ボタン（リモート接続中のロック用、_check_power）。ページ送りと同じ入力なら、そちらで読む
-    power_dev = os.getenv("M5K_POWER") or _find_power()
-    print("M5: power %s" % power_dev)
-    if power_dev and power_dev != keys_dev:
-        try:
-            _power_fd = kindle.ev_open(power_dev, False)
-        except OSError as e:
-            print("M5: power button: %s" % e)
+    power_devs = os.getenv("M5K_POWER").split(",") if os.getenv("M5K_POWER") else _find_power()
+    print("M5: power %s" % " ".join(power_devs))
+    del _power_fds[:]
+    for d in power_devs:
+        if d != keys_dev:
+            try:
+                _power_fds.append(kindle.ev_open(d, False))
+            except OSError as e:
+                print("M5: power button %s: %s" % (d, e))
     try:
         xmin, xmax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_X)
         ymin, ymax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_Y)
@@ -566,11 +571,12 @@ def screen_size():
 
 
 def end():
-    global _touch_fd, _keys_fd, _power_fd
-    for fd in (_touch_fd, _keys_fd, _power_fd):
+    global _touch_fd, _keys_fd
+    for fd in [_touch_fd, _keys_fd] + _power_fds:
         if fd is not None:
             kindle.ev_close(fd)
-    _touch_fd = _keys_fd = _power_fd = None
+    _touch_fd = _keys_fd = None
+    del _power_fds[:]
     if not SIM:
         kindle.fb_close()
 
@@ -735,6 +741,7 @@ _locked = False
 def _power_key(v):
     global _power_down, _power_tap
     now = time.ticks_ms()
+    print("M5: power key %d" % v)  # 実機で届いているかを last.log で見るため（押したときだけ）
     if v == 1:
         _power_down = now
     elif v == 0 and _power_down is not None:
@@ -743,15 +750,23 @@ def _power_key(v):
         _power_down = None
 
 
+def _poll_power(ms):
+    """電源ボタンの入力を読む（最初の 1 つだけ ms まで待つ）。"""
+    for i, fd in enumerate(_power_fds):
+        wait = ms if i == 0 else 0
+        while True:
+            ev = kindle.ev_read(fd, wait)
+            if ev is None:
+                break
+            wait = 0
+            if ev[0] == EV_KEY and ev[1] == KEY_POWER:
+                _power_key(ev[2])
+
+
 def _read_power():
     """電源ボタンの入力を読み、短く押して離したら True。"""
     global _power_tap
-    while _power_fd is not None:
-        ev = kindle.ev_read(_power_fd, 0)
-        if ev is None:
-            break
-        if ev[0] == EV_KEY and ev[1] == KEY_POWER:
-            _power_key(ev[2])
+    _poll_power(0)
     tap, _power_tap = _power_tap, False
     return tap
 
@@ -774,12 +789,18 @@ def _lipc(prop, value=None):
 def _check_power():
     if _locked or SIM or NOINPUT:
         return
-    if not _read_power() or not remote_on():
+    if not _read_power():
+        return
+    if not remote_on():
+        print("M5: power: remote is off")
         return
     # powerd が自分で眠りに入るなら任せる（少し待ってから見る）
     time.sleep_ms(800)
-    if in_saver() or (_lipc("state") or "active") != "active":
+    st = _lipc("state")
+    if in_saver() or (st or "active") != "active":
+        print("M5: power: powerd is %s" % st)
         return
+    print("M5: power: lock")
     lock()
 
 
@@ -826,10 +847,8 @@ def lock():
         n = 0
         while True:
             # 電源ボタンを待つ（タッチ・ページ送りは捨てる）
-            if _power_fd is not None:
-                ev = kindle.ev_read(_power_fd, 500)
-                if ev is not None and ev[0] == EV_KEY and ev[1] == KEY_POWER:
-                    _power_key(ev[2])
+            if _power_fds:
+                _poll_power(500)
             else:
                 time.sleep_ms(200)
                 while _keys_fd is not None:
