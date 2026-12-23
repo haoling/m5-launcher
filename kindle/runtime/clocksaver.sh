@@ -76,27 +76,6 @@ ask() {
   esac
 }
 
-# 起きた印（run.sh が outOfScreenSaver で時刻を書く。起きるとランチャーが画面全体を描き直す）
-wake_mark() { cat /var/tmp/m5k-wake 2>/dev/null; }
-
-# 全体を描く。描いたときの起きた印を覚えておく
-ask_full() {
-  DRAWN_WAKE=$(wake_mark)
-  ask full
-}
-
-# 変わったところだけ描き直す。ただし全体を描いてから一度でも起きていたら（気づかないうちに起きて、
-# ランチャーが画面を描き直してまた眠った）、画面はもう時計ではないので全体を描く（12-24 実機:
-# ランチャーの上に言葉の欄だけ描かれていた）
-ask_part() {
-  if [ "$(wake_mark)" != "$DRAWN_WAKE" ]; then
-    log "woke since the last full draw ($(wake_mark)), draw full"
-    ask_full
-    return
-  fi
-  ask part
-}
-
 # 次に描き直す時刻（UTC の秒）。描けなかったときは次の分の頭
 next_time() {
   t=$(echo "$REPLY_TEXT" | sed -n 's/^ok \([0-9][0-9]*\)$/\1/p')
@@ -181,7 +160,7 @@ loop() {
         return
       fi
     fi
-    ask_part
+    ask part
     probe
   done
 }
@@ -225,7 +204,7 @@ run() {
         m5k_saver_settle "$DELAY"
         # 待つ間に人が起こしていたら描かない（ホーム画面の上に時計が残る）
         if [ "$(state)" = screenSaver ]; then
-          ask_full
+          ask full
           loop
         else
           log "goingToScreenSaver: already $(state), skip"
@@ -244,7 +223,7 @@ run() {
           POWERD_SLEPT=1
           AWAKE=0
           WOKE=$now
-          ask_part
+          ask part
           probe
           loop
         else

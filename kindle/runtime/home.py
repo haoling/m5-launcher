@@ -467,6 +467,17 @@ def awake():
     return st is None or st == "active"
 
 
+def wait_awake():
+    """スリープ（スクリーンセーバー・時計セイバー）の間は、起きるまで待つ。
+
+    アプリは眠っている間に終わることがある（設定画面などの「放っておくと閉じる」は、起きている時間だけ数える
+    ので、時計セイバーが 10 分ごとに少し起こす間に溜まって、朝になって閉じる）。そのままランチャーを描くと、
+    時計セイバーの絵の上にランチャーが出て、時計は変わったところしか描き直さないので残ってしまう（12-24 実機）。"""
+    while not awake():
+        M5.update()
+        M5.wait_input(1000, 100)
+
+
 def finish(code):
     if code == 75:
         with open(RC, "w") as f:
@@ -531,8 +542,11 @@ def main():
                     finish(75)
                 home = Home()  # アプリが増えた・減った
             else:
-                if run("%s/apps/%s" % (ROOT, it["id"]), it["name"]):
+                failed = run("%s/apps/%s" % (ROOT, it["id"]), it["name"])
+                wait_awake()
+                if failed:
                     notice("%sが止まりました（last.log を見てください）" % it["name"], 3)
+            wait_awake()
             home.draw(True)
 
 
