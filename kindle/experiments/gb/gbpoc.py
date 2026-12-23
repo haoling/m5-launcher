@@ -651,6 +651,8 @@ class Gadgetbridge:
             t = d.get("t")
             if t == "http" and d.get("id") in self.http_res:
                 self.http_res[d["id"]] = d
+            elif t == "is_gps_active":  # GPS は無いと答える（Bangle.js と同じ返事）
+                self.send({"t": "gps_power", "status": False})
             else:
                 log("GB: %s" % show(d))  # 通知（t=notify）や天気など、スマホから自分で送ってくるもの
         else:

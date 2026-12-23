@@ -35,7 +35,7 @@ restore() {
   echo "--- 戻す"
   [ -n "$MPPID" ] && kill "$MPPID" 2>/dev/null
   if [ "$CHIP" = mtk ]; then
-    sleep 0.5
+    sleep 1
     initctl start btmanagerd >/dev/null 2>&1
     initctl start acsbtfd >/dev/null 2>&1
     lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
@@ -60,7 +60,7 @@ if [ "$CHIP" = mtk ]; then
   initctl stop acsbtfd >/dev/null 2>&1
   initctl stop btmanagerd >/dev/null 2>&1
   i=0
-  while fuser "$DEV" >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.2; i=$((i + 1)); done
+  while fuser "$DEV" >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
   if fuser "$DEV" >/dev/null 2>&1; then
     echo "$DEV をまだ使っているものがあります:"; fuser "$DEV"; exit 1
   fi
@@ -70,7 +70,7 @@ if [ "$CHIP" = mtk ]; then
     $T /usr/bin/wmt_cli bluetooth on
     echo "wmt_cli bluetooth on: $?"
   fi
-  sleep 0.5
+  sleep 1
 else
 
 # 1. bsa_server にチップを温めてもらう（ファームの書き込みは bsa_server がする）
@@ -79,7 +79,7 @@ if [ -z "$(pids bsa_server)" ]; then
   echo "Bluetooth をオンにして bsa_server を待つ"
   lipc-set-prop com.lab126.btfd BTenable 1:1
   i=0
-  while [ -z "$(pids bsa_server)" ] && [ $i -lt 24 ]; do sleep 0.5; i=$((i + 1)); done
+  while [ -z "$(pids bsa_server)" ] && [ $i -lt 24 ]; do sleep 1; i=$((i + 1)); done
   [ -n "$(pids bsa_server)" ] || { echo "bsa_server が起きません"; exit 1; }
   sleep 5  # ファームの書き込みが終わるのを待つ（途中で止めるとチップが半端になる）
 fi
@@ -88,15 +88,15 @@ echo "bsa_server: $(pids bsa_server)"
 # 2. btd を止め（bsa_server を起こし直させない）、bsa_server を止めて UART を引き継ぐ
 for p in $(pids btd); do kill -STOP "$p"; echo "btd $p を一時停止"; done
 for p in $(pids bsa_server); do kill -9 "$p"; echo "bsa_server $p を止めた"; done
-sleep 0.5
+sleep 1
 command -v fuser >/dev/null 2>&1 && fuser -k "$DEV" 2>/dev/null
-sleep 0.3
+sleep 1
 
 # 3. UART を 2M baud・RTS/CTS・raw に。チップを起こしたままにする
 stty -F "$DEV" 2000000 raw -echo crtscts min 0 time 0 || { echo "stty に失敗"; exit 1; }
 echo 0 > /proc/bluetooth/sleep/proto 2>/dev/null
 echo 0 > /proc/bluetooth/sleep/btwake 2>/dev/null
-sleep 0.5
+sleep 1
 # CPU が深く眠ると 2M baud の受信を取りこぼすので、待ち時間の上限 80us を頼む（fd を開いている間だけ効く）
 exec 3>/dev/cpu_dma_latency 2>/dev/null && printf '\120\000\000\000' >&3
 fi
