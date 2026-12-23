@@ -24,6 +24,8 @@ MP=$ROOT/micropython
 [ -f "$ROOT/runtime/saver.sh" ] && . "$ROOT/runtime/saver.sh"
 command -v m5k_saver_should_draw >/dev/null 2>&1 || m5k_saver_should_draw() { return 0; }
 command -v m5k_saver_settle >/dev/null 2>&1 || m5k_saver_settle() { sleep "${1:-3}"; }
+# 天気: sd/config/phone.json の url を 1 時間ごとに取る（Wi-Fi か、スマホの Gadgetbridge 経由。runtime/gb/weather.sh）
+[ -f "$ROOT/runtime/gb/weather.sh" ] && . "$ROOT/runtime/gb/weather.sh"
 # 実験: sd/config/netprobe があれば、描き直すたびに Wi-Fi が何秒でつながるかを測ってログに書く（runtime/netwait.sh）
 [ -f "$ROOT/runtime/netwait.sh" ] && . "$ROOT/runtime/netwait.sh"
 RUN=/var/tmp/m5k-clocksaver
@@ -161,8 +163,20 @@ loop() {
       fi
     fi
     ask part
+    weather
     probe
   done
+}
+
+# 描いたあとに、天気を取る時なら取ってきて、取れたら天気の行を描き直す。起きている時間が数秒延びるのは
+# 1 時間に 1 回（スマホが近くに無くて取れなかったときは 15 分あけて試す）
+weather() {
+  command -v m5k_weather_fetch >/dev/null 2>&1 || return 0
+  if m5k_weather_fetch "$ROOT" >>"$LOG" 2>&1; then
+    log "weather updated"
+    [ "$(state)" = screenSaver ] && ask part
+  fi
+  return 0
 }
 
 # 実験用（sd/config/netprobe があるときだけ）。起きている時間が延びるので、AWAKE_MAX で powerd に任せる回が増える
@@ -205,6 +219,7 @@ run() {
         # 待つ間に人が起こしていたら描かない（ホーム画面の上に時計が残る）
         if [ "$(state)" = screenSaver ]; then
           ask full
+          weather
           loop
         else
           log "goingToScreenSaver: already $(state), skip"
@@ -224,6 +239,7 @@ run() {
           AWAKE=0
           WOKE=$now
           ask part
+          weather
           probe
           loop
         else

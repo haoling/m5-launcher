@@ -32,7 +32,10 @@ CASES = {
     "long": ("https://example.com/long", None, None),
     "err": ("https://example.com/err", None, None),
     "notify": (None, None, None),  # スマホから通知を送り込む（hello で待つ）
+    "weather": ("https://example.com/weather", None, None),  # 時計セイバーの天気（runtime/gb/weather.py ble）
 }
+WEATHER = {"weather": {"days": [{"d": "2026-12-24", "c": "101", "w": "晴れ 時々 くもり", "pop": 10, "lo": 3, "hi": 12}]}}
+SD = "/tmp/gbpoc-sd"
 NOTIFY = 'GB({"t":"notify","id":1,"src":"LINE","title":%s,"body":%s})'
 
 
@@ -65,6 +68,9 @@ def make_resp(url):
         # charset の無い応答: UTF-8 のバイトが 1 字ずつ Latin-1 の字になる
         import json
         return json.dumps({"msg": JP}, ensure_ascii=False).encode("utf-8").decode("latin-1") + "\x0b\x01"
+    if url.endswith("/weather"):
+        import json
+        return json.dumps(WEATHER, ensure_ascii=False).encode("utf-8").decode("latin-1")
     if url.endswith("/long"):
         return "あ" * 20000
     return None
@@ -102,8 +108,19 @@ async def main():
     for case in cases:
         url = CASES[case][0]
         args = ("http", url, "20") if url else ("hello", "8")
+        script = os.path.join(HERE, "gbpoc.py")
+        if case == "weather":
+            import json
+            os.makedirs(SD + "/config", exist_ok=True)
+            for f in ("clock_weather.json", "clock_weather.try"):
+                if os.path.exists(SD + "/config/" + f):
+                    os.remove(SD + "/config/" + f)
+            with open(SD + "/config/phone.json", "w") as f:
+                json.dump({"url": url}, f)
+            script = os.path.join(HERE, "..", "..", "runtime", "gb", "weather.py")
+            args = ("ble", SD)
         proc = await asyncio.create_subprocess_exec(
-            *prog.split(), os.path.join(HERE, "gbpoc.py"), PTY, *args,
+            *prog.split(), script, *((args + (PTY,)) if case == "weather" else ((PTY,) + args)),
             stdout=open("/tmp/gbpoc-%s.log" % case, "wb"), stderr=asyncio.subprocess.STDOUT)
         found = asyncio.get_running_loop().create_future()
 
@@ -188,6 +205,12 @@ async def main():
             ok = ok and "応答 20000 字" in text
         elif case == "notify":
             ok = ok and "Kindle に届く？" in text and "LINE" in text
+        elif case == "weather":
+            try:
+                import json
+                ok = ok and json.load(open(SD + "/config/clock_weather.json"))["data"] == WEATHER["weather"]
+            except (OSError, ValueError, KeyError):
+                ok = False
         elif case == "err":
             ok = proc.returncode == 1 and "Internal error" in text
         results[case] = ok

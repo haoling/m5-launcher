@@ -151,7 +151,14 @@ Kindle を再起動すると止まる（システムのファイルは書き換�
 - 配置: 内蔵の配置は 540x960 で書いてあり、書き出すときに短い辺の向きだけ伸ばす（`clock_layouts._fit`）。余白が広すぎる 6 つ（標準・日付が上・大きく・横向き・横向き・日付が左・横向き・大きく）は文字盤を大きくした置き方にする（`clock_layouts.WIDE`）
 - 言葉の字体: `tools/make_clock_fonts.py --scale 1.75 --out <kindle-fonts>/clock` で Kindle の細かさに作ったもの（`fonts/clock/`）。無ければアプリの字体を拡大して描く
 - 背景画像は `sd/clock/` に、720x960（横向きの配置なら 960x720）で置く
-- 天気（スマホの Gadgetbridge 経由）は使わない
+- 天気: `sd/config/phone.json` に url を書いておくと（M5 の時計と同じ JSON。ルートの README の「時計」の天気を参照）、
+  描いたあとに 1 時間ごと取ってきて、日付のそばに出す（`runtime/gb/weather.sh`）。Wi-Fi がつながっていれば curl で、
+  つながっていなければスマホの Gadgetbridge に取ってきてもらう（Kindle が Bangle.js のふりをする。スマホ側の準備は
+  ルートの README の「スマホとつながる」と同じ）。取れなかったら 15 分あけて試す。時計の設定で天気を消していれば取らない
+  - Bluetooth は純正のスタックを止めてチップを直接使う（`runtime/gb/btchip.sh`・`gblink.py`）。Colorsoft など MediaTek
+    （`/dev/stpbt`）は純正の `btmanagerd`・`acsbtfd` を止めたままにする（再起動で戻る）。Oasis 3 など Broadcom
+    （`/dev/ttymxc2`）は、取るたびに純正の `bsa_server` にチップを温めてもらってから借り、終わったら返す（未確認）
+  - 試作と PC の疑似スマホ: `kindle/experiments/gb/`
 - 試し方: `kindle/experiments/sleepclock-probe.sh`（方式を決めたときの実験）
 
 ## 画像セイバー（スリープ画面に画像をランダムに）
