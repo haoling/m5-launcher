@@ -56,6 +56,11 @@ restore() {
   [ -n "$WPID" ] && kill "$WPID" 2>/dev/null
   rm -f "$FIFO" "$SAVER"
   killall -CONT volumd 2>/dev/null
+  # リモート接続中のロック（M5.lock）の途中で落ちたら、消した明かりを戻す
+  if [ -s /var/tmp/m5k-lock-fl ]; then
+    lipc-set-prop com.lab126.powerd flIntensity "$(cat /var/tmp/m5k-lock-fl)" 2>/dev/null
+    rm -f /var/tmp/m5k-lock-fl
+  fi
   # 起動前の画面の中身を戻してから Kindle の画面を再開する（KOReader と同じ）。
   # Kindle のホームは変わった所しか描き直さないので、戻さないとアプリの絵が一部残る。
   [ -n "$OLD_ROT" ] && echo "$OLD_ROT" >"$ROT" 2>/dev/null
