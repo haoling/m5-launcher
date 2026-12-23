@@ -9,8 +9,9 @@
 #                                                     つながったら、スマホから届いた通知などを出す
 #   micropython gbpoc.py <デバイス> http <url> [秒]   つながるのを待ち、時刻を受け取り、url を取ってきてもらう
 #
-# <デバイス> は H4 で話せる tty（Oasis は /dev/ttymxc2。2M baud・RTS/CTS・raw・min 0 time 0 に
-# しておくこと。gbpoc.sh がする）。チップは Amazon の bsa_server が温めた（ファームを入れた）あとのもの。
+# <デバイス> は H4 で話せるもの。Oasis は /dev/ttymxc2（2M baud・RTS/CTS・raw・min 0 time 0 に
+# しておく。チップは Amazon の bsa_server が温めたあとのもの）、Colorsoft など MediaTek の機種は
+# /dev/stpbt（純正の btmanagerd・acsbtfd を止めてから）。どちらも gbpoc.sh が用意する。
 
 import json
 import struct
@@ -208,7 +209,6 @@ class Peripheral:
         self.f = open(dev, "r+b", buffering=0)
         self.poller = select.poll()
         self.poller.register(self.f, select.POLLIN)
-        self.rx = b""
         self.pending = {}  # opcode -> 戻り値（届くまで None）
         self.acl_len = 27
         self.acl_free = 1
@@ -233,42 +233,38 @@ class Peripheral:
                 continue
             mv = mv[n:]
 
-    def pump(self, timeout_ms=0):
-        """届いたものを読んで処理する。"""
-        ev = self.poller.poll(timeout_ms)
-        if ev:
-            d = self.f.read(4096)
+    def _readn(self, n):
+        """ちょうど n バイト読む（tty は min 0 time 0 で足りない分は 0 が返るので待って読み足す）。"""
+        out = b""
+        t0 = now_ms()
+        while len(out) < n:
+            d = self.f.read(n - len(out))
             if d:
-                self.rx += d
-        while self._one():
-            pass
+                out += d
+                continue
+            if since(t0) > 1000:
+                raise HciError("パケットの途中で止まりました")
+            self.poller.poll(20)
+        return out
 
-    def _one(self):
-        b = self.rx
-        if not b:
-            return False
-        t = b[0]
-        if t == 0x04:
-            if len(b) < 3 or len(b) < 3 + b[2]:
-                return False
-            n = 3 + b[2]
-            self.rx = b[n:]
-            self._event(b[1], b[3:n])
-            return True
-        if t == 0x02:
-            if len(b) < 5:
-                return False
-            ln = struct.unpack("<H", b[3:5])[0]
-            if len(b) < 5 + ln:
-                return False
-            hf = struct.unpack("<H", b[1:3])[0]
-            self.rx = b[5 + ln:]
-            self._acl(hf & 0x0FFF, (hf >> 12) & 3, b[5:5 + ln])
-            return True
-        # 知らない種類（つなぎ始めのごみなど）は 1 バイト捨てて読み直す
-        log("hci: skip byte %02x" % t)
-        self.rx = b[1:]
-        return True
+    def pump(self, timeout_ms=0):
+        """届いたパケットを読んで処理する。
+
+        /dev/stpbt（MediaTek）はふつうのファイルのように読めるだけ読もうとすると止まるので、
+        種類・ヘッダー・中身の長さを見て、ちょうどの長さずつ読む。"""
+        while self.poller.poll(timeout_ms):
+            timeout_ms = 0
+            t = self._readn(1)[0]
+            if t == 0x04:
+                h = self._readn(2)
+                self._event(h[0], self._readn(h[1]))
+            elif t == 0x02:
+                h = self._readn(4)
+                hf, ln = struct.unpack("<HH", h)
+                self._acl(hf & 0x0FFF, (hf >> 12) & 3, self._readn(ln))
+            else:
+                # 知らない種類（つなぎ始めのごみなど）は 1 バイト捨てる
+                log("hci: skip byte %02x" % t)
 
     def cmd(self, ogf, ocf, params=b"", timeout_ms=3000):
         op = (ogf << 10) | ocf
@@ -541,7 +537,8 @@ class Peripheral:
                 except OSError:
                     pass
                 time.sleep(0.2)
-                self.rx = b""
+                while self.poller.poll(0):  # 残りを捨てる
+                    self.f.read(1)
         raise HciError("チップが HCI Reset に答えません")
 
     def setup(self):
@@ -552,6 +549,18 @@ class Peripheral:
             struct.unpack("<H", r[5:7])[0], struct.unpack("<H", r[7:9])[0]))
         r = self.cmd(0x04, 0x009)  # Read BD_ADDR
         self.addr = bytes(r[1:7])
+        self.own_type = 0
+        if self.addr == b"\x00" * 6:
+            # 公開アドレスがまだ入っていない（純正のスタックが入れる機種）→ 固定のランダムアドレスにする
+            import os
+            try:
+                rnd = os.urandom(6)
+            except Exception:  # noqa: BLE001
+                rnd = bytes((now_ms() >> (i * 3)) & 0xFF for i in range(6))
+            self.addr = rnd[:5] + bytes((rnd[5] | 0xC0,))
+            self.cmd(0x08, 0x005, self.addr)  # LE Set Random Address
+            self.own_type = 1
+            log("公開アドレスが空なので、ランダムアドレスを使う")
         log("アドレス: %s" % ":".join("%02x" % x for x in reversed(self.addr)))
         r = self.cmd(0x08, 0x003)  # LE Read Local Supported Features
         log("LE の機能: %s" % hexs(r[1:9]))
@@ -574,7 +583,7 @@ class Peripheral:
             self.cmd(0x08, 0x00A, b"\x00")
             return
         # 30ms 間隔、ADV_IND、公開アドレス、3 チャンネル
-        self.cmd(0x08, 0x006, struct.pack("<HHBBB6sBB", 48, 48, 0, 0, 0, b"\x00" * 6, 7, 0))
+        self.cmd(0x08, 0x006, struct.pack("<HHBBB6sBB", 48, 48, 0, self.own_type, 0, b"\x00" * 6, 7, 0))
         name = self.name.encode()
         adv = bytes((2, 0x01, 0x06, len(name) + 1, 0x09)) + name
         self.cmd(0x08, 0x008, bytes((len(adv),)) + adv + b"\x00" * (31 - len(adv)))

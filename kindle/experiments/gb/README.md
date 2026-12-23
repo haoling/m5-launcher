@@ -7,8 +7,11 @@
 - `gbpoc.py`: HCI（UART の H4）と、ペリフェラルとしての最小の ATT サーバー（GAP と NUS だけ）、
   Gadgetbridge の行の読み書き。MicroPython の unix 版（Kindle のランチャーと同じもの）でも CPython でも動きます。
   ペアリングはしません（頼まれたら「対応していない」と返す）。
-- `gbpoc.sh`: Oasis 3 で動かす包み。Amazon の `bsa_server` にチップを温めて（ファームを書き込んで）もらってから
-  止め、`/dev/ttymxc2` を 2M baud・RTS/CTS で引き継ぎます。終わったら `btd` を戻し、チップの電源を切ります。
+- `gbpoc.sh`: Kindle で動かす包み。
+  - Oasis 3 など Broadcom（`/dev/ttymxc2`）: Amazon の `bsa_server` にチップを温めて（ファームを書き込んで）もらってから
+    止め、2M baud・RTS/CTS で引き継ぎます。終わったら `btd` を戻し、チップの電源を切ります。
+  - Colorsoft など MediaTek（`/dev/stpbt`）: 純正の `btmanagerd`・`acsbtfd` を upstart で止めて開きます
+    （`wmt_cli bluetooth on` も）。終わったらその 2 つを起こし直します。Wi-Fi と共用の `wmt_service` などには触りません。
 - `bt-probe.sh`: Oasis の Bluetooth まわりを読むだけの調査。
 - `sim_phone.py`: PC で試す疑似スマホ。Bumble の仮想コントローラーを pty に出して `gbpoc.py` に渡し、
   もう 1 台で Gadgetbridge のふりをします（`\n` の前の 1 字を捨てる、20 バイトずつ書く、
@@ -25,7 +28,7 @@ python3 sim_phone.py "micropython -X heapsize=32M"  # MicroPython の unix 版�
 ケースは ascii（`\uXXXX` の JSON）・latin1（charset の無い UTF-8 の日本語と絵文字）・long（日本語 2 万字、
 通信路上 12 万バイト）・err・notify（スマホから通知を送り込む）。CPython・MicroPython とも全部通ります。
 
-## Oasis で試す
+## Kindle で試す
 
 1. `sh bt-probe.sh > /mnt/us/bt-probe.txt 2>&1`（読むだけ）
 2. スマホの Gadgetbridge で、前に追加した M5 の Bangle.js があれば、そのまま残してかまいません（名前が違う別の端末になります）。

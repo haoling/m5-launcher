@@ -1,14 +1,15 @@
 #!/bin/sh
-# Oasis で gbpoc.py を動かす: Amazon の Bluetooth（bsa_server）にチップを温めてもらってから止め、
-# UART（/dev/ttymxc2）を引き継いで、Bangle.js として Gadgetbridge とつながる。
-# 終わったら（Ctrl-C でも）btd を戻し、チップの電源を切ってから btd を起こし直す。
+# Kindle で gbpoc.py を動かし、Bangle.js として Gadgetbridge とつながる。
+#   Oasis 3 など Broadcom（/dev/ttymxc2）: Amazon の bsa_server にチップを温めてもらってから止め、UART を引き継ぐ。
+#     終わったら（Ctrl-C でも）btd を戻し、チップの電源を切ってから btd を起こし直す。
+#   Colorsoft など MediaTek（/dev/stpbt）: 純正の btmanagerd・acsbtfd を upstart で止めて /dev/stpbt を開く。
+#     終わったらその 2 つを起こし直す。wmt_service など Wi-Fi と共用のものには触らない。
 #
 #   sh gbpoc.sh hello 120                     120 秒アドバタイズ（つながったらスマホからの通知などを出す）
 #   sh gbpoc.sh http https://example.com/ 120 120 秒以内につながったら url を取ってきてもらう
 #
 # 記録は /mnt/us/gbpoc.log にも残す。SSH から動かすこと（画面には何も出ない）。
 # 手順は kindle-hid-passthrough（GPL）の README・ログで知った事実をもとに自前で書いた。
-DEV=/dev/ttymxc2
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=${M5K_ROOT:-/mnt/us/m5kindle}
 LOG=/mnt/us/gbpoc.log
@@ -19,8 +20,13 @@ if [ -z "$GBPOC_CHILD" ]; then
   exit
 fi
 
-[ -c "$DEV" ] || { echo "$DEV がありません（Oasis 3 以外？）"; exit 1; }
-command -v bsa_server >/dev/null 2>&1 || ls /usr/bin/bsa_server >/dev/null 2>&1 || echo "注意: bsa_server が見つかりません"
+if [ -c /dev/stpbt ]; then
+  CHIP=mtk DEV=/dev/stpbt
+elif [ -c /dev/ttymxc2 ]; then
+  CHIP=brcm DEV=/dev/ttymxc2
+else
+  echo "Bluetooth のデバイス（/dev/stpbt・/dev/ttymxc2）がありません"; exit 1
+fi
 
 pids() { pgrep -x "$1" 2>/dev/null || pidof "$1" 2>/dev/null; }
 
@@ -28,6 +34,14 @@ restore() {
   trap - EXIT INT TERM
   echo "--- 戻す"
   [ -n "$MPPID" ] && kill "$MPPID" 2>/dev/null
+  if [ "$CHIP" = mtk ]; then
+    sleep 0.5
+    initctl start btmanagerd >/dev/null 2>&1
+    initctl start acsbtfd >/dev/null 2>&1
+    lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
+    echo "btmanagerd・acsbtfd を起こし直しました"
+    return
+  fi
   for p in $(pids btd); do kill -CONT "$p" 2>/dev/null; done
   echo 1 > /proc/bluetooth/sleep/proto 2>/dev/null
   echo 0 > /proc/bluetooth/btenable 2>/dev/null
@@ -38,8 +52,26 @@ restore() {
 trap restore EXIT
 trap 'exit 130' INT TERM
 
-echo "=== gbpoc $(date)"
+echo "=== gbpoc $(date) $CHIP $DEV"
 lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
+
+if [ "$CHIP" = mtk ]; then
+  # 1. 純正の Bluetooth（respawn される upstart のジョブなので kill せず stop）を止めて /dev/stpbt を空ける
+  initctl stop acsbtfd >/dev/null 2>&1
+  initctl stop btmanagerd >/dev/null 2>&1
+  i=0
+  while fuser "$DEV" >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.2; i=$((i + 1)); done
+  if fuser "$DEV" >/dev/null 2>&1; then
+    echo "$DEV をまだ使っているものがあります:"; fuser "$DEV"; exit 1
+  fi
+  # 2. Bluetooth の部分に電源を入れる（Wi-Fi と共用のチップ）
+  if [ -x /usr/bin/wmt_cli ]; then
+    T=; command -v timeout >/dev/null 2>&1 && T="timeout 10"
+    $T /usr/bin/wmt_cli bluetooth on
+    echo "wmt_cli bluetooth on: $?"
+  fi
+  sleep 0.5
+else
 
 # 1. bsa_server にチップを温めてもらう（ファームの書き込みは bsa_server がする）
 for p in $(pids btd); do kill -CONT "$p" 2>/dev/null; done
@@ -67,6 +99,7 @@ echo 0 > /proc/bluetooth/sleep/btwake 2>/dev/null
 sleep 0.5
 # CPU が深く眠ると 2M baud の受信を取りこぼすので、待ち時間の上限 80us を頼む（fd を開いている間だけ効く）
 exec 3>/dev/cpu_dma_latency 2>/dev/null && printf '\120\000\000\000' >&3
+fi
 
 # 4. 動かす
 . "$ROOT/runtime/mp.sh"
