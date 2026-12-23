@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>時計の配置 - m5-launcher</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 1280px; }
+  .contents { display: contents; }
+  .editor { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 20px; align-items: start; }
+  @media (max-width: 900px) { .editor { grid-template-columns: 1fr; } }
+  .stage { position: sticky; top: 72px; text-align: center; background: var(--soft); border-radius: 10px; padding: 12px; }
+  #view { max-width: 100%; max-height: calc(100vh - 150px); border: 1px solid var(--line); background: #fff; touch-action: none; vertical-align: middle; cursor: default; }
+  #view.move { cursor: move; }
+  #view.resize { cursor: nwse-resize; }
+  .stage .muted { margin: 8px 0 0; font-size: .82rem; }
+  .side > .card { padding: 14px 16px; }
+  .side h3 { margin: 0 0 10px; font-size: 1rem; }
+  .side .form { gap: 8px 12px; }
+  .side .form > .label { font-size: .84rem; padding-top: 5px; }
+  .side input[type=number] { width: 5.5em; }
+  .side input[type=text].grow { width: 100%; }
+  #layoutList { width: 100%; }
+  .parts details { margin: 0; }
+  .parts details + details { margin-top: 8px; }
+  .parts summary { font-weight: 600; }
+  .parts details.sel > summary { color: var(--accent); }
+  .colorbox { display: inline-flex; align-items: center; gap: 6px; }
+  .colorbox input[type=color] { width: 36px; height: 30px; padding: 0 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+  .colorbox input[type=text] { width: 6.5em; }
+  .problems { margin: 10px 0 0; padding-left: 1.2em; font-size: .86rem; }
+  .problems li.err { color: var(--err); }
+  .problems li.warn { color: var(--warn-fg); }
+  .problems:empty { display: none; }
+  #okLine { font-size: .86rem; color: var(--ok); margin: 10px 0 0; }
+  textarea#paste { width: 100%; min-height: 8em; font-family: var(--mono); font-size: .8rem; }
+  .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+  <nav class="site-nav">
+    <a href="./">ホーム</a>
+    <a href="flash.html">書き込み・USB</a>
+    <a href="files.html">ファイル（USB）</a>
+    <a href="convert.html">本の変換</a>
+    <a href="image.html">画像の変換</a>
+    <a href="clock-layout.html" aria-current="page">時計の配置</a>
+    <a href="send.html">端末へ送る</a>
+  </nav>
+</div></header>
+
+<main>
+  <div class="page-head">
+    <h1>時計の配置</h1>
+    <p>時計アプリ（M5Paper）と Kindle の時計セイバーの配置のファイル（<code>clock_layouts.json</code>）を作ります。画面の大きさを選び、背景を読み込んで、その上で文字盤や日付をドラッグして置けます。作業はこのブラウザの中だけで行い、途中の配置はこのブラウザに残ります（背景は残りません）。</p>
+    <details class="plain">
+      <summary>くわしく</summary>
+      <div class="body">
+        <ul class="muted">
+          <li>できたファイルは、M5Paper なら microSD の <code>/config/clock_layouts.json</code>、Kindle なら <code>m5kindle/sd/config/clock_layouts.json</code> に置き換えます（ファイルサーバーや USB で）。設定画面の「配置」に、ファイルの順で出ます。</li>
+          <li>端末にある今のファイルを読み込んで、配置を直したり足したりできます。ファイルが無いときは、「内蔵の配置から」で端末と同じ内蔵の配置を元にできます。</li>
+          <li>座標は画面の点です。M5Paper は 540×960、Kindle の時計セイバーは 720×960 で、横向きの配置（「横向き」にチェック）は縦横が逆になります。</li>
+          <li>見本の絵は端末と同じ字体ではないので、字の幅は少し違います。きわどい置き方は端末で確かめてください。</li>
+          <li>背景の画像は、端末では左上に合わせてそのままの大きさで描きます。画面の大きさに合わせた背景は<a href="image.html">画像の変換</a>で作れます（Kindle の時計セイバーは「指定する」で 720×960）。</li>
+        </ul>
+      </div>
+    </details>
+  </div>
+
+  <section>
+    <h2>画面とファイル</h2>
+    <div class="card">
+      <div class="form">
+        <div class="label">画面</div>
+        <div class="ctrl chips">
+          <label class="chip"><input type="radio" name="dev" value="540x960" checked> M5Paper <small>540×960</small></label>
+          <label class="chip"><input type="radio" name="dev" value="720x960"> Kindle（時計セイバー） <small>720×960</small></label>
+          <label class="chip"><input type="radio" name="dev" value="custom"> 指定する</label>
+          <span id="customBox" hidden>縦向きで <input type="number" id="cw" min="100" max="4000" value="540"> × <input type="number" id="ch" min="100" max="4000" value="960"></span>
+        </div>
+
+        <div class="label">ファイル</div>
+        <div class="ctrl">
+          <div class="row">
+            <button class="btn sub small" id="openBtn">読み込む…</button>
+            <input type="file" id="openFile" accept=".json,application/json" hidden>
+            <button class="btn sub small" id="builtinBtn">内蔵の配置から</button>
+            <button class="btn sub small" id="clearBtn">空にする</button>
+          </div>
+          <details class="plain" style="margin-top:8px">
+            <summary>貼り付けて読み込む</summary>
+            <div class="body">
+              <textarea id="paste" placeholder='{"layouts": [ ... ]}'></textarea>
+              <div class="btns"><button class="btn sub small" id="pasteBtn">これを読み込む</button></div>
+            </div>
+          </details>
+          <p class="muted" id="fileNote"></p>
+        </div>
+
+        <div class="label">背景</div>
+        <div class="ctrl">
+          <div class="row">
+            <button class="btn sub small" id="bgBtn">画像を読み込む…</button>
+            <input type="file" id="bgFile" accept="image/*" hidden>
+            <button class="btn sub small" id="bgClear" hidden>外す</button>
+            <span id="bgInfo" class="muted"></span>
+          </div>
+          <div class="chips" style="margin-top:8px">
+            <label class="chip"><input type="radio" name="bgfit" value="asis" checked> そのまま（端末と同じ）</label>
+            <label class="chip"><input type="radio" name="bgfit" value="cover"> 画面に合わせる（見るだけ）</label>
+          </div>
+        </div>
+
+        <div class="label">見本</div>
+        <div class="ctrl">
+          <div class="row">
+            <label>時刻 <input type="time" id="sTime" value="10:10"></label>
+            <label>更新の間隔 <select id="sWidth"><option>5</option><option selected>10</option><option>15</option><option>30</option></select> 分</label>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <label>電池 <select id="sBat">
+              <option value="85">85%</option>
+              <option value="30">30%（減ると大きく）</option>
+              <option value="10">10%（減ると大きく）</option>
+              <option value="none">出さない</option>
+            </select></label>
+            <label class="check"><input type="checkbox" id="sWx" checked> 天気</label>
+            <label>背景の上の字 <select id="sPlate"><option value="plate">白い板</option><option value="halo">縁取り</option></select></label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>配置</h2>
+    <div class="editor">
+      <div class="stage">
+        <canvas id="view" tabindex="0"></canvas>
+        <p class="muted">部品をドラッグで動かし、青い角で大きさを変えます。選んだ部品は矢印キーで 1 点（Shift で 10 点）ずつ動きます。<span id="pos"></span></p>
+      </div>
+
+      <div class="side">
+        <div class="card">
+          <h3>配置の一覧</h3>
+          <select id="layoutList" size="8"></select>
+          <div class="btns">
+            <select id="newKind"><option value="analog">アナログ</option><option value="digital">デジタル</option><option value="words">言葉</option></select>
+            <label class="check"><input type="checkbox" id="newLand"> 横向き</label>
+            <button class="btn small" id="addBtn">足す</button>
+          </div>
+          <div class="btns">
+            <button class="btn sub small" id="dupBtn">複製</button>
+            <button class="btn sub small" id="upBtn">↑ 上へ</button>
+            <button class="btn sub small" id="downBtn">↓ 下へ</button>
+            <button class="btn sub small" id="delBtn">消す</button>
+          </div>
+        </div>
+
+        <div class="card" id="editCard" hidden>
+          <h3>この配置</h3>
+          <div class="form">
+            <div class="label">id</div>
+            <div class="ctrl"><input type="text" id="fId" class="grow" spellcheck="false"></div>
+            <div class="label">名前</div>
+            <div class="ctrl"><input type="text" id="fName" class="grow"></div>
+            <div class="label">表示</div>
+            <div class="ctrl"><select id="fKind"><option value="analog">アナログ</option><option value="digital">デジタル</option><option value="words">言葉</option></select></div>
+            <div class="label">向き</div>
+            <div class="ctrl"><label class="check"><input type="checkbox" id="fLand"> 横向き</label></div>
+          </div>
+          <div class="parts" id="parts" style="margin-top:12px"></div>
+          <ul class="problems" id="problems"></ul>
+          <p id="okLine" hidden>この配置は端末で読めます。</p>
+        </div>
+
+        <div class="card">
+          <h3>書き出す</h3>
+          <div class="btns">
+            <button class="btn" id="dlBtn">clock_layouts.json をダウンロード</button>
+            <button class="btn sub small" id="copyBtn">コピー</button>
+          </div>
+          <p class="muted" id="outNote"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer"><div class="inner">
+  <span>m5-launcher</span>
+  <a href="https://github.com/haoling/m5-launcher">GitHub</a>
+</div></footer>
+
+<script type="module" src="clock-layout.js"></script>
+</body>
+</html>

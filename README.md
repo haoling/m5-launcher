@@ -299,6 +299,7 @@ Pages の「ファイル（USB）」ページで、USB でつないだ端末の 
   - 時刻を合わせる（Wi-Fi）: アプリ同期と同じく、配信元の応答の時刻で合わせます。時差も同じく `/config/launcher.json` の `utc_offset` を使います。
   - ランチャーへ: 時計をやめてランチャーに戻ります。
 - 設定は `/config/clock.json` に残ります。
+- 配置は Pages の「時計の配置」ページ（`clock-layout.html`）でも作れます。画面の大きさ（M5Paper 540x960・Kindle の時計セイバー 720x960・指定する）を選び、背景の画像を読み込んで、その上で部品をドラッグして置き、`clock_layouts.json` をダウンロードします。端末の今のファイルを読み込んで直したり、内蔵の配置（Pages を組むときに `tools/build_site.py` が `clock-layouts-builtin.json` に書き出す）を元にしたりもできます。
 - 配置のファイル（`/config/clock_layouts.json`）は `{"layouts": [配置, 配置, ...]}` の形で、配置ごとに部品の場所・大きさ・色を決めます。YAML ではなく JSON なのは、MicroPython に入っている `json` で確実に読めるからです（内蔵の配置は、配置ごと・部品ごとに改行して書き出すので、そのまま書き直せます）。数は画面の点で、縦は 540x960、横向き（`"land": true`）は 960x540 です。寄せ（`align`）は `"left"` / `"center"` / `"right"`、色は `"#RRGGBB"`（灰色 16 段で描きます）か `"black"` `"white"` `"gray"` です。例（言葉・横向き・右に寄せる）:
 
   ```json

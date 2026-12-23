@@ -5,6 +5,7 @@
   index.html など           web/ の中身（トップ・書き込み・変換・送信の各ページ）
   m5-inbox-send.py          受け取り箱へ送るコマンド（tools/ から。送信ページからダウンロードする）
   m5book-convert.py         本を .m5b に変換するコマンド（tools/ から。変換ページからダウンロードする）
+  clock-layouts-builtin.json 時計の内蔵の配置（画面の大きさごと。時計の配置ページが「内蔵の配置から」で使う）
   apps/index.json           配信するアプリの一覧（同期アプリが読む）
   apps/<id>/...             アプリのファイル（.py と、それをコンパイルした .mpy の両方。下を参照）
   firmware/<device>/        ファーム（firmware.bin、0x0 から書く）
@@ -335,6 +336,21 @@ def build_fonts(out, fonts_dir):
     print(f"fonts: 共通フォント {n} 個")
 
 
+def build_clock_layouts(out):
+    """時計の内蔵の配置を、M5Paper（540x960）と Kindle（720x960）の画面に合わせて書き出す。"""
+    sys.path.insert(0, str(ROOT / "apps" / "clock"))
+    try:
+        import clock_layouts
+    finally:
+        sys.path.pop(0)
+    data = {}
+    for w, h in ((540, 960), (720, 960)):
+        clock_layouts.set_screen(w, h)
+        data["%dx%d" % (w, h)] = json.loads(clock_layouts.dumps_builtin())["layouts"]
+    clock_layouts.set_screen(540, 960)
+    (out / "clock-layouts-builtin.json").write_text(json.dumps(data, ensure_ascii=False))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site")
@@ -355,6 +371,7 @@ def main():
     (out / ".nojekyll").write_text("")
     for name in ("m5-inbox-send.py", "m5book-convert.py"):
         shutil.copy2(ROOT / "tools" / name, out / name)
+    build_clock_layouts(out)
     build_apps(out, mpy_cross)
     build_device(out, args.version, mpy_cross)
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
