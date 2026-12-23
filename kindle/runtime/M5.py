@@ -27,6 +27,7 @@ EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 47, 53, 54, 57
 BTN_TOUCH = 330
 KEY_PAGEUP, KEY_PAGEDOWN = 104, 109
+KEY_POWER = 116
 # 入力の場所は機種で違う（Oasis: タッチ event9 cyttsp5_mt・ページ送り event4 gpio-keys、Colorsoft: タッチ event1 pt_mt・
 # ページ送り無し）。/proc/bus/input/devices から探す（_find_inputs）。環境変数で決め打ちもできる
 TOUCH_DEV = os.getenv("M5K_TOUCH")
@@ -76,6 +77,28 @@ def _find_inputs():
                 (_bits_has(info.get("BKEY", ""), KEY_PAGEUP) or _bits_has(info.get("BKEY", ""), KEY_PAGEDOWN)):
             keys = dev
     return touch or "/dev/input/event9", keys
+
+
+def _find_power():
+    """電源ボタン（KEY_POWER）を持つ本物の入力の /dev/input/eventN をすべて。
+    Oasis は snvs-powerkey（event0）と max77796-key（event1）の 2 つあり、押して来るのは片方だけなので両方読む。
+    Colorsoft は bd71828-pwrkey。専有しないで読む（powerd も読むため）。"""
+    found = []
+    try:
+        with open("/proc/bus/input/devices") as f:
+            blocks = f.read().split("\n\n")
+    except OSError:
+        return found
+    for b in blocks:
+        info = {}
+        for line in b.split("\n"):
+            if len(line) > 3 and line[1] == ":":
+                k, _, v = line[3:].partition("=")
+                info[line[0] + k] = v.strip().strip('"')
+        ev = [h for h in info.get("HHandlers", "").split() if h.startswith("event")]
+        if ev and "virtual" not in info.get("SSysfs", "") and _bits_has(info.get("BKEY", ""), KEY_POWER):
+            found.append("/dev/input/" + ev[0])
+    return found
 
 
 class _Fonts:
@@ -429,6 +452,7 @@ Touch = _Touch()
 Power = _Power()
 
 _touch_fd = _keys_fd = None
+_power_fds = []
 _raw_x = _raw_y = 0
 _raw_down = False
 _scale = None  # タッチの座標 → 画面の座標
@@ -511,6 +535,16 @@ def begin():
     print("M5: touch %s, keys %s" % (touch_dev, keys_dev))
     _touch_fd = _open_input(touch_dev)
     _keys_fd = _open_input(keys_dev) if keys_dev else None
+    # 電源ボタン（リモート接続中のロック用、_check_power）。ページ送りと同じ入力なら、そちらで読む
+    power_devs = os.getenv("M5K_POWER").split(",") if os.getenv("M5K_POWER") else _find_power()
+    print("M5: power %s" % " ".join(power_devs))
+    del _power_fds[:]
+    for d in power_devs:
+        if d != keys_dev:
+            try:
+                _power_fds.append(kindle.ev_open(d, False))
+            except OSError as e:
+                print("M5: power button %s: %s" % (d, e))
     try:
         xmin, xmax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_X)
         ymin, ymax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_Y)
@@ -538,10 +572,11 @@ def screen_size():
 
 def end():
     global _touch_fd, _keys_fd
-    for fd in (_touch_fd, _keys_fd):
+    for fd in [_touch_fd, _keys_fd] + _power_fds:
         if fd is not None:
             kindle.ev_close(fd)
     _touch_fd = _keys_fd = None
+    del _power_fds[:]
     if not SIM:
         kindle.fb_close()
 
@@ -662,6 +697,7 @@ def _check_orientation():
     global _flip, _accel_t
     now = time.ticks_ms()
     _check_wake(now)  # 起きたかどうかは毎回見る（stat 1 回なので軽い）
+    _check_power()
     if time.ticks_diff(now, _accel_t) < 500:
         return
     _accel_t = now
@@ -684,6 +720,162 @@ def _check_orientation():
         _lcd.set_flip(flip)
         if Lcd._depth == 0:
             _lcd.flush(True)
+
+
+# リモート接続中のロック。リモート接続がオンの間は、Wi-Fi を切らないよう powerd の preventScreenSaver を立てているので、
+# 電源ボタンを押しても Kindle はスクリーンセーバーに入らない（画面も明かりも点いたまま、触れば操作できる）。
+# そこで、オンの間に電源ボタンを押したら、自分で明かりを消し「リモート接続オン」とだけ出して、もう一度押すまで
+# タッチとボタンを捨てる（眠りはしないので、外からの SSH はつながったまま）。
+# - 長押し（電源メニュー・再起動）とぶつからないよう、短く押して離したときだけ
+# - powerd が自分でスクリーンセーバーに入ったとき（リモート接続がオフ・preventScreenSaver が効かない FW）は何もしない
+# - 明かりは lipc の flIntensity を 0 にし、元の値を LOCK_FL に置く（落ちても run.sh が終わるときに戻す）
+LOCK_FL = "/var/tmp/m5k-lock-fl"
+REMOTE_RUN = "/var/tmp/m5k-remote"  # remote.sh がオンの間だけ作る
+LOCK_TEXT = "リモート接続オン"
+POWER_SHORT = 1500  # これより長く押したら長押し（ms）
+_power_down = None  # 押した時刻
+_power_tap = False  # 短く押して離した（_check_power が拾う）
+_locked = False
+
+
+def _power_key(v):
+    global _power_down, _power_tap
+    now = time.ticks_ms()
+    print("M5: power key %d" % v)  # 実機で届いているかを last.log で見るため（押したときだけ）
+    if v == 1:
+        _power_down = now
+    elif v == 0 and _power_down is not None:
+        if time.ticks_diff(now, _power_down) < POWER_SHORT:
+            _power_tap = True
+        _power_down = None
+
+
+def _poll_power(ms):
+    """電源ボタンの入力を読む（最初の 1 つだけ ms まで待つ）。"""
+    for i, fd in enumerate(_power_fds):
+        wait = ms if i == 0 else 0
+        while True:
+            ev = kindle.ev_read(fd, wait)
+            if ev is None:
+                break
+            wait = 0
+            if ev[0] == EV_KEY and ev[1] == KEY_POWER:
+                _power_key(ev[2])
+
+
+def _read_power():
+    """電源ボタンの入力を読み、短く押して離したら True。"""
+    global _power_tap
+    _poll_power(0)
+    tap, _power_tap = _power_tap, False
+    return tap
+
+
+def remote_on():
+    try:
+        os.stat(REMOTE_RUN)
+    except OSError:
+        return False
+    return os.system("pidof cloudflared >/dev/null 2>&1") == 0
+
+
+def _lipc(prop, value=None):
+    if value is None:
+        import netstat
+        return netstat._get("com.lab126.powerd", prop)
+    os.system("lipc-set-prop com.lab126.powerd %s %s >/dev/null 2>&1" % (prop, value))
+
+
+def _check_power():
+    if _locked or SIM or NOINPUT:
+        return
+    if not _read_power():
+        return
+    if not remote_on():
+        print("M5: power: remote is off")
+        return
+    # powerd が自分で眠りに入るなら任せる（少し待ってから見る）
+    time.sleep_ms(800)
+    st = _lipc("state")
+    if in_saver() or (st or "active") != "active":
+        print("M5: power: powerd is %s" % st)
+        return
+    print("M5: power: lock")
+    lock()
+
+
+def _drain():
+    for fd in (_touch_fd, _keys_fd):
+        while fd is not None and kindle.ev_read(fd, 0) is not None:
+            pass
+
+
+def _draw_lock():
+    """「リモート接続オン」だけの画面を Kindle の画面に直接出す。アプリの絵（スプライト）は壊さないよう、
+    別の micropython（lockscreen.py）に描かせる。戻るときは redraw() でスプライトを出し直す。"""
+    here = __file__.rsplit("/", 1)[0] if "/" in __file__ else "."
+    mp = None
+    try:
+        import sys
+        mp = sys.executable
+    except (ImportError, AttributeError):
+        pass
+    for p in (mp, "/var/tmp/m5k-mp/micropython", here + "/../micropython"):
+        if p:
+            try:
+                os.stat(p)
+                mp = p
+                break
+            except OSError:
+                pass
+    os.system("M5K_LOGICAL=%dx%d M5K_NOINPUT=1 %s %s/lockscreen.py '%s' %d >/dev/null 2>&1"
+              % (LOGICAL[0], LOGICAL[1], mp, here, LOCK_TEXT, 1 if _flip else 0))
+
+
+def lock():
+    """リモート接続中のロック。もう一度電源ボタンを押すか、リモート接続がオフになるまで戻らない。"""
+    global _locked, _raw_down, _power_tap
+    _locked = True
+    fl = _lipc("flIntensity")
+    try:
+        if fl and fl != "0":
+            with open(LOCK_FL, "w") as f:
+                f.write(fl)
+        _lipc("flIntensity", 0)
+        _draw_lock()
+        _drain()
+        n = 0
+        while True:
+            # 電源ボタンを待つ（タッチ・ページ送りは捨てる）
+            if _power_fds:
+                _poll_power(500)
+            else:
+                time.sleep_ms(200)
+                while _keys_fd is not None:
+                    ev = kindle.ev_read(_keys_fd, 0)
+                    if ev is None:
+                        break
+                    if ev[0] == EV_KEY and ev[1] == KEY_POWER:
+                        _power_key(ev[2])
+            _drain()
+            if _power_tap:
+                _power_tap = False
+                break
+            n += 1
+            if n % 20 == 0 and not remote_on():  # 10 秒ごと。時間切れなどでオフになったら戻す
+                break
+    finally:
+        _drain()
+        _raw_down = False
+        Touch.down = False
+        redraw()
+        if fl and fl != "0":
+            _lipc("flIntensity", fl)
+        try:
+            os.remove(LOCK_FL)
+        except OSError:
+            pass
+        _locked = False
 
 
 def _key(c):
@@ -752,7 +944,9 @@ def update():
         if ev is None:
             break
         t, c, v = ev
-        if not drop and t == EV_KEY and v == 1 and _key(c) is not None:
+        if t == EV_KEY and c == KEY_POWER:
+            _power_key(v)
+        elif not drop and t == EV_KEY and v == 1 and _key(c) is not None:
             _key(c)._pressed = True
     while True:
         ev = kindle.ev_read(_touch_fd, 0)
@@ -803,7 +997,9 @@ def _push_back(fd, ev):
     global _raw_x, _raw_y, _raw_down
     t, c, v = ev
     if fd == _keys_fd:
-        if t == EV_KEY and v == 1 and _key(c) is not None:
+        if t == EV_KEY and c == KEY_POWER:
+            _power_key(v)
+        elif t == EV_KEY and v == 1 and _key(c) is not None:
             _key(c)._pending = True
         return
     if t == EV_ABS and c == ABS_MT_POSITION_X:
