@@ -658,7 +658,9 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_draw_qr_obj, 4, 4, l_draw_qr);
 //   min_w / min_h を下回らない範囲で、展開しながら 1/8 刻みで縮める（小さく出すものは速い）。0 なら元の大きさ
 // jpg_has(key) -> (w, h, 元の幅, 元の高さ) か None
 // jpg_draw(key, sx, sy, sw, sh, dx, dy, dw, dh)
-//   元の画像の (sx, sy, sw, sh) を、スプライトのドット（回転なし）の (dx, dy, dw, dh) に、なめらかに伸び縮みして描く
+//   元の画像の (sx, sy, sw, sh) を、スプライトのドットの (dx, dy, dw, dh) に、なめらかに伸び縮みして描く。
+//   画面を回しているとき（set_rotation）は、回した向きでのドット。
+//   JPG_ROT があれば回していても描ける（無い古い実行ファイルでは ValueError になる）
 // jpg_clear()
 // M5GFX の drawJpg（TJpgDec）より何倍も速い（NEON、縮小しながらの展開、色を作らない）。
 
@@ -827,15 +829,81 @@ static mp_obj_t l_jpg_clear(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_jpg_clear_obj, l_jpg_clear);
 
+namespace {
+
+// d0 から n ドット分の、展開したものの中の位置 a[i] と、次のドットを混ぜる割合 t[i]（0〜256）
+void jpg_steps(int n, int d0, float b, float k, int len, int *a, int *t) {
+    for (int i = 0; i < n; i++) {
+        float u = b + (d0 + i + 0.5f) * k - 0.5f;
+        if (u < 0) u = 0;
+        if (u > len - 1) u = (float)(len - 1);
+        int q = (int)u;
+        if (q >= len - 1) q = len - 2 < 0 ? 0 : len - 2;
+        a[i] = q;
+        t[i] = len < 2 ? 0 : (int)((u - q) * 256.0f);
+    }
+}
+
+// 画面を回しているときの jpg_draw。(dx, dy, dw, dh) は回した向きでのドット。
+// 横向きではスプライトを縦に飛び飛びに書くことになるので、キャッシュに乗るよう 16 列ずつ進める
+void jpg_draw_rot(const JSlot *j, float sx, float sy, float sw, float sh, int dx, int dy, int dw, int dh) {
+    int r = sp->getRotation() & 3;
+    int RW = r & 1 ? SH : SW, RH = r & 1 ? SW : SH;
+    int x0 = dx < 0 ? 0 : dx, x1 = dx + dw > RW ? RW : dx + dw;
+    int y0 = dy < 0 ? 0 : dy, y1 = dy + dh > RH ? RH : dy + dh;
+    if (x0 >= x1 || y0 >= y1) return;
+    int n = x1 - x0, m = y1 - y0;
+    int *xi = (int *)malloc(sizeof(int) * 2 * (n + m));
+    if (!xi) mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("jpg_draw"));
+    int *xf = xi + n, *yi = xf + n, *yf = yi + m;
+    float fx = (float)j->w / j->ow, fy = (float)j->h / j->oh;
+    jpg_steps(n, x0 - dx, sx * fx, sw * fx / dw, j->w, xi, xf);
+    jpg_steps(m, y0 - dy, sy * fy, sh * fy / dh, j->h, yi, yf);
+    // 回した向きの (x, y) は、スプライトの base + x * ux + y * uy ドット目
+    ptrdiff_t base, ux, uy;
+    switch (r) {
+        case 1: base = SW - 1; ux = SW; uy = -1; break;
+        case 2: base = (ptrdiff_t)SW * SH - 1; ux = -1; uy = -(ptrdiff_t)SW; break;
+        default: base = (ptrdiff_t)SW * (SH - 1); ux = -(ptrdiff_t)SW; uy = 1; break;
+    }
+    uint8_t *dst = (uint8_t *)sp->getBuffer();
+    int jc = j->c, nx = j->w > 1 ? jc : 0;
+    size_t stride = (size_t)j->w * jc, ny = j->h > 1 ? stride : 0;
+    for (int xb = 0; xb < n; xb += 16) {
+        int xe = xb + 16 < n ? xb + 16 : n;
+        for (int y = 0; y < m; y++) {
+            const uint8_t *r0 = j->px + yi[y] * stride, *r1 = r0 + ny;
+            int wy = yf[y];
+            uint8_t *o = dst + (base + (ptrdiff_t)(x0 + xb) * ux + (ptrdiff_t)(y0 + y) * uy) * CB;
+            for (int i = xb; i < xe; i++, o += ux * CB) {
+                int a = xi[i] * jc, t = xf[i];
+                for (int k = 0; k < CB; k++) {
+                    int c = a + (jc == 3 ? k : 0);
+                    int top = r0[c] * (256 - t) + r0[c + nx] * t;
+                    int bot = r1[c] * (256 - t) + r1[c + nx] * t;
+                    o[k] = (uint8_t)((top * (256 - wy) + bot * wy) >> 16);
+                }
+            }
+        }
+    }
+    free(xi);
+    mark_hr(x0, y0, n, m);
+}
+
+}  // namespace
+
 static mp_obj_t l_jpg_draw(size_t n_args, const mp_obj_t *args) {
     need();
     JSlot *j = jfind(I(args[0]));
     if (!j) mp_raise_msg(&mp_type_KeyError, MP_ERROR_TEXT("jpg_draw"));
-    if (sp->getRotation() & 3) mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("jpg_draw: rotation"));
     float sx = (float)mp_obj_get_float(args[1]), sy = (float)mp_obj_get_float(args[2]);
     float sw = (float)mp_obj_get_float(args[3]), sh = (float)mp_obj_get_float(args[4]);
     int dx = I(args[5]), dy = I(args[6]), dw = I(args[7]), dh = I(args[8]);
     if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return mp_const_none;
+    if (sp->getRotation() & 3) {
+        jpg_draw_rot(j, sx, sy, sw, sh, dx, dy, dw, dh);
+        return mp_const_none;
+    }
     // 元の画像の座標 → 展開したものの座標
     float fx = (float)j->w / j->ow, fy = (float)j->h / j->oh;
     float kx = sw * fx / dw, ky = sh * fy / dh;  // 描く 1 ドットあたり、展開したもののドット
@@ -1024,6 +1092,7 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&l_init_obj)},
     {MP_ROM_QSTR(MP_QSTR_flush), MP_ROM_PTR(&l_flush_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_font_dir), MP_ROM_PTR(&l_set_font_dir_obj)},
+    {MP_ROM_QSTR(MP_QSTR_JPG_ROT), MP_ROM_INT(1)},
     {MP_ROM_QSTR(MP_QSTR_touch_xy), MP_ROM_PTR(&l_touch_xy_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_epd_mode), MP_ROM_PTR(&l_set_epd_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_flip), MP_ROM_PTR(&l_set_flip_obj)},
