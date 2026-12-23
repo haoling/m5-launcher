@@ -454,6 +454,7 @@ Power = _Power()
 
 _touch_fd = _keys_fd = None
 _power_fds = []
+_power_paths = []  # 電源ボタンの入力（開き直すため）
 _raw_x = _raw_y = 0
 _raw_down = False
 _scale = None  # タッチの座標 → 画面の座標
@@ -463,6 +464,22 @@ _shot_n = 0
 _sim_idle = 0
 _sim_hold = None  # 長押しの間 (離す時刻, 最後の x, 最後の y)
 _sim_until = None
+
+
+def _open_power(grab):
+    """電源ボタンの入力を開き直す。grab なら専有する（Kindle 本体の powerd に押下が届かなくなる）。"""
+    for fd in _power_fds:
+        kindle.ev_close(fd)
+    del _power_fds[:]
+    for d in _power_paths:
+        try:
+            _power_fds.append(kindle.ev_open(d, grab))
+        except OSError as e:
+            print("M5: power button %s: %s" % (d, e))
+            try:
+                _power_fds.append(kindle.ev_open(d, False))
+            except OSError:
+                pass
 
 
 def _open_input(path):
@@ -539,13 +556,8 @@ def begin():
     # 電源ボタン（リモート接続中のロック用、_check_power）。ページ送りと同じ入力なら、そちらで読む
     power_devs = os.getenv("M5K_POWER").split(",") if os.getenv("M5K_POWER") else _find_power()
     print("M5: power %s" % " ".join(power_devs))
-    del _power_fds[:]
-    for d in power_devs:
-        if d != keys_dev:
-            try:
-                _power_fds.append(kindle.ev_open(d, False))
-            except OSError as e:
-                print("M5: power button %s: %s" % (d, e))
+    _power_paths[:] = [d for d in power_devs if d != keys_dev]
+    _open_power(False)
     try:
         xmin, xmax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_X)
         ymin, ymax = kindle.ev_absinfo(_touch_fd, ABS_MT_POSITION_Y)
@@ -652,6 +664,7 @@ def _check_wake(now):
     if _wake_at is not None and time.ticks_diff(now, _wake_at) >= 0:
         _wake_at = None
         redraw()
+        _restore_light()  # ロック中に眠ったときは、起きたここで明かりを戻す
         _wake_log("drawn")
 
 
@@ -730,7 +743,15 @@ def _check_orientation():
 # そこで、オンの間に電源ボタンを押したら、自分で明かりを消し「リモート接続オン」とだけ出して、もう一度押すまで
 # タッチとボタンを捨てる（眠りはしないので、外からの SSH はつながったまま）。
 # - 長押し（電源メニュー・再起動）とぶつからないよう、短く押して離したときだけ
-# - powerd が自分でスクリーンセーバーに入ったとき（リモート接続がオフ・preventScreenSaver が効かない FW）は何もしない
+# - powerd が自分でスクリーンセーバーに入ったとき（リモート接続がオフ・preventScreenSaver が効かない FW）は何もしない。
+#   Colorsoft（FW 5.20）は preventScreenSaver を立てても電源ボタンで眠る。そこでロックもすると、1 回押すたびに
+#   「Kindle の起床・眠り」と「ロック・解除」が両方起きて食い違う（画像セイバーの上でロックされて操作できなくなった）。
+#   なので、押した時に眠っていた（起こすための押下）・押した後に powerd が眠りや起床をした、ならロックしない。
+#   一度でもそうなったら、この機種では powerd に任せる（_powerd_owns）
+# - リモート接続がオンの間（スクリーンセーバー中を除く）は電源ボタンの入力を専有し、powerd に押下を渡さない
+#   （_check_grab）。Colorsoft は preventScreenSaver を立てても電源ボタンで眠り、眠ると Wi-Fi が切れるため。
+#   はおりんの決定（12-24）: リモート接続中は一切スリープしなくていい。専有中は電源メニュー（長押し）も出ない。
+#   もしスクリーンセーバーに入ったら（放置など）すぐ手放し、powerd が電源ボタンで起こせるようにする
 # - 明かりは lipc の flIntensity を 0 にし、元の値を LOCK_FL に置く（落ちても run.sh が終わるときに戻す）
 LOCK_FL = "/var/tmp/m5k-lock-fl"
 REMOTE_RUN = "/var/tmp/m5k-remote"  # remote.sh がオンの間だけ作る
@@ -738,15 +759,22 @@ LOCK_TEXT = "リモート接続オン"
 POWER_SHORT = 1500  # これより長く押したら長押し（ms）
 _power_down = None  # 押した時刻
 _power_tap = False  # 短く押して離した（_check_power が拾う）
+_power_asleep = False  # 押した時に眠っていた（スクリーンセーバー・起きて描き直す前）
+_power_at = 0  # 押した時刻（time.time()、WAKE の時刻と比べる）
+_powerd_owns = False  # この機種では powerd が電源ボタンで眠る（ロックしない）
+_power_grab = False  # 電源ボタンを専有しているか
+_grab_t = 0
 _locked = False
 
 
 def _power_key(v):
-    global _power_down, _power_tap
+    global _power_down, _power_tap, _power_asleep, _power_at
     now = time.ticks_ms()
     print("M5: power key %d" % v)  # 実機で届いているかを last.log で見るため（押したときだけ）
     if v == 1:
         _power_down = now
+        _power_asleep = _asleep()
+        _power_at = time.time()
     elif v == 0 and _power_down is not None:
         if time.ticks_diff(now, _power_down) < POWER_SHORT:
             _power_tap = True
@@ -789,19 +817,71 @@ def _lipc(prop, value=None):
     os.system("lipc-set-prop com.lab126.powerd %s %s >/dev/null 2>&1" % (prop, value))
 
 
+def _woke_recently(secs):
+    """run.sh が outOfScreenSaver で書く WAKE が、電源ボタンを押した前後 secs 秒以内か。"""
+    try:
+        return os.stat(WAKE)[8] >= int(_power_at) - secs
+    except OSError:
+        return False
+
+
+def _remote_dir():
+    try:
+        os.stat(REMOTE_RUN)
+        return True
+    except OSError:
+        return False
+
+
+def _check_grab():
+    """リモート接続がオンでスクリーンセーバーでない間だけ、電源ボタンを専有する（1 秒ごとに見る）。"""
+    global _power_grab, _grab_t, _powerd_owns
+    if not _power_paths:
+        return
+    now = time.ticks_ms()
+    if _power_grab and in_saver():
+        pass  # 眠りに入ったらすぐ手放す
+    elif time.ticks_diff(now, _grab_t) < 1000:
+        return
+    _grab_t = now
+    want = _remote_dir() and not in_saver()
+    if want != _power_grab:
+        _open_power(want)
+        _power_grab = want
+        if want:
+            _powerd_owns = False  # 専有すれば powerd は眠らないので、ロックしてよい
+        print("M5: power: %s" % ("grab" if want else "release"))
+
+
 def _check_power():
+    global _powerd_owns
     if _locked or SIM or NOINPUT:
         return
+    _check_grab()
     if not _read_power():
+        return
+    if _powerd_owns and not _power_grab:
+        return
+    if _power_asleep or (not _power_grab and _woke_recently(2)):
+        print("M5: power: wake press, powerd owns the button")
+        _powerd_owns = True
         return
     if not remote_on():
         print("M5: power: remote is off")
         return
-    # powerd が自分で眠りに入るなら任せる（少し待ってから見る）
-    time.sleep_ms(800)
+    if _power_grab:
+        print("M5: power: lock (grabbed)")
+        lock()
+        return
+    # powerd が自分で眠り（か起床）に入るなら任せる。少し待ちながら見る（Colorsoft は 1 秒ほどかかることがある）
+    for _ in range(15):
+        time.sleep_ms(100)
+        if in_saver() or _woke_recently(2):
+            break
     st = _lipc("state")
-    if in_saver() or (st or "active") != "active":
-        print("M5: power: powerd is %s" % st)
+    if in_saver() or _woke_recently(2) or (st or "active") != "active":
+        print("M5: power: powerd is %s, powerd owns the button" % st)
+        _powerd_owns = True
         return
     print("M5: power: lock")
     lock()
@@ -837,8 +917,9 @@ def _draw_lock():
 
 def lock():
     """リモート接続中のロック。もう一度電源ボタンを押すか、リモート接続がオフになるまで戻らない。"""
-    global _locked, _raw_down, _power_tap
+    global _locked, _raw_down, _power_tap, _powerd_owns
     _locked = True
+    saver = False
     fl = _lipc("flIntensity")
     try:
         if fl and fl != "0":
@@ -861,6 +942,14 @@ def lock():
                     if ev[0] == EV_KEY and ev[1] == KEY_POWER:
                         _power_key(ev[2])
             _drain()
+            _check_grab()
+            if in_saver():
+                # ロック中に powerd が眠った（電源ボタン・放置）。この機種では powerd に任せる。
+                # 明かりは起きてから戻す（_check_wake）。画面も起きたときに出し直す
+                print("M5: power: powerd slept while locked")
+                _powerd_owns = True
+                saver = True
+                break
             if _power_tap:
                 _power_tap = False
                 break
@@ -871,14 +960,23 @@ def lock():
         _drain()
         _raw_down = False
         Touch.down = False
-        redraw()
-        if fl and fl != "0":
-            _lipc("flIntensity", fl)
-        try:
-            os.remove(LOCK_FL)
-        except OSError:
-            pass
+        _power_tap = False
+        if not saver:
+            redraw()
+            _restore_light()
         _locked = False
+
+
+def _restore_light():
+    """ロックで消した明かりを戻す（LOCK_FL があれば）。"""
+    try:
+        with open(LOCK_FL) as f:
+            fl = f.read().strip()
+        os.remove(LOCK_FL)
+    except OSError:
+        return
+    if fl and fl != "0":
+        _lipc("flIntensity", fl)
 
 
 def _key(c):
