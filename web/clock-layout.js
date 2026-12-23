@@ -5,6 +5,10 @@
 
 const $ = (id) => document.getElementById(id);
 const STORE = "m5-clock-layout-editor";
+// 端末のファイルサーバー（apps/fileserver）が /web/ から出しているときは、端末のファイルを読み書きする
+const ON_DEVICE = location.pathname.startsWith("/web/");
+const DEV_PATH = new URLSearchParams(location.search).get("path") || "/config/clock_layouts.json";
+let devSaved = null; // 端末に保存した（読んだ）ときの中身
 
 // ---------------------------------------------------------------- 状態
 
@@ -18,6 +22,7 @@ let bg = null; // 背景の ImageBitmap
 let builtinCache = null;
 
 function save() {
+  if (ON_DEVICE) return; // 端末のファイルを直しているときは、ブラウザには残さない
   try {
     localStorage.setItem(STORE, JSON.stringify({ screen: st.screen, layouts: st.layouts, cur: st.cur }));
   } catch (e) {
@@ -1196,6 +1201,10 @@ function changed(full) {
     buildList();
     save();
   }
+  if (ON_DEVICE) {
+    const dirty = devSaved !== null && dumps() !== devSaved;
+    $("saveDevBtn").textContent = dirty ? "端末に保存（まだ保存していません）" : "端末に保存";
+  }
 }
 
 function selectLayout(i) {
@@ -1220,7 +1229,7 @@ function loadText(textIn, where) {
     return;
   }
   st.layouts = raw.layouts.filter((d) => d && typeof d === "object" && !Array.isArray(d));
-  guessScreen();
+  if (!ON_DEVICE) guessScreen();
   $("fileNote").textContent = `${where}から ${st.layouts.length} 個の配置を読み込みました。`;
   selectLayout(st.layouts.length ? 0 : -1);
 }
@@ -1300,18 +1309,7 @@ $("bgBtn").addEventListener("click", () => $("bgFile").click());
 $("bgFile").addEventListener("change", async () => {
   const f = $("bgFile").files[0];
   $("bgFile").value = "";
-  if (!f) return;
-  try {
-    bg = await createImageBitmap(f);
-  } catch (e) {
-    $("bgInfo").textContent = "この画像は読めません";
-    return;
-  }
-  const raw = curLay();
-  const [W, H] = screenOf(!!raw?.land);
-  $("bgInfo").textContent = `${f.name}（${bg.width}×${bg.height}${bg.width === W && bg.height === H ? "" : `。画面は ${W}×${H}`}）`;
-  $("bgClear").hidden = false;
-  render();
+  if (f) await setBackground(f, f.name);
 });
 $("bgClear").addEventListener("click", () => {
   bg = null;
@@ -1394,10 +1392,111 @@ $("copyBtn").addEventListener("click", async () => {
   }
 });
 
+// ---------------------------------------------------------------- 端末のファイルサーバーから
+
+const hashOf = (path) => "#" + path.split("/").map(encodeURIComponent).join("/");
+
+async function initDevice() {
+  const dir = DEV_PATH.replace(/\/[^/]*$/, "") || "/";
+  document.querySelector(".brand").href = "/";
+  const nav = document.querySelector(".site-nav");
+  nav.textContent = "";
+  const back = document.createElement("a");
+  back.href = "/" + hashOf(dir);
+  back.textContent = "← ファイルの一覧";
+  nav.append(back);
+  $("saveDevBtn").hidden = false;
+  $("dlBtn").classList.add("sub");
+  try {
+    const info = await (await fetch("/api/info")).json();
+    setScreen(info.device === "kindle" ? [720, 960] : [540, 960]);
+  } catch (e) {
+    /* 古いファイルサーバー。画面の大きさは選んでもらう */
+  }
+  const r = await fetch("/dl?path=" + encodeURIComponent(DEV_PATH));
+  if (r.ok) loadText(await r.text(), `端末の ${DEV_PATH} `);
+  else {
+    try {
+      const { layouts } = await loadBuiltin();
+      st.layouts = layouts;
+      $("fileNote").textContent = `端末に ${DEV_PATH} が無いので、内蔵の配置から始めます。`;
+    } catch (e) {
+      alertNote(e.message);
+    }
+    selectLayout(st.layouts.length ? 0 : -1);
+  }
+  devSaved = r.ok ? dumps() : "";
+  changed(false);
+  // 背景の候補（端末の /clock）
+  try {
+    const j = await (await fetch("/api/list?path=/clock")).json();
+    const imgs = (j.items || []).filter((it) => !it.dir && /\.(jpe?g|png|bmp)$/i.test(it.name));
+    for (const it of imgs) {
+      const o = document.createElement("option");
+      o.value = "/clock/" + it.name;
+      o.textContent = it.name;
+      $("bgDev").append(o);
+    }
+    $("bgDev").hidden = !imgs.length;
+  } catch (e) {
+    /* /clock が無い */
+  }
+}
+
+async function setBackground(blob, name) {
+  try {
+    bg = await createImageBitmap(blob);
+  } catch (e) {
+    $("bgInfo").textContent = "この画像は読めません";
+    return;
+  }
+  const raw = curLay();
+  const [W, H] = screenOf(!!raw?.land);
+  $("bgInfo").textContent = `${name}（${bg.width}×${bg.height}${bg.width === W && bg.height === H ? "" : `。画面は ${W}×${H}`}）`;
+  $("bgClear").hidden = false;
+  render();
+}
+
+$("bgDev").addEventListener("change", async () => {
+  const p = $("bgDev").value;
+  if (!p) return;
+  const r = await fetch("/dl?inline=1&path=" + encodeURIComponent(p));
+  if (r.ok) await setBackground(await r.blob(), p);
+  else $("bgInfo").textContent = "画像を取り出せません";
+});
+
+$("saveDevBtn").addEventListener("click", async () => {
+  const bad = st.layouts.filter((d, i) => problems(i).some((p) => p[0] === "err")).length;
+  if (bad && !confirm(`端末で読めない配置が ${bad} 個あります（⚠ の付いたもの）。このまま保存しますか？`)) return;
+  const body = dumps();
+  $("saveDevBtn").disabled = true;
+  let msg;
+  try {
+    const r = await fetch(`/api/upload?mkdirs=1&path=${encodeURIComponent(DEV_PATH)}`, { method: "PUT", body });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+    devSaved = body;
+    msg = `端末の ${DEV_PATH} に保存しました。次に時計を描くときから使われます。`;
+  } catch (e) {
+    msg = `保存できませんでした（${e.message}）`;
+  }
+  $("saveDevBtn").disabled = false;
+  changed(false);
+  $("outNote").textContent = msg;
+});
+
+window.addEventListener("beforeunload", (e) => {
+  if (ON_DEVICE && devSaved !== null && dumps() !== devSaved) e.preventDefault();
+});
+
 // ---------------------------------------------------------------- はじめ
 
-restore();
-setScreen(st.screen);
-if (!st.layouts.length) st.cur = -1;
-selectLayout(st.cur);
+if (ON_DEVICE) {
+  selectLayout(-1);
+  initDevice();
+} else {
+  restore();
+  setScreen(st.screen);
+  if (!st.layouts.length) st.cur = -1;
+  selectLayout(st.cur);
+}
 if (document.fonts) document.fonts.ready.then(() => render());

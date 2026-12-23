@@ -22,6 +22,9 @@
 #   POST /api/mkdir?path=/dir
 #   POST /api/delete?path=/dir     フォルダは中身ごと消す
 #   POST /api/rename?from=/a&to=/b
+#   GET  /api/info                 端末の種類（{"device": "kindle" / "paper" / "core2"}。時計の配置の画面が画面の大きさに使う）
+#   GET  /web/<名前>               時計の配置を作る画面（Pages の clock-layout.html と同じもの。アプリ同期で web/ に入る）
+#        /web/clock-layout.html?path=/config/clock_layouts.json で開くと、そのファイルを読んで、保存で書き戻す
 
 import gc
 import json
@@ -389,6 +392,29 @@ def do_note(cl, q):
     send_json(cl, {"ok": True})
 
 
+def device_kind():
+    if getattr(M5, "KINDLE", False):
+        return "kindle"
+    try:
+        b = M5.getBoard()
+        if b == M5.BOARD.M5Paper:
+            return "paper"
+    except Exception:  # noqa: BLE001  分からなければ M5Core2 とみなす
+        pass
+    return "core2"
+
+
+WEB_FILES = ("clock-layout.html", "clock-layout.js", "style.css", "clock-layouts-builtin.json")
+
+
+def do_web(cl, path):
+    name = path[5:]
+    if name not in WEB_FILES or stat("web/" + name) is None:
+        raise HttpError(404, "Not Found（アプリ同期でファイルサーバーを新しくしてください）")
+    ext = name.rsplit(".", 1)[-1]
+    send_file(cl, "web/" + name, {"js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8"}.get(ext) or MIME[ext])
+
+
 def human(n):
     for unit in ("B", "KB", "MB"):
         if n < 1024:
@@ -405,6 +431,10 @@ def handle(cl):
     try:
         if method == "GET" and path in ("/", "/index.html"):
             send_file(cl, "index.html", MIME["html"])
+        elif method == "GET" and path.startswith("/web/"):
+            do_web(cl, path)
+        elif method == "GET" and path == "/api/info":
+            send_json(cl, {"device": device_kind()})
         elif method == "GET" and path == "/api/list":
             do_list(cl, q)
         elif method == "GET" and path == "/dl":

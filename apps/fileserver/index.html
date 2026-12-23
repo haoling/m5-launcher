@@ -214,6 +214,11 @@ async function load() {
     if (!it.dir) {
       ops.appendChild(el("a", { class: "btn", href: "/dl?" + q({ path: full }), download: it.name }, "保存"));
       ops.appendChild(document.createTextNode(" "));
+      if (it.name === "clock_layouts.json") {
+        // 時計の配置は、絵を見ながら置ける画面で（アプリ同期で入った web/ の画面）
+        ops.appendChild(el("a", { class: "btn", href: "/web/clock-layout.html?" + q({ path: full }) }, "配置を編集"));
+        ops.appendChild(document.createTextNode(" "));
+      }
       if (isText(it)) {
         const ed = el("button", {}, "編集");
         ed.onclick = () => openEditor(full);

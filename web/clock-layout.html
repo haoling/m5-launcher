@@ -106,6 +106,7 @@
             <button class="btn sub small" id="bgBtn">画像を読み込む…</button>
             <input type="file" id="bgFile" accept="image/*" hidden>
             <button class="btn sub small" id="bgClear" hidden>外す</button>
+            <select id="bgDev" hidden><option value="">端末の /clock から選ぶ…</option></select>
             <span id="bgInfo" class="muted"></span>
           </div>
           <div class="chips" style="margin-top:8px">
@@ -180,6 +181,7 @@
         <div class="card">
           <h3>書き出す</h3>
           <div class="btns">
+            <button class="btn" id="saveDevBtn" hidden>端末に保存</button>
             <button class="btn" id="dlBtn">clock_layouts.json をダウンロード</button>
             <button class="btn sub small" id="copyBtn">コピー</button>
           </div>

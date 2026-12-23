@@ -160,6 +160,15 @@ def build_apps(out, mpy_cross):
             if r is not d:
                 total[0] += d["size"]
                 total[1] += r["size"]
+        # Pages のページ（web/ と、その場で作る clock-layouts-builtin.json）を、アプリの web/ にも入れる
+        # （ファイルサーバーが端末から時計の配置の画面を出す）
+        for name in meta.get("web_files", []):
+            src = out / name
+            if not src.exists():
+                fail(f"{app_id}: web_files の {name} がありません")
+            r, _ = place(src, out / "apps" / app_id, "web/" + name, mpy_cross)
+            release.append(r)
+            debug.append(r)
         entry = {"id": app_id}
         for key in ("name", "description", "version", "devices", "order", "icon", "kindle"):
             if key in meta:
