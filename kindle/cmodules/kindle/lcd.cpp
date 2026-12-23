@@ -982,6 +982,35 @@ static mp_obj_t l_jpg_draw(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_jpg_draw_obj, 9, 9, l_jpg_draw);
 
+// dither(): スプライト全体を白と黒だけにする（組織的ディザ 8x8）。灰色の絵を、灰色を出せない速い書き換え（DU / A2）で
+// 出すため（flush は灰色が 1 画素でもあると GL16 に落とす）。ほぼ白・ほぼ黒は、点が散らないようにそのまま白・黒にする
+static mp_obj_t l_dither(void) {
+    need();
+    static const uint8_t bayer[8][8] = {
+        {0, 32, 8, 40, 2, 34, 10, 42},  {48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38},
+        {60, 28, 52, 20, 62, 30, 54, 22}, {3, 35, 11, 43, 1, 33, 9, 41},  {51, 19, 59, 27, 49, 17, 57, 25},
+        {15, 47, 7, 39, 13, 45, 5, 37}, {63, 31, 55, 23, 61, 29, 53, 21},
+    };
+    uint8_t *px = (uint8_t *)sp->getBuffer();
+    for (int y = 0; y < SH; y++) {
+        uint8_t th[8];
+        for (int i = 0; i < 8; i++) th[i] = (uint8_t)(34 + bayer[y & 7][i] * 3);  // 34〜223
+        uint8_t *row = px + (size_t)y * SW * CB;
+        if (CB == 1) {
+            for (int x = 0; x < SW; x++) row[x] = row[x] > th[x & 7] ? 0xFF : 0x00;
+        } else {
+            for (int x = 0; x < SW; x++) {
+                uint8_t *q = row + x * 3;
+                int v = (q[0] * 77 + q[1] * 150 + q[2] * 29) >> 8;
+                q[0] = q[1] = q[2] = v > th[x & 7] ? 0xFF : 0x00;
+            }
+        }
+    }
+    mark_all();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(l_dither_obj, l_dither);
+
 // snapshot() -> (w, h, bytes): スプライトの中身（回転なし、8 ビット。カラーの画面では RGB の 24 ビット）。試験で画面を画像にするのに使う
 static mp_obj_t l_snapshot(void) {
     need();
@@ -1119,6 +1148,7 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_jpg_has), MP_ROM_PTR(&l_jpg_has_obj)},
     {MP_ROM_QSTR(MP_QSTR_jpg_draw), MP_ROM_PTR(&l_jpg_draw_obj)},
     {MP_ROM_QSTR(MP_QSTR_jpg_clear), MP_ROM_PTR(&l_jpg_clear_obj)},
+    {MP_ROM_QSTR(MP_QSTR_dither), MP_ROM_PTR(&l_dither_obj)},
     {MP_ROM_QSTR(MP_QSTR_clear_dirty), MP_ROM_PTR(&l_clear_dirty_obj)},
 };
 static MP_DEFINE_CONST_DICT(lcd_globals, lcd_globals_table);

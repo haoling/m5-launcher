@@ -412,6 +412,7 @@ class _Touch:
     def __init__(self):
         self.x = self.y = 0
         self.down = False
+        self.presses = 0  # 触った回数。update は溜まった入力を一度に読むので、描いている間に触って離した分は down では分からない
 
     def getCount(self):
         return 1 if self.down else 0
@@ -611,6 +612,8 @@ def _set_touch():
         p = _lcd.touch_xy(fx, fy)
         if p is not None:
             Touch.x, Touch.y = p
+            if not Touch.down:
+                Touch.presses += 1
             Touch.down = True
             return
     Touch.down = False
@@ -933,6 +936,7 @@ def update():
             Touch.x, Touch.y = t[0], t[1]
             if len(t) > 2:
                 _sim_hold = (time.time() + t[2], t[3], t[4])
+            Touch.presses += 1
             Touch.down = True
         else:
             raise SystemExit("M5K_SIM: no more taps")
