@@ -4,6 +4,7 @@
 #     "layout": "center",        配置（/sd/config/clock_layouts.json の id。表示（アナログ・デジタル・言葉）も決まる。clock_layouts.py）
 #     "layouts": {...},          表示ごとに最後に選んだ配置（表示を切り替えたとき用）
 #     "background": "",          背景画像のパス（"" なら無し）。ふつうは /sd/clock/ の画像
+#     "land_flip": false,        横向きの配置を上下逆に描く（Kindle の時計セイバーの設定画面で選ぶ）
 #     "plate": true,             時計と日付の下に白い板を敷く（背景画像の上でも読みやすく）
 #     "interval": 5,             電池のときの更新の間隔（分）
 #     "battery": true,           電池の残量を出す（true）・減るほど大きく出す（"grow"）・出さない（false）
