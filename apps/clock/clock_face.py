@@ -132,15 +132,15 @@ def last_crumb():
 _portrait = None
 
 
-def set_rotation(land):
-    """縦向き（ランチャーと同じ）か横向きにする。"""
+def set_rotation(land, flip=False):
+    """縦向き（ランチャーと同じ）か横向きにする。flip なら横向きの上下を逆にする（設定の land_flip）。"""
     global _portrait
     lcd = M5.Lcd
     if _portrait is None:
         if lcd.width() > lcd.height():
             lcd.setRotation((lcd.getRotation() + 1) % 4)
         _portrait = lcd.getRotation()
-    lcd.setRotation((_portrait + 1) % 4 if land else _portrait)
+    lcd.setRotation((_portrait + (3 if flip else 1)) % 4 if land else _portrait)
 
 
 # ---------------------------------------------------------------- 図形
@@ -573,6 +573,7 @@ class Frame:
     def __init__(self, cfg, start, end, usb, notes=None, weather=None):
         self.lay = layout(cfg.get("layout"))
         self.sig = self.lay["sig"]
+        self.flip = bool(self.lay["land"] and cfg.get("land_flip"))  # 横向きの上下を逆に
         self.start = start
         self.end = end
         self.usb = usb
@@ -1288,7 +1289,7 @@ def notes_box(frames):
 
 
 def _begin(f, mode):
-    set_rotation(f.lay["land"])
+    set_rotation(f.lay["land"], f.flip)
     gfx.epd_mode(mode)
     M5.Lcd.startWrite()
 

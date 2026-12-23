@@ -40,11 +40,23 @@ state() { lipc-get-prop com.lab126.powerd state 2>/dev/null; }
 
 charging() { [ "$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null)" = 1 ]; }
 
-# 描く係（clocksaver.py）を起こしておく
+# 描く係が読んでいるプログラムの印。同期で時計アプリや描く係が新しくなったら変わる
+code_sig() {
+  cat "$ROOT"/apps/clock/*.py "$ROOT/runtime/clocksaver.py" "$ROOT/runtime/M5.py" 2>/dev/null | cksum
+}
+
+# 描く係（clocksaver.py）を起こしておく。常駐しているので、プログラムが新しくなっていたら起こし直す
+# （起こし直さないと、設定画面では新しい描き方なのに、スリープ画面は古いままになる）
 renderer_up() {
   if [ -n "$RPID" ] && kill -0 "$RPID" 2>/dev/null; then
-    return 0
+    sig=$(code_sig)
+    [ "$sig" = "$RSIG" ] && return 0
+    log "code changed, restart renderer"
+    echo quit >"$CMD"
+    read -r _ <"$REPLY"
+    wait "$RPID" 2>/dev/null  # 終わるのを待つ（このシェルが起こした子なので wait できる）
   fi
+  RSIG=$(code_sig)
   command -v m5k_mp >/dev/null 2>&1 && m5k_mp "$ROOT"  # 同期で新しくなっていれば写し直す
   M5K_LOGICAL=720x960 M5K_NOINPUT=1 "$MP" -X heapsize=32M "$ROOT/runtime/clocksaver.py" \
     "$ROOT/apps/clock" "$ROOT/sd" "$CMD" "$REPLY" >>"$LOG" 2>&1 &
@@ -165,6 +177,7 @@ run() {
   rm -f "$CMD" "$REPLY" "$RUN/events"
   mkfifo "$CMD" "$REPLY" "$RUN/events"
   RPID=
+  RSIG=
   TARGET=0
   POWERD_SLEPT=0
   AWAKE=0
@@ -234,6 +247,7 @@ running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
 stop() {
   if running && [ -p "$CMD" ] && [ -f "$PID.renderer" ] && kill -0 "$(cat "$PID.renderer")" 2>/dev/null; then
     RPID=$(cat "$PID.renderer")
+    RSIG=$(code_sig)  # 止めるだけなので、新しくなっていても起こし直さない
     [ -z "$CLOCKSAVER_QUIET" ] && ask "toast 時計セイバー: オフ"
     echo quit >"$CMD"
     read -r _ <"$REPLY"

@@ -132,6 +132,21 @@ def menu_rects(n, top):
     return rects
 
 
+def _split(rect, labels, f):
+    """1 行を、先頭のボタンと右に並べる小さいボタンに分ける。小さいボタンは文字の幅に合わせる。"""
+    x, y, w, h = rect
+    lcd = M5.Lcd
+    lcd.setFont(f)
+    sides = [lcd.textWidth(label) + 48 for label in labels[1:]]
+    main_w = w - sum(sides) - GAP * len(sides)
+    out = [(x, y, main_w, h)]
+    x += main_w + GAP
+    for sw in sides:
+        out.append((x, y, sw, h))
+        x += sw + GAP
+    return out
+
+
 def full_refresh():
     """画面全体を黒→白と点滅させて書き換え、残像を消す（ランチャーの電源を切るときと同じ）。
 
@@ -152,6 +167,9 @@ def full_refresh():
 def menu(title, status, items, timeout_ms, clean=False):
     """ボタンを縦に並べて選ばせる。選んだ番号、ダイヤル押し込みは -1、時間切れは None。
 
+    items の 1 つを文字のタプルにすると、その行を横に分けて、右に小さいボタンを並べる
+    （先頭が広いボタン）。番号は、分けたボタンも 1 つずつ、上から・左から数える。
+
     clean なら、描く前に画面全体を点滅させて残像を消す（時計から開いたとき）。
     見出しの右端の「画面をきれいにする」ボタンを触ると、塗り直してからこの画面を描き直す。
     """
@@ -162,7 +180,16 @@ def menu(title, status, items, timeout_ms, clean=False):
     y = HEADER_H + 14
     for line in status:
         y += gfx.font_h(f) + 8
-    rects = menu_rects(len(items), y + 10)
+    rows = menu_rects(len(items), y + 10)
+    rects = []
+    labels = []
+    for rect, item in zip(rows, items):
+        if isinstance(item, tuple):
+            rects += _split(rect, item, f)
+            labels += list(item)
+        else:
+            rects.append(rect)
+            labels.append(item)
 
     def draw():
         gfx.epd_mode("quality")
@@ -181,7 +208,7 @@ def menu(title, status, items, timeout_ms, clean=False):
             for line in status:
                 lcd.drawString(gfx.fit(line, W - MARGIN * 2), MARGIN, y)
                 y += gfx.font_h(f) + 8
-            for rect, label in zip(rects, items):
+            for rect, label in zip(rects, labels):
                 button(rect, label)
         finally:
             lcd.endWrite()
@@ -200,7 +227,7 @@ def menu(title, status, items, timeout_ms, clean=False):
             continue
         for i, rect in enumerate(rects):
             if hit(ev[1], ev[2], rect):
-                flash(rect, items[i])
+                flash(rect, labels[i])
                 return i
 
 

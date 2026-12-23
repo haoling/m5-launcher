@@ -87,6 +87,13 @@ def set_saver(on):
 # ---------------------------------------------------------------- 選ぶ画面（main.py の同じ名前の関数と同じ）
 
 
+def is_land(layout_id):
+    try:
+        return bool(face.layout(layout_id)["land"])
+    except L.LayoutError:
+        return False
+
+
 def bar_on_top(layout_id):
     try:
         return face.bar_on_top(face.layout(layout_id))
@@ -233,6 +240,9 @@ def main():
         entries = [("時計セイバー: " + ("オン（タッチでオフ）" if running else "オフ（タッチでオン）"), "saver"),
                    ("表示: " + L.style_name(style), "style"),
                    ("配置: " + L.title(cfg["layout"]), "layout")]
+        if is_land(cfg["layout"]):
+            # 横向きなら、配置のボタンの右に上下反転のボタンを並べる（同じ行）
+            entries[-1] = (entries[-1], ("上下反転: " + ("する" if cfg.get("land_flip") else "しない"), "flip"))
         if style == "words":
             entries += [("字体: " + face.font_name(cfg.get("words_font") or "builtin"), "font"),
                         ("文字の色: " + ("白抜き" if cfg.get("words_color") == "white" else "黒"), "color")]
@@ -249,11 +259,15 @@ def main():
                   "スリープ画面に時計を出します（再起動するとオフ）"]
         if broken is not None:
             status.append("配置が壊れています: %s" % broken)
-        i = ui.menu("時計セイバーの設定", status, [e[0] for e in entries], MENU_TIMEOUT_MS, clean)
+        items = [tuple(e[0] for e in row) if isinstance(row[0], tuple) else row[0] for row in entries]
+        acts = []
+        for row in entries:
+            acts += [e[1] for e in row] if isinstance(row[0], tuple) else [row[1]]
+        i = ui.menu("時計セイバーの設定", status, items, MENU_TIMEOUT_MS, clean)
         clean = False
         if i is None or i == -1:
             return
-        act = entries[i][1]
+        act = acts[i]
         if act == "quit":
             return
         if act == "saver":
@@ -262,6 +276,9 @@ def main():
             next_style(cfg)
         elif act == "layout":
             pick_layout(cfg)
+        elif act == "flip":
+            cfg["land_flip"] = not cfg.get("land_flip")
+            C.save(cfg)
         elif act == "font":
             pick_font(cfg)
         elif act == "color":
