@@ -1,7 +1,17 @@
 {
   "name": "ファイルサーバー",
   "description": "Wi-Fi で microSD のファイルを出し入れ",
-  "version": 4,
-  "devices": ["core2", "paper", "kindle"],
-  "order": 30
+  "version": 5,
+  "devices": [
+    "core2",
+    "paper",
+    "kindle"
+  ],
+  "order": 30,
+  "web_files": [
+    "clock-layout.html",
+    "clock-layout.js",
+    "style.css",
+    "clock-layouts-builtin.json"
+  ]
 }
