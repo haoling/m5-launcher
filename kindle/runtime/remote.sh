@@ -199,8 +199,10 @@ start() {
   hours=${REMOTE_HOURS:-$(cat "$HOURS_FILE" 2>/dev/null)}
   hours=${hours:-3}
   # タイマーは自分の pid を書く（setsid が fork しても止められるように）。時間が来たら自分が stop になる。
-  # 1 分ごとに、LTE に切り替わっていないかも見て、LTE なら止める
+  # 1 分ごとに、LTE に切り替わっていないかも見て、LTE なら止める。preventScreenSaver も立て直す
+  # （Colorsoft で、オンのまま放置したらスクリーンセーバーに入った。何かが下ろしている場合に備える）
   bg sh -c "echo \$\$ >'$TIMER'; i=0; while [ \$i -lt $((hours * 60)) ]; do sleep 60; i=\$((i + 1));
+    lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null;
     [ \"\$(lipc-get-prop com.lab126.cmd activeInterface 2>/dev/null)\" = wan ] && break; done;
     exec sh '$ROOT/remote.sh' stop" >/dev/null 2>&1 &
   if [ -n "$sshd_msg" ]; then
