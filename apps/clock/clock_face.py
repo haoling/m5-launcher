@@ -1111,6 +1111,8 @@ def _words_text(f, look, tg, fid, ox, oy):
     d = f.lay["words"]
     x, y, w, h, align = d["x"], d["y"], d["w"], d["h"], d["align"]
     lines = phrase(f.hour, f.minute, f.width)
+    if d["lines"] == 1:
+        lines = ["".join(lines)]  # 「午前10時10分すぎ」（配置の words の "lines": 1）
     # 設定の「白抜き」は配置の色より優先する
     fg, bg = (WHITE, BLACK) if look.words_white else (d["color"], _halo_color(d["color"]))
     if look.words_white and (look.plate or not look.image):
