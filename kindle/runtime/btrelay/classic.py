@@ -115,6 +115,7 @@ class DualLink(CocLink):
         self.rf_credits = 0  # 送ってよいフレーム数（スマホから）
         self.rf_given = 0  # スマホに渡して、まだ使われていないクレジット
         self.rf_rx = []
+        self.rf_out = b""  # まだ送っていない（まとめ中の）バイト列
         self._btx_busy = False
         self._btx_later = []
 
@@ -499,6 +500,7 @@ class DualLink(CocLink):
             self.dlci = None
             self.events.append("close")
         self.rf_rx = []
+        self.rf_out = b""
         self.rf_credits = 0
         self.rf_given = 0
 
@@ -512,25 +514,37 @@ class DualLink(CocLink):
         return CocLink.take(self)
 
     def send(self, data):
+        """proxy のフレームは小さいもの（ACK など）が多いので、溜めて RFCOMM のフレーム（n1 バイト）にまとめる。
+        クレジットは 1 フレームに 1 つ要るので、まとめないと ACK だけでクレジットを使い切ってしまう。
+        いっぱいになったぶんはすぐ送り、残りは flush()（relayd が毎回呼ぶ）で送る。"""
         if self.dlci is None:
             return CocLink.send(self, data)
-        mv = memoryview(data)
-        while len(mv) and self.dlci is not None:
-            if self.rf_credits <= 0:
-                t0 = now_ms()
-                while self.rf_credits <= 0 and self.dlci is not None:
-                    if since(t0) > 15000:
-                        log("RFCOMM のクレジットが戻らないので切る")
-                        self.close_rf()
-                        return
-                    self.pump(20)
-                self.stats["credit_wait_ms"] = self.stats.get("credit_wait_ms", 0) + since(t0)
-                if self.dlci is None:
+        self.rf_out += data
+        while len(self.rf_out) >= self.n1 and self.dlci is not None:
+            self._rf_frame()
+
+    def flush(self):
+        while self.rf_out and self.dlci is not None:
+            self._rf_frame()
+        if self.dlci is None:
+            self.rf_out = b""
+
+    def _rf_frame(self):
+        if self.rf_credits <= 0:
+            t0 = now_ms()
+            while self.rf_credits <= 0 and self.dlci is not None:
+                if since(t0) > 15000:
+                    log("RFCOMM のクレジットが戻らないので切る")
+                    self.close_rf()
                     return
-            part = bytes(mv[:self.n1])
-            mv = mv[self.n1:]
-            self._rf_send(self.dlci, 0xEF, part)
-            self.rf_credits -= 1
+                self.pump(20)
+            self.stats["credit_wait_ms"] = self.stats.get("credit_wait_ms", 0) + since(t0)
+            if self.dlci is None:
+                return
+        part = self.rf_out[:self.n1]
+        self.rf_out = self.rf_out[self.n1:]
+        self._rf_send(self.dlci, 0xEF, part)
+        self.rf_credits -= 1
 
     def close_rf(self):
         if self.bconn is not None:

@@ -74,6 +74,7 @@ def main(argv):
             d = link.take()
             if d:
                 px.feed(d)
+            link.flush()
             if link.conn is None and getattr(link, "need_adv", False):
                 link.need_adv = False
                 link.advertise(True)

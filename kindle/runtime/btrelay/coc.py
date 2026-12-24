@@ -280,6 +280,9 @@ class CocLink(Peripheral):
                 off += len(part)
                 first = False
 
+    def flush(self):
+        pass  # BLE はその場で送っている
+
     def close_chan(self):
         if self.chan is not None and self.conn is not None:
             try:
