@@ -402,6 +402,9 @@ def run(path, name):
     t0 = time.ticks_ms()
     code = run_app.run(path)
     print("home: %s ended (%d) in %d s" % (name, code, time.ticks_diff(time.ticks_ms(), t0) // 1000))
+    if not awake():
+        print("home: asleep, wait before drawing")
+        wait_awake()
     reset_screen(W, H)
     gc.collect()
     return code
@@ -472,10 +475,12 @@ def wait_awake():
 
     アプリは眠っている間に終わることがある（設定画面などの「放っておくと閉じる」は、起きている時間だけ数える
     ので、時計セイバーが 10 分ごとに少し起こす間に溜まって、朝になって閉じる）。そのままランチャーを描くと、
-    時計セイバーの絵の上にランチャーが出て、時計は変わったところしか描き直さないので残ってしまう（12-24 実機）。"""
+    時計セイバーの絵の上にランチャーが出て、時計は変わったところしか描き直さないので残ってしまう（12-24 実機）。
+
+    画面の大きさを戻す（reset_screen）だけでも画面全体が白くなるので、その前に待つ。待つ間は M5.update() も
+    呼ばない（描いたまま出していないものがあると画面に出してしまう）。起きたら呼び出し側が全体を描き直す。"""
     while not awake():
-        M5.update()
-        M5.wait_input(1000, 100)
+        time.sleep(1)
 
 
 def finish(code):
