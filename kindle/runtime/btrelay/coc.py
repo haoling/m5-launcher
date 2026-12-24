@@ -42,7 +42,21 @@ class CocLink(Peripheral):
 
     def setup(self):
         Peripheral.setup(self)
+        if self.own_type == 0:
+            # 公開アドレスのままだと、Gadgetbridge（同じアドレスを Bangle.js として登録している）が先につないでしまう。
+            # 中継では、公開アドレスから決まった「固定のランダムアドレス」を使う（スマホの登録が毎回同じ相手になる）
+            a = bytearray(self.addr)
+            a[5] = (a[5] ^ 0x3A) | 0xC0
+            a[4] ^= 0x5A
+            self.addr = bytes(a)
+            self.cmd(0x08, 0x005, self.addr)  # LE Set Random Address
+            self.own_type = 1
+            log("中継用のアドレス: %s" % ":".join("%02x" % x for x in reversed(self.addr)))
         self.name = "M5 Kindle %02x%02x" % (self.addr[1], self.addr[0])
+
+    def _attrs(self):
+        # GAP（名前）だけ。Gadgetbridge が使う NUS は出さない
+        return Peripheral._attrs(self)[:3]
 
     def advertise(self, on=True):
         if not on:
@@ -70,6 +84,17 @@ class CocLink(Peripheral):
         Peripheral._event(self, code, p)
         if code == 0x3E and p[0] in (0x01, 0x0A) and p[1] == 0:
             self.new_conn = True
+            self.conn_t = now_ms()
+
+    def kick_idle(self, ms=8000):
+        """つないできたのに L2CAP を開かない相手（中継アプリ以外）は切って、アドバタイズに戻る。"""
+        if self.conn is not None and self.chan is None and since(getattr(self, "conn_t", now_ms())) > ms:
+            log("L2CAP を開かない相手なので切る")
+            self.conn_t = now_ms()
+            try:
+                self.cmd(0x01, 0x006, u16(self.conn) + b"\x13", 1000)  # Disconnect
+            except HciError as e:
+                log("切れない: %s" % e)
 
     def after_connect(self):
         """つながった直後に、速くするお願いをする（効かない機種ではエラーになるので無視）。"""

@@ -49,6 +49,7 @@ def main(argv):
                 link.pump(0)
             if link.new_conn:
                 link.after_connect()
+            link.kick_idle()
             while link.events:
                 e = link.events.pop(0)
                 if e == "open":

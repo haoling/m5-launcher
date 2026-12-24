@@ -121,11 +121,11 @@ async def main():
                       public_address="C0:FF:EE:12:34:56")
     orig = link.send_acl_data
 
-    def send_acl_data(sender, dest, transport, data):  # sim_phone.py と同じ（Kindle 役の送り元を公開アドレスに）
+    def send_acl_data(sender, dest, transport, data):  # Kindle 役は中継用の固定ランダムアドレスで出る
         if sender is kctl:
             c = link.find_le_controller(dest)
             if c is not None:
-                asyncio.get_running_loop().call_soon(lambda: c.on_link_acl_data(kctl.public_address, transport, data))
+                asyncio.get_running_loop().call_soon(lambda: c.on_link_acl_data(kctl.random_address, transport, data))
             return
         orig(sender, dest, transport, data)
 
