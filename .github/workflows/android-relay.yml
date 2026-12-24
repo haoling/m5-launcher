@@ -5,7 +5,8 @@ name: Android relay app
 # APK は artifact「m5-relay-apk」に入る。どのビルドも同じ鍵（android/relay/app/debug.keystore）で署名するので、
 # 上書きインストールできる。
 #
-# タグ relay-v<版>（例: relay-v0.1.0、relay-v0.2.0-pre1）を push すると、その APK を付けた GitHub Release を作る
+# タグ relay-v<版>（例: relay-v0.1.0、relay-v0.2.0-pre1）を push するか、GitHub の画面でそのタグの Release を作ると、
+# その APK を付けた GitHub Release にする
 # （スマホの Obtainium でこのリポジトリを登録すると更新が届く）。版に「-」が入っていれば pre-release にする。
 
 on:
@@ -55,8 +56,13 @@ jobs:
           pre=
           case "$ver" in *-*) pre=--prerelease ;; esac
           cp m5-relay.apk "m5-relay-$ver.apk"
-          gh release create "$tag" "m5-relay-$ver.apk" $pre --title "M5 中継（Android）$ver" \
-            --notes "Kindle をスマホ経由でネットにつなぐ中継アプリ。入れ方は android/relay/README.md。"
+          # GitHub の画面で Release を作ってタグを付けたときは、その Release に APK を足す
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "m5-relay-$ver.apk" --clobber
+          else
+            gh release create "$tag" "m5-relay-$ver.apk" $pre --title "M5 中継（Android）$ver" \
+              --notes "Kindle をスマホ経由でネットにつなぐ中継アプリ。入れ方は android/relay/README.md。"
+          fi
 
   sim:
     runs-on: ubuntu-24.04
