@@ -151,8 +151,21 @@ Kindle を再起動すると止まる（システムのファイルは書き換�
 - 配置: 内蔵の配置は 540x960 で書いてあり、書き出すときに短い辺の向きだけ伸ばす（`clock_layouts._fit`）。余白が広すぎる 6 つ（標準・日付が上・大きく・横向き・横向き・日付が左・横向き・大きく）は文字盤を大きくした置き方にする（`clock_layouts.WIDE`）
 - 言葉の字体: `tools/make_clock_fonts.py --scale 1.75 --out <kindle-fonts>/clock` で Kindle の細かさに作ったもの（`fonts/clock/`）。無ければアプリの字体を拡大して描く
 - 背景画像は `sd/clock/` に、720x960（横向きの配置なら 960x720）で置く
-- 天気（スマホの Gadgetbridge 経由）は使わない
+- 天気: `sd/config/phone.json` に url を書いておくと（M5 の時計と同じ JSON。ルートの README の「時計」の天気を参照）、
+  描いたあとに 1 時間ごと取ってきて、日付のそばに出す（`runtime/gb/weather.sh`）。Wi-Fi がつながっていれば curl で、
+  つながっていなければスマホの中継アプリ経由で取る（下の「スマホ経由の通信」）。取れなかったら 15 分あけて試す。
+  時計の設定で天気を消していれば取らない
 - 試し方: `kindle/experiments/sleepclock-probe.sh`（方式を決めたときの実験）
+
+## スマホ経由の通信（`runtime/btrelay/`）
+
+Wi-Fi の無いところで、自作の Android アプリ「M5 中継」（`android/relay/`）経由でネットにつなぐ。
+`sd/config/btrelay.json`（`{"enabled": true}`）を置くと、見張りの curl が Wi-Fi の無いときだけ
+`relay.sh ensure` で係（`relayd.py`）を起こし、`127.0.0.1:8118` のプロキシを使う。`"even_on_wifi": true` なら Wi-Fi でも使う。
+
+- つなぎ: 見つけて起こすのは BLE のアドバタイズ。つなぐのは普通の Bluetooth の RFCOMM（SPP、`classic.py`、ペアリングなし）、だめなら BLE の L2CAP（PSM 0x0085、`coc.py`）。HCI は `runtime/gb/gblink.py`・`btchip.sh`（純正の Bluetooth は止めたまま）
+- アドレスは公開アドレスから決まる固定のランダムアドレス（`fa:…` など）。起きている間はつなぎっぱなし（使っていない間は接続の間隔を長くして電池を食わない）、スリープ中に 1 分使わなければ係は終わる。ログは `btrelay.log`
+- 約束は `android/relay/PROTOCOL.md`、PC の通し試験は `kindle/experiments/btrelay/sim_relay.py`
 
 ## 画像セイバー（スリープ画面に画像をランダムに）
 

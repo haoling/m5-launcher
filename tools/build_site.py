@@ -259,7 +259,9 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
              ("sync-run.sh", k / "runtime" / "sync-run.sh"), ("runtime/mp.sh", k / "runtime" / "mp.sh"),
              ("runtime/saver.sh", k / "runtime" / "saver.sh"), ("runtime/netwait.sh", k / "runtime" / "netwait.sh")]
     for p in sorted((k / "runtime").rglob("*")):
-        if p.is_file() and p.suffix == ".py" and not any(part in SKIP for part in p.parts):
+        # .sh は下のフォルダ（runtime/gb の btchip.sh・weather.sh など）のものだけ。runtime/ 直下の .sh は上で並べたもの
+        sub_sh = p.suffix == ".sh" and p.parent != k / "runtime"
+        if p.is_file() and (p.suffix == ".py" or sub_sh) and not any(part in SKIP for part in p.parts):
             files.append(("runtime/" + p.relative_to(k / "runtime").as_posix(), p))
     # 描画の小物と文字を順に出す画面は M5Paper と同じもの。同期アプリの本の表紙は M5 の同期アプリと同じ絵
     files.append(("runtime/launcher/gfx.py", ROOT / "device" / "launcher" / "gfx.py"))

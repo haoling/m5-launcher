@@ -59,6 +59,7 @@ launcher._app_dir = APP
 import clock_conf as C  # noqa: E402
 import clock_layouts as L  # noqa: E402
 import clock_face as face  # noqa: E402
+import clock_weather as W  # noqa: E402
 import clock_kindle  # noqa: E402
 
 clock_kindle.setup()  # 画面 720x960、Kindle の細かさで作った字体
@@ -174,6 +175,8 @@ class Saver:
         face.layout(cfg["layout"])  # 壊れていれば LayoutError
         image = load_image(cfg)
         face.load_fonts(cfg)
+        # 天気（clocksaver.sh が runtime/gb/weather.sh で 1 時間ごとに取って残したもの）
+        face.weather_cache = W.load() if cfg.get("weather", True) else None
         start, end = window(cfg)
         f = face.Frame(cfg, start, end, False)
         key = (repr(sorted(cfg.items())), f.sig)  # dict の並びは毎回同じとは限らないので並べて比べる
