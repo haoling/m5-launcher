@@ -163,7 +163,7 @@ Wi-Fi の無いところで、自作の Android アプリ「M5 中継」（`andr
 `sd/config/btrelay.json`（`{"enabled": true}`）を置くと、見張りの curl が Wi-Fi の無いときだけ
 `relay.sh ensure` で係（`relayd.py`）を起こし、`127.0.0.1:8118` のプロキシを使う。`"even_on_wifi": true` なら Wi-Fi でも使う。
 
-- つなぎ: BLE の L2CAP（PSM 0x0085、`coc.py`）。HCI は `runtime/gb/gblink.py`・`btchip.sh`（純正の Bluetooth は止めたまま）
+- つなぎ: 見つけて起こすのは BLE のアドバタイズ。つなぐのは普通の Bluetooth の RFCOMM（SPP、`classic.py`、ペアリングなし）、だめなら BLE の L2CAP（PSM 0x0085、`coc.py`）。HCI は `runtime/gb/gblink.py`・`btchip.sh`（純正の Bluetooth は止めたまま）
 - アドレスは公開アドレスから決まる固定のランダムアドレス（`fa:…` など）。起きている間はつなぎっぱなし（使っていない間は接続の間隔を長くして電池を食わない）、スリープ中に 1 分使わなければ係は終わる。ログは `btrelay.log`
 - 約束は `android/relay/PROTOCOL.md`、PC の通し試験は `kindle/experiments/btrelay/sim_relay.py`
 

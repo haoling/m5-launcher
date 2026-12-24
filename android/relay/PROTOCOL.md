@@ -1,7 +1,8 @@
 # Kindle ⇄ スマホ 中継の約束
 
-Kindle（`kindle/runtime/btrelay/proxy.py`）とスマホ（`core/.../Mux.kt`）の間は、つなぐ部分（今は BLE の
-L2CAP、PSM `0x0085`）の上の切れ目の無いバイト列。そこにフレームを並べる。
+Kindle（`kindle/runtime/btrelay/proxy.py`）とスマホ（`core/.../Mux.kt`）の間は、つなぐ部分（普通の Bluetooth の
+RFCOMM（SPP、SDP のサービス UUID は下の目印と同じ）か、だめなら BLE の L2CAP、PSM `0x0085`）の上の切れ目の無いバイト列。
+Kindle のアドバタイズには、目印の UUID と、メーカー独自データ（会社番号 `0xFFFF`）に普通の Bluetooth の公開アドレス（リトルエンディアン 6 バイト）が入る。そこにフレームを並べる。
 
 ```
 種類 1 バイト | 番号 1 バイト | 長さ 2 バイト（ビッグエンディアン） | 中身

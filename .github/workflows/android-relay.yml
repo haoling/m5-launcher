@@ -86,3 +86,5 @@ jobs:
         run: /tmp/kotlinc/bin/kotlinc android/relay/core/src/main/kotlin/jp/m5launcher/relay/*.kt -include-runtime -d /tmp/core.jar
       - name: Kindle (CPython) ⇄ phone (Kotlin) over a simulated BLE link
         run: timeout 300 python3 kindle/experiments/btrelay/sim_relay.py python3 /tmp/core.jar
+      - name: Kindle (CPython) ⇄ phone (Kotlin) over simulated classic Bluetooth (RFCOMM)
+        run: SIM_LINK=rfcomm timeout 300 python3 kindle/experiments/btrelay/sim_relay.py python3 /tmp/core.jar

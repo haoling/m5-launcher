@@ -173,6 +173,9 @@ class RelayService : Service() {
         if (!stopping) stopSelf()
     }
 
+    /** 最後に見つけたときのアドバタイズに入っていた、Kindle の普通の Bluetooth のアドレス。 */
+    @Volatile private var classicAddr: String? = null
+
     /** 目印の UUID でアドバタイズしている、登録した Kindle を探す。 */
     private fun find(addr: String, timeoutMs: Long, lowPower: Boolean): BluetoothDevice? {
         val bm = getSystemService(BluetoothManager::class.java)
@@ -189,6 +192,10 @@ class RelayService : Service() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 if (result.device.address.equals(addr, ignoreCase = true)) {
                     found = result.device
+                    // Kindle は普通の Bluetooth の公開アドレスを、メーカー独自データ（0xFFFF、リトルエンディアン 6 バイト）に入れている
+                    classicAddr = result.scanRecord?.getManufacturerSpecificData(0xFFFF)
+                        ?.takeIf { it.size >= 6 }
+                        ?.let { b -> (5 downTo 0).joinToString(":") { i -> "%02X".format(b[i]) } }
                     done.countDown()
                 }
             }
@@ -218,6 +225,8 @@ class RelayService : Service() {
 
     private fun serve(dev: BluetoothDevice) {
         setStatus("Kindle につないでいます")
+        // 太いほう（普通の Bluetooth の RFCOMM）を先に試す。だめなら BLE の L2CAP
+        classicAddr?.let { a -> if (serveRfcomm(a)) return }
         val s = try {
             dev.createInsecureL2capChannel(Relay.PSM).also {
                 socket = it
@@ -232,8 +241,42 @@ class RelayService : Service() {
             socket = null
             return
         }
-        Relay.log("つながった（送れる大きさ ${s.maxTransmitPacketSize}、受け取れる大きさ ${s.maxReceivePacketSize}）")
+        Relay.log("BLE でつながった（送れる大きさ ${s.maxTransmitPacketSize}、受け取れる大きさ ${s.maxReceivePacketSize}）")
         val gatt = speedUp(dev)
+        try {
+            runMux(s)
+        } finally {
+            try {
+                gatt?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** 普通の Bluetooth（RFCOMM、SDP で Kindle のサービスを探す）でつなぐ。つないで使い終わったら true。 */
+    private fun serveRfcomm(addr: String): Boolean {
+        val ad = getSystemService(BluetoothManager::class.java).adapter ?: return false
+        val s = try {
+            ad.cancelDiscovery()
+            ad.getRemoteDevice(addr).createInsecureRfcommSocketToServiceRecord(Relay.SERVICE_UUID).also {
+                socket = it
+                it.connect()
+            }
+        } catch (e: Exception) {
+            Relay.log("普通の Bluetooth でつなげない（$addr）: ${e.message}。BLE でつなぐ")
+            try {
+                socket?.close()
+            } catch (_: Exception) {
+            }
+            socket = null
+            return false
+        }
+        Relay.log("普通の Bluetooth でつながった（$addr）")
+        runMux(s)
+        return true
+    }
+
+    private fun runMux(s: BluetoothSocket) {
         val m = Mux(s.inputStream, s.outputStream, log = { Relay.log(it) })
         m.onStreamEnd = { r -> tel?.record(r) }
         mux = m
@@ -256,10 +299,6 @@ class RelayService : Service() {
             } catch (_: Exception) {
             }
             socket = null
-            try {
-                gatt?.close()
-            } catch (_: Exception) {
-            }
             releaseWake()
             Relay.log("切れた（${m.opened.get()} 本、↓${kb(m.bytesDown.get())} ↑${kb(m.bytesUp.get())}）")
         }

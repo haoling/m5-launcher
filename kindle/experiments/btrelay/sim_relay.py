@@ -18,7 +18,8 @@ import threading
 
 from bumble import l2cap
 from bumble.controller import Controller
-from bumble.core import UUID
+from bumble import rfcomm
+from bumble.core import BT_BR_EDR_TRANSPORT, BT_LE_TRANSPORT, UUID
 from bumble.device import Device
 from bumble.hci import Address
 from bumble.link import LocalLink
@@ -30,6 +31,7 @@ PTY = "/tmp/btrelay-pty"
 STATE = "/tmp/btrelay-state"
 WWW = "/tmp/btrelay-www"
 PROXY_PORT, HTTP_PORT, HTTPS_PORT, BRIDGE_PORT = 18080, 18081, 18443, 19876
+MODE = os.environ.get("SIM_LINK", "coc")  # coc（BLE の L2CAP）か rfcomm（普通の Bluetooth）
 RELAY_UUID = UUID("a0f2e7c1-5b6d-4c38-9e0a-6b3d2f1c8e01")
 
 
@@ -124,8 +126,8 @@ async def main():
                       public_address="C0:FF:EE:12:34:56")
     orig = link.send_acl_data
 
-    def send_acl_data(sender, dest, transport, data):  # Kindle 役は中継用の固定ランダムアドレスで出る
-        if sender is kctl:
+    def send_acl_data(sender, dest, transport, data):  # Kindle 役は中継用の固定ランダムアドレスで出る（LE だけ）
+        if sender is kctl and transport == BT_LE_TRANSPORT:
             c = link.find_le_controller(dest)
             if c is not None:
                 asyncio.get_running_loop().call_soon(lambda: c.on_link_acl_data(kctl.random_address, transport, data))
@@ -135,6 +137,7 @@ async def main():
     link.send_acl_data = send_acl_data
     phone_ctl = Controller("phone", link=link, public_address="F0:F1:F2:F3:F4:F5")
     dev = Device.with_hci("phone", Address("F0:F1:F2:F3:F4:F5"), phone_ctl, phone_ctl)
+    dev.classic_enabled = True
     await dev.power_on()
     subprocess.run(["stty", "-F", PTY, "raw", "-echo", "min", "0", "time", "0"], check=True)
     relayd = await asyncio.create_subprocess_exec(
@@ -145,18 +148,33 @@ async def main():
 
     def on_adv(adv):
         uuids = adv.data.get(0x07) or []
-        if RELAY_UUID in uuids and not found.done():
-            found.set_result(adv.address)
+        if RELAY_UUID in uuids:
+            found_le.append(adv.address)
+        m = adv.data.get(0xFF)  # 応答に入っている公開アドレス（会社番号 0xFFFF＋6 バイト）
+        if found_le and m and not found.done():
+            found.set_result((found_le[0], m))
 
+    found_le = []
     dev.on("advertisement", on_adv)
-    await dev.start_scanning()
-    addr = await asyncio.wait_for(found, 15)
+    await dev.start_scanning(active=True)
+    le_addr, manuf = await asyncio.wait_for(found, 15)
     await dev.stop_scanning()
-    print("phone: 見つけた", addr)
-    conn = await dev.connect(addr)
-    chan = await conn.create_l2cap_channel(spec=l2cap.LeCreditBasedChannelSpec(psm=0x0085, mtu=2048, mps=247,
-                                                                               max_credits=10))
-    print("phone: L2CAP 開いた（Kindle の MTU %d MPS %d）" % (chan.peer_mtu, chan.peer_mps))
+    print("phone: 見つけた", le_addr, "応答", manuf)
+    if MODE == "rfcomm":
+        raw = manuf[1] if isinstance(manuf, tuple) else bytes(manuf)[2:]
+        pub = Address(bytes(raw[:6]), Address.PUBLIC_DEVICE_ADDRESS)
+        print("phone: 普通の Bluetooth で", pub)
+        conn = await dev.connect(pub, transport=BT_BR_EDR_TRANSPORT)
+        ch = await rfcomm.find_rfcomm_channel_with_uuid(conn, str(RELAY_UUID))
+        print("phone: SDP で見つけたチャンネル", ch)
+        mx = await rfcomm.Client(conn).start()
+        chan = await mx.open_dlc(ch)
+        print("phone: RFCOMM 開いた")
+    else:
+        conn = await dev.connect(le_addr)
+        chan = await conn.create_l2cap_channel(spec=l2cap.LeCreditBasedChannelSpec(psm=0x0085, mtu=2048, mps=247,
+                                                                                   max_credits=10))
+        print("phone: L2CAP 開いた（Kindle の MTU %d MPS %d）" % (chan.peer_mtu, chan.peer_mps))
 
     # チャンネル ⇄ TCP（Kotlin の Mux がつなぎにくる）
     got = asyncio.get_running_loop().create_future()

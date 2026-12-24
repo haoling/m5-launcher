@@ -15,7 +15,7 @@ sys.path.insert(0, _here)
 sys.path.insert(1, _here + "/../gb")
 
 import proxy  # noqa: E402
-from coc import CocLink  # noqa: E402
+from classic import DualLink  # noqa: E402
 from gblink import HciError, log, now_ms, since  # noqa: E402
 
 
@@ -43,7 +43,7 @@ def sleeping():
 def main(argv):
     dev, port, sdir = argv[1], int(argv[2]), argv[3]
     idle_s = int(argv[4]) if len(argv) > 4 else 600
-    link = CocLink(dev)
+    link = DualLink(dev)
     write_state(sdir, "wait")
     link.setup()
     px = proxy.Proxy(link, port, log=log)
