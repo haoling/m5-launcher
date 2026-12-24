@@ -2,7 +2,7 @@
 #
 #   sh relay.sh ensure [待つ秒]  Wi-Fi がつながっていなくて、使う設定（sd/config/btrelay.json）なら、
 #                               係を起こして、スマホとつながるまで待つ。つながれば 0
-#                               btrelay.json に "wifi": true があれば、Wi-Fi がつながっていても使う
+#                               btrelay.json に "even_on_wifi": true があれば、Wi-Fi がつながっていても使う
 #   sh relay.sh start           係を起こす（すでに動いていれば何もしない）
 #   sh relay.sh stop            止めて、Bluetooth を返す
 #   sh relay.sh status          up（つながっている）/ wait（スマホ待ち）/ down（止まっている）
@@ -33,9 +33,9 @@ _wifi() {
   [ "$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)" = CONNECTED ]
 }
 
-# "wifi": true なら、Wi-Fi がつながっていてもスマホ経由にする（試すとき・Wi-Fi が外へ出られないとき）
+# "even_on_wifi": true なら、Wi-Fi がつながっていてもスマホ経由にする（試すとき・Wi-Fi が外へ出られないとき）
 _force() {
-  grep -q '"wifi"[[:space:]]*:[[:space:]]*true' "$ROOT/sd/config/btrelay.json" 2>/dev/null
+  grep -q '"even_on_wifi"[[:space:]]*:[[:space:]]*true' "$ROOT/sd/config/btrelay.json" 2>/dev/null
 }
 
 _enabled() {
