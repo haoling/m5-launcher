@@ -53,6 +53,12 @@ class CocLink(Peripheral):
             self.own_type = 1
             log("中継用のアドレス: %s" % ":".join("%02x" % x for x in reversed(self.addr)))
         self.name = "M5 Kindle %02x%02x" % (self.addr[1], self.addr[0])
+        # LE のイベント: 既定の 5 つに、データ長の変更（6）と PHY の変更（11）を足す
+        self.cmd(0x08, 0x001, struct.pack("<Q", 0x1F | 0x40 | 0x800))
+        try:
+            self.cmd(0x08, 0x031, b"\x00\x03\x03")  # LE Set Default PHY（1M か 2M。スマホから頼まれたら 2M にできるよう）
+        except HciError as e:
+            log("既定の PHY を決められない: %s" % e)
 
     def _attrs(self):
         # GAP（名前）だけ。Gadgetbridge が使う NUS は出さない
@@ -85,6 +91,9 @@ class CocLink(Peripheral):
         if code == 0x3E and p[0] in (0x01, 0x0A) and p[1] == 0:
             self.new_conn = True
             self.conn_t = now_ms()
+        elif code == 0x3E and p[0] == 0x0C:  # PHY Update Complete
+            names = {1: "1M", 2: "2M", 3: "Coded"}
+            log("PHY: status %02x 送り %s 受け %s" % (p[1], names.get(p[4], p[4]), names.get(p[5], p[5])))
 
     def kick_idle(self, ms=8000):
         """つないできたのに L2CAP を開かない相手（中継アプリ以外）は切って、アドバタイズに戻る。"""

@@ -227,6 +227,7 @@ class RelayService : Service() {
             return
         }
         Relay.log("つながった（送れる大きさ ${s.maxTransmitPacketSize}、受け取れる大きさ ${s.maxReceivePacketSize}）")
+        val gatt = speedUp(dev)
         acquireWake()
         val m = Mux(s.inputStream, s.outputStream, log = { Relay.log(it) })
         m.onStreamEnd = { r -> tel?.record(r) }
@@ -249,9 +250,52 @@ class RelayService : Service() {
             } catch (_: Exception) {
             }
             socket = null
+            try {
+                gatt?.close()
+            } catch (_: Exception) {
+            }
             releaseWake()
             Relay.log("切れた（${m.opened.get()} 本、↓${kb(m.bytesDown.get())} ↑${kb(m.bytesUp.get())}）")
         }
+    }
+
+    /**
+     * 速くするお願い: 同じ相手に GATT でもつなぎ（L2CAP のソケットからは頼めないため）、
+     * 接続の間隔を短く（CONNECTION_PRIORITY_HIGH、7.5〜15ms）、2M PHY を頼む。中身は何も読まない。
+     */
+    private fun speedUp(dev: BluetoothDevice): android.bluetooth.BluetoothGatt? = try {
+        dev.connectGatt(
+            this, false,
+            object : android.bluetooth.BluetoothGattCallback() {
+                override fun onConnectionStateChange(g: android.bluetooth.BluetoothGatt, status: Int, newState: Int) {
+                    if (newState == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
+                        val hi = g.requestConnectionPriority(android.bluetooth.BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                        g.setPreferredPhy(
+                            android.bluetooth.BluetoothDevice.PHY_LE_2M_MASK,
+                            android.bluetooth.BluetoothDevice.PHY_LE_2M_MASK,
+                            android.bluetooth.BluetoothDevice.PHY_OPTION_NO_PREFERRED,
+                        )
+                        Relay.log("速くするお願い: 間隔を短く ${if (hi) "頼んだ" else "頼めない"}、2M PHY を頼んだ")
+                    }
+                }
+
+                override fun onPhyUpdate(g: android.bluetooth.BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
+                    Relay.log("PHY: 送り ${phy(txPhy)} 受け ${phy(rxPhy)}（status $status）")
+                }
+
+            },
+            BluetoothDevice.TRANSPORT_LE,
+        )
+    } catch (e: Exception) {
+        Relay.log("速くするお願いができない: ${e.message}")
+        null
+    }
+
+    private fun phy(p: Int) = when (p) {
+        1 -> "1M"
+        2 -> "2M"
+        3 -> "Coded"
+        else -> p.toString()
     }
 
     private fun kb(n: Long) = if (n < 1024 * 1024) "${n / 1024}KB" else String.format("%.1fMB", n / 1048576.0)
