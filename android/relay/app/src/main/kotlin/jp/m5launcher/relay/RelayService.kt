@@ -229,7 +229,9 @@ class RelayService : Service() {
     private fun serve(dev: BluetoothDevice) {
         setStatus("Kindle につないでいます")
         // 太いほう（普通の Bluetooth の RFCOMM）を先に試す。だめなら BLE の L2CAP
-        classicAddr?.let { a -> if (serveRfcomm(a)) return }
+        val ca = classicAddr
+        if (ca == null) Relay.log("アドバタイズに普通の Bluetooth のアドレスが無い（Kindle が古い版？）。BLE でつなぐ")
+        else if (serveRfcomm(ca)) return
         val s = try {
             dev.createInsecureL2capChannel(Relay.PSM).also {
                 socket = it
