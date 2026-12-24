@@ -56,6 +56,11 @@ class CocLink(Peripheral):
         # LE のイベント: 既定の 5 つに、データ長の変更（6）と PHY の変更（11）を足す
         self.cmd(0x08, 0x001, struct.pack("<Q", 0x1F | 0x40 | 0x800))
         try:
+            # これからの接続で、はじめから長いパケット（251 バイト）を使うように
+            self.cmd(0x08, 0x024, u16(251) + u16(2120))  # LE Write Suggested Default Data Length
+        except HciError as e:
+            log("データ長の既定を変えられない: %s" % e)
+        try:
             self.cmd(0x08, 0x031, b"\x00\x03\x03")  # LE Set Default PHY（1M か 2M。スマホから頼まれたら 2M にできるよう）
         except HciError as e:
             log("既定の PHY を決められない: %s" % e)
@@ -111,6 +116,10 @@ class CocLink(Peripheral):
         h = u16(self.conn)
         try:
             self.cmd(0x08, 0x022, h + u16(251) + u16(2120), 1000)  # LE Set Data Length
+            r = self.cmd(0x08, 0x02F, b"", 1000)  # LE Read Maximum Data Length
+            if len(r) >= 9:
+                log("データ長を頼んだ（チップの上限 送り %d 受け %d）" % (
+                    struct.unpack("<H", r[1:3])[0], struct.unpack("<H", r[5:7])[0]))
         except HciError as e:
             log("データ長の拡張なし: %s" % e)
         try:
