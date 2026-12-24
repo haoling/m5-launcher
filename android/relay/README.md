@@ -11,11 +11,19 @@ Wi-Fi の無いところで、Kindle（M5 ランチャー）がスマホ経由�
 
 ## 入れ方
 
-1. Actions の「Android relay app」の artifact `m5-relay-apk` から `m5-relay.apk` を入れる（Android 10 以上）。
+1. Obtainium で `https://github.com/haoling/m5-launcher` を追加して入れる（Android 10 以上）。
+   今は pre-release だけなので「プレリリースを含める」をオン。ほかの Release と混ざらないよう、
+   「リリースのタイトルを正規表現で絞る」に `M5 中継` を入れておくとよい。
+   （Actions の artifact `m5-relay-apk` からも取れる）
 2. Kindle で `sh /mnt/us/m5kindle/runtime/btrelay/relay.sh start`（登録の間アドバタイズさせる）。
 3. アプリで「Kindle を登録する」→ 出てきた `M5 Kindle xxxx` を選ぶ。
 4. Kindle に `sd/config/btrelay.json`（中身は `{"enabled": true}`）を置くと、Wi-Fi が無いときにだけ自動で使う。
    `{"enabled": true, "even_on_wifi": true}` にすると、Wi-Fi がつながっていてもスマホ経由にする（試すときなど）。
+
+## 出し方
+
+タグ `relay-v<版>` を push すると、Actions が APK を付けた Release を作る。版に `-` が入ると pre-release
+（例: `relay-v0.1.0-pre1`）。
 
 ## 中身
 

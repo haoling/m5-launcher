@@ -12,7 +12,9 @@ android {
         minSdk = 29 // L2CAP（LE のチャンネル）が使えるのは Android 10 から
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        // タグ relay-v0.1.0 なら "0.1.0"（Obtainium はこれとタグを見比べる）。タグでなければ 0.0.<実行番号>
+        versionName = System.getenv("GITHUB_REF_NAME")?.takeIf { it.startsWith("relay-v") }?.removePrefix("relay-v")
+            ?: ("0.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0"))
     }
 
     // 上書きインストールできるよう、どのビルドも同じ鍵で署名する（中身は Android 標準のデバッグ鍵と同じ作り）
