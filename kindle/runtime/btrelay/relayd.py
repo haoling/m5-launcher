@@ -4,7 +4,9 @@
 #
 # 127.0.0.1:<ポート> で HTTP プロキシになり、スマホ（中継アプリ）とは BLE の L2CAP でつなぐ。
 # 状態のフォルダには state（up / wait）を書く。見張りの curl はこれを見て、up のときだけここを使う。
-# 何も通さない時間が上限を超えたら終わる（電池のため。次に通信したくなったら relay.sh がまた起こす）。
+# 起きている間はスマホとつなぎっぱなしにする（使っていない間は接続の間隔を長くして電池を食わない）。
+# スリープ（スクリーンセーバー）中に何も通さない時間が上限を超えたら終わる（次に要るとき relay.sh がまた起こす）。
+import os
 import sys
 import time
 
@@ -21,11 +23,21 @@ def write_state(d, v):
     try:
         with open(d + "/state.tmp", "w") as f:
             f.write(v + "\n")
-        import os
-
         os.rename(d + "/state.tmp", d + "/state")
     except OSError:
         pass
+
+
+SAVER = "/var/tmp/m5k-saver"  # run.sh が goingToScreenSaver〜outOfScreenSaver の間だけ置く
+
+
+def sleeping():
+    """スクリーンセーバー（スリープ）中か。ランチャー（run.sh）が、その間だけ置く印で見る。"""
+    try:
+        os.stat(SAVER)
+        return True
+    except OSError:
+        return False
 
 
 def main(argv):
@@ -50,7 +62,6 @@ def main(argv):
             if link.new_conn:
                 link.after_connect()
             link.kick_idle()
-            link.ask_faster()
             while link.events:
                 e = link.events.pop(0)
                 if e == "open":
@@ -68,9 +79,11 @@ def main(argv):
                 link.advertise(True)
             if not px.idle():
                 last_use = now_ms()
-            elif since(last_use) > idle_s * 1000:
-                log("relay: %d 秒使わなかったので終わる" % idle_s)
+            elif since(last_use) > idle_s * 1000 and sleeping():
+                # 起きている間はつなぎっぱなし（間隔を長くして待つ）。眠っている間に使わなければ終わる
+                log("relay: 眠っている間に %d 秒使わなかったので終わる" % idle_s)
                 return 0
+            link.tune(since(last_use))
             if since(stats_t) > 60000:
                 stats_t = now_ms()
                 st = link.stats

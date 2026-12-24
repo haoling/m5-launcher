@@ -54,6 +54,7 @@ class RelayService : Service() {
     @Volatile private var socket: BluetoothSocket? = null
     @Volatile private var mux: Mux? = null
     private var wake: PowerManager.WakeLock? = null
+    @Volatile private var busyAt = 0L
     private var lastNote = 0L
     private var tel: Telemetry? = null
     private var baseDown = 0L // 前のつながりまでの合計
@@ -77,6 +78,11 @@ class RelayService : Service() {
             prevDown = d
             prevUp = u
             prevAt = now
+            if ((m?.active() ?: 0) > 0) {
+                busyAt = System.currentTimeMillis()
+            } else if (System.currentTimeMillis() - busyAt > 30_000) {
+                releaseWake()
+            }
             tel?.let {
                 it.bytesDown.set(d)
                 it.bytesUp.set(u)
@@ -228,11 +234,11 @@ class RelayService : Service() {
         }
         Relay.log("つながった（送れる大きさ ${s.maxTransmitPacketSize}、受け取れる大きさ ${s.maxReceivePacketSize}）")
         val gatt = speedUp(dev)
-        acquireWake()
         val m = Mux(s.inputStream, s.outputStream, log = { Relay.log(it) })
         m.onStreamEnd = { r -> tel?.record(r) }
         mux = m
         m.onChange = {
+            if (m.active() > 0) holdWake()
             tel?.kindle = m.kindleHello?.let { h -> Regex("\"name\":\"([^\"]*)\"").find(h)?.groupValues?.get(1) } ?: ""
             setStatus("Kindle とつながっています（${m.opened.get()} 本、↓${kb(m.bytesDown.get())} ↑${kb(m.bytesUp.get())}）")
         }
@@ -300,12 +306,20 @@ class RelayService : Service() {
 
     private fun kb(n: Long) = if (n < 1024 * 1024) "${n / 1024}KB" else String.format("%.1fMB", n / 1048576.0)
 
-    private fun acquireWake() {
-        // つながっている間は CPU を眠らせない（Kindle は 10 分使わなければ自分から切る）
+    /**
+     * 通信している間（と、終わって 30 秒）だけ CPU を眠らせない。
+     * Kindle は起きている間つなぎっぱなしにするので、つないでいるだけの間は持たない
+     * （届いたデータは Bluetooth が CPU を起こしてくれる。待つだけならスマホの電池をほとんど食わない）。
+     */
+    @Synchronized
+    private fun holdWake() {
+        busyAt = System.currentTimeMillis()
+        if (wake?.isHeld == true) return
         val pm = getSystemService(PowerManager::class.java)
-        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "m5relay:link").also { it.acquire(60 * 60 * 1000L) }
+        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "m5relay:link").also { it.acquire(10 * 60 * 1000L) }
     }
 
+    @Synchronized
     private fun releaseWake() {
         try {
             wake?.let { if (it.isHeld) it.release() }

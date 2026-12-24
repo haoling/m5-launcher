@@ -16,6 +16,7 @@ MY_CID = 0x0040
 RX_MTU = 4096  # 受け取る SDU の上限
 RX_MPS = 1004  # 受け取る K フレームの上限（ACL で分けて届く）
 RX_CREDITS = 64  # 一度に許すフレーム数（64 x 1KB）。少ないとクレジットの返事待ちで詰まる
+IDLE_SLOW_MS = 20000  # これだけ使わなければ、接続の間隔を長くする
 
 
 class CocLink(Peripheral):
@@ -110,23 +111,31 @@ class CocLink(Peripheral):
             except HciError as e:
                 log("切れない: %s" % e)
 
-    def ask_faster(self, after_ms=2500):
-        """スマホが最初の接続パラメータを決め終わったころに、間隔を 7.5ms にしてと頼む。
+    def tune(self, idle_ms):
+        """使っている間は接続の間隔を 7.5ms に、IDLE_SLOW_MS 使わなければ 0.4〜0.5 秒にしてとスマホに頼む。
 
-        Android の「優先度 高」でも 15ms どまりで、1 回の間隔に流れる量が少ないので速さが頭打ちになる。"""
-        if self.conn is None or self.chan is None or getattr(self, "asked_iv", True):
+        短い間隔は速い（Android は 1 回の間隔に流す数が少ないので、速さは間隔にほぼ比例する）が、
+        つないでいるだけで両方の電池を使う。長い間隔なら、つなぎっぱなしでもほとんど食わない。
+        スマホが最初の接続パラメータを決め終わる（2.5 秒）までは頼まない。"""
+        if self.conn is None or self.chan is None or since(self.conn_t) < 2500:
             return
-        if since(self.conn_t) < after_ms:
+        want = "slow" if idle_ms > IDLE_SLOW_MS else "fast"
+        if want == self.iv_mode:
             return
-        self.asked_iv = True
-        # L2CAP の Connection Parameter Update Request: 最小・最大とも 6（7.5ms。幅をくれると Android は長いほうを選ぶ）、遅延 0、切れ判定 2 秒
-        self._sig(0x12, 0x7D, u16(6) + u16(6) + u16(0) + u16(200))
-        log("接続の間隔を 7.5ms にしてと頼んだ")
+        self.iv_mode = want
+        # L2CAP の Connection Parameter Update Request: 最小・最大（×1.25ms）、遅延 0、切れ判定（×10ms）
+        # 速いほうは最小・最大とも 6（7.5ms。幅をくれると Android は長いほうを選ぶ）
+        if want == "fast":
+            self._sig(0x12, 0x7D, u16(6) + u16(6) + u16(0) + u16(200))
+            log("使い始めたので、接続の間隔を 7.5ms にしてと頼んだ")
+        else:
+            self._sig(0x12, 0x7D, u16(320) + u16(400) + u16(0) + u16(600))
+            log("しばらく使っていないので、接続の間隔を 0.4〜0.5 秒にしてと頼んだ")
 
     def after_connect(self):
         """つながった直後に、速くするお願いをする（効かない機種ではエラーになるので無視）。"""
         self.new_conn = False
-        self.asked_iv = False
+        self.iv_mode = None
         h = u16(self.conn)
         try:
             self.cmd(0x08, 0x022, h + u16(251) + u16(2120), 1000)  # LE Set Data Length

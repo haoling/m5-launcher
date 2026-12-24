@@ -8,7 +8,8 @@
 #   sh relay.sh status          up（つながっている）/ wait（スマホ待ち）/ down（止まっている）
 #
 # 係（relayd.py）は 127.0.0.1:8118 で HTTP プロキシになり、見張りの curl（run.sh）が up のときだけ使う。
-# 10 分使わなければ自分で終わる（Kindle が眠ってチップが止まったときも終わる）。次に要るときにまた起こす。
+# 起きている間はつなぎっぱなし（使っていない間は接続の間隔を 0.4〜0.5 秒にして待つ）。スリープ中に 1 分使わなければ
+# 自分で終わる（Kindle が眠ってチップが止まったときも終わる）。次に要るときにまた起こす。
 # 純正の Bluetooth は止めたままにする（はおりんは使わない。12-24）。ログは <ROOT>/btrelay.log。
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -16,7 +17,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 PORT=8118
 STATE=/var/tmp/m5k-relay
 LOG=$ROOT/btrelay.log
-IDLE=600
+IDLE=60  # スリープ中にこれだけ使わなければ係が終わる（起きている間はつなぎっぱなし）
 
 mkdir -p "$STATE"
 
