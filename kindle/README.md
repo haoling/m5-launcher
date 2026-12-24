@@ -153,13 +153,19 @@ Kindle を再起動すると止まる（システムのファイルは書き換�
 - 背景画像は `sd/clock/` に、720x960（横向きの配置なら 960x720）で置く
 - 天気: `sd/config/phone.json` に url を書いておくと（M5 の時計と同じ JSON。ルートの README の「時計」の天気を参照）、
   描いたあとに 1 時間ごと取ってきて、日付のそばに出す（`runtime/gb/weather.sh`）。Wi-Fi がつながっていれば curl で、
-  つながっていなければスマホの Gadgetbridge に取ってきてもらう（Kindle が Bangle.js のふりをする。スマホ側の準備は
-  ルートの README の「スマホとつながる」と同じ）。取れなかったら 15 分あけて試す。時計の設定で天気を消していれば取らない
-  - Bluetooth は純正のスタックを止めてチップを直接使う（`runtime/gb/btchip.sh`・`gblink.py`）。Colorsoft など MediaTek
-    （`/dev/stpbt`）は純正の `btmanagerd`・`acsbtfd` を止めたままにする（再起動で戻る）。Oasis 3 など Broadcom
-    （`/dev/ttymxc2`）は、取るたびに純正の `bsa_server` にチップを温めてもらってから借り、終わったら返す（未確認）
-  - 試作と PC の疑似スマホ: `kindle/experiments/gb/`
+  つながっていなければスマホの中継アプリ経由で取る（下の「スマホ経由の通信」）。取れなかったら 15 分あけて試す。
+  時計の設定で天気を消していれば取らない
 - 試し方: `kindle/experiments/sleepclock-probe.sh`（方式を決めたときの実験）
+
+## スマホ経由の通信（`runtime/btrelay/`）
+
+Wi-Fi の無いところで、自作の Android アプリ「M5 中継」（`android/relay/`）経由でネットにつなぐ。
+`sd/config/btrelay.json`（`{"enabled": true}`）を置くと、見張りの curl が Wi-Fi の無いときだけ
+`relay.sh ensure` で係（`relayd.py`）を起こし、`127.0.0.1:8118` のプロキシを使う。`"even_on_wifi": true` なら Wi-Fi でも使う。
+
+- つなぎ: BLE の L2CAP（PSM 0x0085、`coc.py`）。HCI は `runtime/gb/gblink.py`・`btchip.sh`（純正の Bluetooth は止めたまま）
+- アドレスは公開アドレスから決まる固定のランダムアドレス（`fa:…` など）。10 分使わなければ係は終わる。ログは `btrelay.log`
+- 約束は `android/relay/PROTOCOL.md`、PC の通し試験は `kindle/experiments/btrelay/sim_relay.py`
 
 ## 画像セイバー（スリープ画面に画像をランダムに）
 

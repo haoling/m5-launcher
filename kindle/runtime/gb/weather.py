@@ -3,7 +3,7 @@
 #
 #   micropython weather.py due  <sd>            取りに行く時なら 0 で終わる（url がある・1 時間たった・失敗から 15 分たった）
 #   micropython weather.py save <sd> <ファイル>  curl で取ったものを読んで残す（天気が入っていれば 0）
-#   micropython weather.py ble  <sd> <デバイス>  スマホ（Gadgetbridge）に取ってきてもらって残す（取れれば 0）
+#   micropython weather.py tried <sd>          取りに行った時刻だけ残す（スマホ経由で取れなかったとき）
 import json
 import sys
 import time
@@ -13,7 +13,6 @@ sys.path.insert(0, _here)
 
 EVERY = 3600 - 120  # 1 時間ごと（apps/clock/clock_weather.py と同じ）
 RETRY = 15 * 60  # 取れなかったら、15 分は試さない（スマホが近くに無いとき、起きるたびに 10 秒待たないように）
-CONNECT_MS = 10000  # スマホがつないでくるのを待つ時間
 
 
 def _read(path):
@@ -82,31 +81,6 @@ def save(sd, body):
     return True
 
 
-def ble(sd, dev):
-    from gblink import Gadgetbridge, HciError, Peripheral, log, now_ms, since
-
-    t0 = now_ms()
-    p = Peripheral(dev)
-    try:
-        p.setup()
-        gb = Gadgetbridge(p)
-        p.advertise(True)
-        if not gb.wait_ready(CONNECT_MS):
-            log("weather: phone not connected in %d s" % (CONNECT_MS // 1000))
-            return False
-        if gb.time is not None:
-            log("weather: clock diff %+d s (Kindle - phone)" % (time.time() - gb.time))
-        body = gb.http(url(sd), timeout_ms=10000)
-        ok = save(sd, body)
-        log("weather: %s in %.1f s" % ("fetched" if ok else "failed", since(t0) / 1000))
-        return ok
-    except (HciError, OSError) as e:
-        log("weather: %s" % (e,))
-        return False
-    finally:
-        p.close()
-
-
 def main(argv):
     cmd, sd = argv[1], argv[2].rstrip("/")
     if cmd == "due":
@@ -116,9 +90,7 @@ def main(argv):
         with open(argv[3], "rb") as f:
             body = f.read().decode()
         return 0 if save(sd, body) else 1
-    if cmd == "ble":
-        return 0 if ble(sd, argv[3]) else 1
-    return 2
+    return 0 if cmd == "tried" else 2
 
 
 if __name__ == "__main__":

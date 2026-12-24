@@ -3,9 +3,8 @@
 #   m5k_weather_fetch <ROOT>   取りに行く時（weather.py due）なら取ってきて sd/config/clock_weather.json に残す。
 #                              取れたら 0（描き直す）、取らなかった・取れなかったら 1
 #
-# Wi-Fi がつながっていれば curl で、つながっていなければスマホ（Gadgetbridge）に取ってきてもらう。
-# スマホのときは純正の Bluetooth を止めてチップを借りる（btchip.sh）。Colorsoft など MediaTek では、
-# 純正は止めたままにする（はおりんは使わない。毎回起こし直すと起きている時間が延びる）。
+# Wi-Fi がつながっていれば curl で、つながっていなければスマホの中継アプリ（runtime/btrelay、
+# sd/config/btrelay.json があるときだけ）経由で取る。btrelay.json の "even_on_wifi": true なら、いつもスマホ経由。
 # 前もって $MP（micropython のパス）を決めておくこと（runtime/mp.sh の m5k_mp）。
 
 m5k_weather_fetch() {
@@ -43,10 +42,5 @@ m5k_weather_fetch() {
     "$MP" "$_gb/weather.py" tried "$_sd" >/dev/null 2>&1
     return 1
   fi
-  . "$_gb/btchip.sh"
-  m5k_bt_take || return 1
-  "$MP" -X heapsize=8M "$_gb/weather.py" ble "$_sd" "$M5K_BT_DEV"
-  _rc=$?
-  M5K_BT_KEEP=1 m5k_bt_give
-  return $_rc
+  return 1
 }

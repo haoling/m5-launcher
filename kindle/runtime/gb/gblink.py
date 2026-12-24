@@ -1,16 +1,11 @@
-# Kindle の Bluetooth チップを HCI で直接動かし、Bangle.js のふりをして Android の Gadgetbridge とつながる部品。
-# MicroPython の unix 版（ランチャーと同じもの）でも CPython でも動く。
+# Kindle の Bluetooth チップを HCI で直接動かす、BLE ペリフェラルの部品（最小の ATT サーバー付き）。
+# MicroPython の unix 版（ランチャーと同じもの）でも CPython でも動く。ペアリングはしない（頼まれたら
+# 「対応していない」と返す）。Colorsoft 実機で確認。
 #
-# M5 の launcher/phone.py と同じやり取り（Nordic UART Service に 1 行ずつ）を、ESP32 の bluetooth モジュールの
-# 代わりに、HCI（H4）と自前の最小の ATT サーバー（GAP と NUS だけ）でする。ペアリングはしない（頼まれたら
-# 「対応していない」と返す。Gadgetbridge はそのままつながる。Colorsoft 実機で確認）。
-#
-#   from gblink import Peripheral, Gadgetbridge
-#   p = Peripheral("/dev/stpbt"); p.setup(); gb = Gadgetbridge(p); p.advertise(True)
-#   gb.wait_connect(10000); body = gb.http(url)
+# スマホ経由の通信（自作の中継アプリ）は、これに L2CAP のチャンネルを足した runtime/btrelay/coc.py が使う。
+# （はじめは Gadgetbridge とつなぐのに使っていたが、12-24 にはおりんが Gadgetbridge をやめたので、その部分は外した）
 #
 # デバイスの用意（純正の Bluetooth を止めて借りる・返す）は btchip.sh がする。
-import json
 import struct
 import sys
 import time
@@ -39,13 +34,6 @@ else:
 def log(s):
     print("[%7.3f] %s" % (now_ms() / 1000 % 10000, s))
 
-
-def show(o):
-    """人が読む用の JSON（日本語はそのまま）。"""
-    try:
-        return json.dumps(o, ensure_ascii=False)
-    except TypeError:  # MicroPython はもともとそのまま出す
-        return json.dumps(o)
 
 
 def hexs(b):
@@ -78,125 +66,6 @@ H_NUS, H_RX_DECL, H_RX, H_TX_DECL, H_TX, H_TX_CCCD = 4, 5, 6, 7, 8, 9
 
 class HciError(Exception):
     pass
-
-
-# ---------------------------------------------------------------- Espruino の応答をほどく
-
-def _js_to_json(b):
-    """GB({...}) の中身（bytes）を JSON の文字列（ASCII だけ）にする。
-
-    Gadgetbridge は JSON に近い JavaScript を送ってくる: \\xHH・\\v・8 進のエスケープ、
-    atob("...")、0x80 以上の生のバイト（Latin-1）が混ざる。"""
-    out = []
-    i, n = 0, len(b)
-    while i < n:
-        c = b[i]
-        if c == 0x22:  # "
-            s, i = _js_str(b, i)
-            out.append(_json_str(s))
-            continue
-        if b[i:i + 6] == b'atob("':
-            s, i = _js_str(b, i + 5)
-            if i < n and b[i] == 0x29:  # )
-                i += 1
-            import binascii
-            raw = binascii.a2b_base64(s.encode())
-            out.append(_json_str("".join(chr(x) for x in raw)))
-            continue
-        out.append(chr(c) if c < 0x80 else "?")
-        i += 1
-    return "".join(out)
-
-
-def _js_str(b, i):
-    """b[i] の " から始まる文字列を読み、(Python の str（Latin-1 の 1 字 = 1 バイト）, 次の位置)。"""
-    i += 1
-    n = len(b)
-    s = []
-    while i < n:
-        c = b[i]
-        if c == 0x22:
-            return "".join(s), i + 1
-        if c != 0x5C:  # \
-            s.append(chr(c))
-            i += 1
-            continue
-        i += 1
-        if i >= n:
-            break
-        e = chr(b[i])
-        i += 1
-        if e == "x":
-            s.append(chr(int(b[i:i + 2], 16)))
-            i += 2
-        elif e == "u":
-            s.append(chr(int(b[i:i + 4], 16)))
-            i += 4
-        elif "0" <= e <= "7":
-            v = int(e)
-            k = 0
-            while k < 2 and i < n and 0x30 <= b[i] <= 0x37:
-                v = v * 8 + b[i] - 0x30
-                i += 1
-                k += 1
-            s.append(chr(v))
-        else:
-            s.append({"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "v": "\x0b"}.get(e, e))
-    return "".join(s), i
-
-
-def _json_str(s):
-    out = ['"']
-    for ch in s:
-        o = ord(ch)
-        if ch == '"' or ch == "\\":
-            out.append("\\" + ch)
-        elif 0x20 <= o < 0x7F:
-            out.append(ch)
-        elif o < 0x10000:
-            out.append("\\u%04x" % o)
-        else:  # サロゲートペアに
-            o -= 0x10000
-            out.append("\\u%04x\\u%04x" % (0xD800 + (o >> 10), 0xDC00 + (o & 0x3FF)))
-    out.append('"')
-    return "".join(out)
-
-
-def fix_latin1(v):
-    """charset の無い応答は UTF-8 のバイトが 1 字ずつ届くので、UTF-8 として読めるなら読み直す。"""
-    if isinstance(v, str):
-        if v and max(ord(c) for c in v) < 0x100 and any(ord(c) >= 0x80 for c in v):
-            try:
-                return bytes(ord(c) for c in v).decode("utf-8")
-            except Exception:  # noqa: BLE001
-                return v
-        return v
-    if isinstance(v, dict):
-        return {k: fix_latin1(x) for k, x in v.items()}
-    if isinstance(v, list):
-        return [fix_latin1(x) for x in v]
-    return v
-
-
-def to_ascii_json(obj):
-    """空白の無い JSON で、ASCII 以外は \\uXXXX にする（MicroPython の json.dumps はしないので）。"""
-    try:
-        s = json.dumps(obj, separators=(",", ":"))
-    except TypeError:
-        s = json.dumps(obj).replace(", ", ",").replace(": ", ":")
-    if all(ord(c) < 0x80 for c in s):
-        return s
-    out = []
-    for ch in s:
-        o = ord(ch)
-        if o < 0x80:
-            out.append(ch)
-        elif o < 0x10000:
-            out.append("\\u%04x" % o)
-        else:
-            o -= 0x10000
-            out.append("\\u%04x\\u%04x" % (0xD800 + (o >> 10), 0xDC00 + (o & 0x3FF)))
-    return "".join(out)
 
 
 # ---------------------------------------------------------------- HCI と最小の ATT サーバー
@@ -604,106 +473,3 @@ class Peripheral:
         self.cmd(0x08, 0x009, bytes((len(resp),)) + resp + b"\x00" * (31 - len(resp)))
         self.cmd(0x08, 0x00A, b"\x01")
         log("アドバタイズ中: %s" % self.name)
-
-
-# ---------------------------------------------------------------- Gadgetbridge とのやり取り
-
-class Gadgetbridge:
-    def __init__(self, per):
-        self.p = per
-        per.on_rx = self._rx
-        per.on_disconnect = self._disc
-        self.buf = b""
-        self.time = None
-        self.tz = None
-        self.http_res = {}
-        self.seq = 0
-        self.lines = 0
-
-    def _disc(self):
-        self.buf = b""
-        try:
-            self.p.advertise(True)  # つながると止まるので出し直す
-        except HciError as e:
-            log("アドバタイズし直せません: %s" % e)
-
-    def _rx(self, d):
-        self.buf += d
-        while True:
-            i = self.buf.find(b"\n")
-            if i < 0:
-                break
-            line = self.buf[:i]
-            self.buf = self.buf[i + 1:]
-            self._line(line)
-
-    def _line(self, line):
-        self.lines += 1
-        line = line.strip(b"\x03\x10\r\n ")
-        if not line:
-            return
-        if line.startswith(b"setTime("):
-            e = line.find(b")")
-            try:
-                self.time = int(line[8:e].split(b".")[0])
-            except ValueError:
-                pass
-            s = line.find(b"E.setTimeZone(")
-            if s >= 0:
-                try:
-                    self.tz = float(line[s + 14:line.find(b")", s)])
-                except ValueError:
-                    pass
-            log("時刻: %s（時差 %s）" % (self.time, self.tz))
-        elif line.startswith(b"GB(") and line.endswith(b")"):
-            try:
-                d = fix_latin1(json.loads(_js_to_json(line[3:-1])))
-            except Exception as e:  # noqa: BLE001
-                log("読めない行 (%r): %r" % (e, line[:120]))
-                return
-            t = d.get("t")
-            if t == "http" and d.get("id") in self.http_res:
-                self.http_res[d["id"]] = d
-            elif t == "is_gps_active":  # GPS は無いと答える（Bangle.js と同じ返事）
-                self.send({"t": "gps_power", "status": False})
-            else:
-                log("GB: %s" % show(d))  # 通知（t=notify）や天気など、スマホから自分で送ってくるもの
-        else:
-            log("無視: %r" % line[:80])
-
-    def wait_ready(self, timeout_ms):
-        """スマホがつないで通知を購読するまで待ち、時刻が届くのも少し待つ。つながれば True。"""
-        p = self.p
-        t0 = now_ms()
-        while p.conn is None or p.cccd == 0:
-            if since(t0) > timeout_ms:
-                return False
-            p.pump(100)
-        t1 = now_ms()
-        while self.time is None and since(t1) < 2000:
-            p.pump(50)
-        return True
-
-    def send(self, obj):
-        self.p.notify((to_ascii_json(obj) + "\r\n").encode())
-
-    def http(self, url, timeout_ms=20000, **extra):
-        self.seq += 1
-        rid = "k-%d" % self.seq
-        self.http_res[rid] = None
-        req = {"t": "http", "url": url, "id": rid}
-        req.update(extra)
-        t0 = now_ms()
-        self.send(req)
-        while self.http_res.get(rid) is None:
-            if since(t0) > timeout_ms or self.p.conn is None:
-                self.http_res.pop(rid, None)
-                raise HciError("http: 応答がありません")
-            self.p.pump(50)
-        d = self.http_res.pop(rid)
-        log("http: %d ms" % since(t0))
-        if d.get("err"):
-            raise HciError("http: %s" % d["err"])
-        return d.get("resp") or ""
-
-

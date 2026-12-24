@@ -24,7 +24,7 @@ MP=$ROOT/micropython
 [ -f "$ROOT/runtime/saver.sh" ] && . "$ROOT/runtime/saver.sh"
 command -v m5k_saver_should_draw >/dev/null 2>&1 || m5k_saver_should_draw() { return 0; }
 command -v m5k_saver_settle >/dev/null 2>&1 || m5k_saver_settle() { sleep "${1:-3}"; }
-# 天気: sd/config/phone.json の url を 1 時間ごとに取る（Wi-Fi か、スマホの Gadgetbridge 経由。runtime/gb/weather.sh）
+# 天気: sd/config/phone.json の url を 1 時間ごとに取る（Wi-Fi か、スマホの中継アプリ経由。runtime/gb/weather.sh）
 [ -f "$ROOT/runtime/gb/weather.sh" ] && . "$ROOT/runtime/gb/weather.sh"
 # 実験: sd/config/netprobe があれば、描き直すたびに Wi-Fi が何秒でつながるかを測ってログに書く（runtime/netwait.sh）
 [ -f "$ROOT/runtime/netwait.sh" ] && . "$ROOT/runtime/netwait.sh"
