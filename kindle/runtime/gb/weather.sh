@@ -14,7 +14,9 @@ m5k_weather_fetch() {
   _sd=$_r/sd
   [ -f "$_sd/config/phone.json" ] || return 1
   "$MP" "$_gb/weather.py" due "$_sd" || return 1
-  if [ "$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)" = CONNECTED ] &&
+  _bt_only=
+  grep -q '"wifi"[[:space:]]*:[[:space:]]*true' "$_sd/config/btrelay.json" 2>/dev/null && _bt_only=1
+  if [ -z "$_bt_only" ] && [ "$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)" = CONNECTED ] &&
     [ "$(lipc-get-prop com.lab126.cmd activeInterface 2>/dev/null)" != wan ]; then
     _u=$(sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_sd/config/phone.json" | head -1)
     _tmp=/var/tmp/m5k-weather.json

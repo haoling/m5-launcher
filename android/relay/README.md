@@ -15,6 +15,7 @@ Wi-Fi の無いところで、Kindle（M5 ランチャー）がスマホ経由�
 2. Kindle で `sh /mnt/us/m5kindle/runtime/btrelay/relay.sh start`（登録の間アドバタイズさせる）。
 3. アプリで「Kindle を登録する」→ 出てきた `M5 Kindle xxxx` を選ぶ。
 4. Kindle に `sd/config/btrelay.json`（中身は `{"enabled": true}`）を置くと、Wi-Fi が無いときにだけ自動で使う。
+   `{"enabled": true, "wifi": true}` にすると、Wi-Fi がつながっていてもスマホ経由にする（試すときなど）。
 
 ## 中身
 
