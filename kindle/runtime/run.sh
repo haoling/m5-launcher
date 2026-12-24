@@ -134,11 +134,17 @@ if mkfifo "$FIFO"; then
     echo "$(cut -d' ' -f1 /proc/uptime) powerd $ev" >>/var/tmp/m5k-wake.log
     case "$ev" in
       goingToScreenSaver) : >"$SAVER" ;;
-      outOfScreenSaver) date +%s >"$WAKE"; rm -f "$SAVER" ;;  # 先に WAKE（入力を捨てる間を途切れさせない）
+      outOfScreenSaver)
+        date +%s >"$WAKE"; rm -f "$SAVER"  # 先に WAKE（入力を捨てる間を途切れさせない）
+        # スマホ経由の通信を使う設定なら、起きたらすぐ係を起こしておく（アプリが通信するころにはつながっているように）
+        [ -f "$DIR/runtime/btrelay/relay.sh" ] && sh "$DIR/runtime/btrelay/relay.sh" ensure 0 >/dev/null 2>&1 &
+        ;;
     esac
   done <"$FIFO") &
 fi
 usleep 250000
+# ランチャーを開いたときも同じ（Wi-Fi が無く、btrelay.json があるときだけ起きる）
+[ -f "$DIR/runtime/btrelay/relay.sh" ] && sh "$DIR/runtime/btrelay/relay.sh" ensure 0 >/dev/null 2>&1 &
 
 cd "$DIR" || exit 1
 if [ "$APP" = home ]; then
