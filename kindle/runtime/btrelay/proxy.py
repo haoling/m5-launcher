@@ -25,9 +25,9 @@ VERSION = 1
 HELLO, OPEN, OPENED, FAIL, DATA, EOF, CLOSE, ACK, PING, PONG = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 NAMES = {1: "HELLO", 2: "OPEN", 3: "OPENED", 4: "FAIL", 5: "DATA", 6: "EOF", 7: "CLOSE", 8: "ACK", 9: "PING", 10: "PONG"}
 
-WINDOW = 32 * 1024  # 1 本あたり、相手の返事（ACK）を待たずに送ってよいバイト数（どちらの向きも同じ）
+WINDOW = 128 * 1024  # 1 本あたり、相手の返事（ACK）を待たずに送ってよいバイト数（どちらの向きも同じ。Mux.kt と合わせる）
 CHUNK = 2048  # DATA 1 つの中身の上限
-ACK_EVERY = 8 * 1024
+ACK_EVERY = 16 * 1024
 HEAD_MAX = 16 * 1024
 
 POLLIN = select.POLLIN

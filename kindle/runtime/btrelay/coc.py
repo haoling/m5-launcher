@@ -15,7 +15,7 @@ RELAY_UUID = uuid128(RELAY_UUID_STR)
 MY_CID = 0x0040
 RX_MTU = 4096  # 受け取る SDU の上限
 RX_MPS = 1004  # 受け取る K フレームの上限（ACL で分けて届く）
-RX_CREDITS = 16  # 一度に許すフレーム数（16 x 1KB）
+RX_CREDITS = 64  # 一度に許すフレーム数（64 x 1KB）。少ないとクレジットの返事待ちで詰まる
 
 
 class CocLink(Peripheral):
@@ -194,7 +194,7 @@ class CocLink(Peripheral):
         if p:
             self.rx.append(bytes(p))
         self.rx_used += 1
-        if self.rx_used >= RX_CREDITS // 2:
+        if self.rx_used >= RX_CREDITS // 4:
             n = self.rx_used
             self.rx_used = 0
             self._sig(0x16, 0x7F, u16(MY_CID) + u16(n))

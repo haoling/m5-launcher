@@ -36,9 +36,9 @@ class Mux(
         const val PING = 9
         const val PONG = 10
 
-        const val WINDOW = 32 * 1024
+        const val WINDOW = 128 * 1024
         const val CHUNK = 2048
-        const val ACK_EVERY = 8 * 1024
+        const val ACK_EVERY = 16 * 1024
 
         fun defaultConnect(host: String, port: Int): Socket {
             val s = Socket()
