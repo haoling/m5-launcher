@@ -113,7 +113,9 @@ class RelayService : Service() {
         if (worker == null) {
             stopping = false
             val cfg = Relay.o2(this)
-            tel = if (cfg.ok) Telemetry(cfg) { Relay.log(it) }.also { it.start() } else null
+            // Telemetry 自身の知らせ（送れない など）は画面のログだけに出す（OpenObserve に送ると、送れないたびに増えるので）
+            tel = if (cfg.ok) Telemetry(cfg) { Relay.log(it, toO2 = false) }.also { it.start() } else null
+            Relay.sink = tel?.let { t -> { line: String -> t.appLog(line) } }
             Relay.o2Status = if (cfg.ok) "OpenObserve: 送る" else ""
             ticker.post(tick)
             Relay.log("始める（${intent?.getStringExtra("why") ?: "?"}）")
@@ -132,6 +134,7 @@ class RelayService : Service() {
         }
         worker?.interrupt()
         ticker.removeCallbacks(tick)
+        Relay.sink = null
         tel?.let { t -> Thread { t.stop() }.start() }
         tel = null
         releaseWake()

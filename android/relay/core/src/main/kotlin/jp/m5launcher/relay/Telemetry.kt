@@ -107,6 +107,16 @@ class Telemetry(
         }
     }
 
+    /** アプリのログの 1 行（画面の「ログ」と同じもの）。log.kind=app で、アクセスログ（log.kind なし）と分けられる。 */
+    fun appLog(text: String) {
+        val now = System.currentTimeMillis() * 1_000_000
+        val rec = """{"timeUnixNano":"$now","severityNumber":9,"severityText":"INFO",""" +
+            """"body":{"stringValue":${q(text)}},"attributes":[${attr("log.kind", "app")},${attr("relay.kindle", kindle)}]}"""
+        synchronized(this) {
+            if (logs.size < 500) logs.add(rec)
+        }
+    }
+
     /** 溜まったスパンとログを送る。 */
     fun flush(final: Boolean) {
         if (!config.ok) return

@@ -87,14 +87,18 @@ object Relay {
         else -> "%.2fMB".format(n / 1048576)
     }
 
-    fun log(s: String) {
+    fun log(s: String, toO2: Boolean = true) {
         synchronized(lines) {
             lines.addLast(fmt.format(Date()) + " " + s)
             while (lines.size > 60) lines.removeFirst()
         }
         android.util.Log.i("M5Relay", s)
+        if (toO2) sink?.invoke(s)
         notifyListeners()
     }
+
+    /** ログの行を OpenObserve にも送る先（RelayService が設定する）。 */
+    @Volatile var sink: ((String) -> Unit)? = null
 
     fun logText(): String = synchronized(lines) { lines.reversed().joinToString("\n") }
 
