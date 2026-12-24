@@ -86,7 +86,10 @@ def tests():
     res["http small"] = rc == 0 and "晴れ" in out.decode()
     rc, out, err = curl("https://localhost:%d/small.json" % HTTPS_PORT)
     res["https small"] = rc == 0 and "晴れ" in out.decode()
+    import time as _t
+    t0 = _t.time()
     rc, out, err = curl("-w", "", "https://localhost:%d/big.bin" % HTTPS_PORT)
+    print("https 1.5MB: %.2f s（%.0f KB/s）" % (_t.time() - t0, len(out) / 1024 / max(0.001, _t.time() - t0)))
     res["https 1.5MB"] = rc == 0 and sha(out) == sha(big)
     rc, out, err = curl("http://127.0.0.1:%d/big.bin" % HTTP_PORT)
     res["http 1.5MB"] = rc == 0 and sha(out) == sha(big)
