@@ -72,7 +72,10 @@ def main(argv):
                 return 0
             if since(stats_t) > 60000:
                 stats_t = now_ms()
-                log("relay: 本数 %d 上り %d 下り %d" % (px.opened, px.bytes_up, px.bytes_down))
+                st = link.stats
+                log("relay: 本数 %d 上り %d 下り %d / ACL 送り %d 受け %d、ACL 空き待ち %dms、クレジット待ち %dms" % (
+                    px.opened, px.bytes_up, px.bytes_down, st.get("acl_out", 0), st.get("acl_in", 0),
+                    st.get("acl_wait_ms", 0), st.get("credit_wait_ms", 0)))
     except HciError as e:
         # Kindle が眠るとチップも止まる。終わって、次に要るときに起こし直してもらう
         log("relay: %s" % (e,))

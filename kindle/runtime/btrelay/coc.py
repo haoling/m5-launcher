@@ -221,9 +221,13 @@ class CocLink(Peripheral):
             first = True
             off = 0
             while first or off < len(sdu):
-                room = self.tx_mps - (2 if first else 0)
+                # K フレーム（L2CAP の頭 4 バイト込み）が ACL 1 個に収まる大きさにする。
+                # MPS 251 のまま送ると 255 バイトになり、ACL 2 個（251＋4）に割れて
+                # コントローラーの送り枠を倍使っていた。
+                room = min(self.tx_mps, self.acl_len - 4) - (2 if first else 0)
                 part = bytes(sdu[off:off + room])
                 t0 = now_ms()
+                waited = self.tx_credits <= 0
                 while self.tx_credits <= 0 and self.chan is not None:
                     if since(t0) > 15000:
                         log("クレジットが戻らないので L2CAP を閉じる")
@@ -231,6 +235,8 @@ class CocLink(Peripheral):
                         self.events.append("close")
                         return
                     self.pump(20)
+                if waited:
+                    self.stats["credit_wait_ms"] = self.stats.get("credit_wait_ms", 0) + since(t0)
                 if self.chan is None:
                     return
                 head = u16(len(sdu)) if first else b""

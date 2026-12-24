@@ -209,7 +209,8 @@ class Mux(
     /** つながっている間ずっと読み続ける。切れたら戻る。 */
     fun run() {
         send(HELLO, 0, "{\"v\":$VERSION,\"app\":\"m5-relay\"}".toByteArray())
-        val din = DataInputStream(input)
+        // 1 バイトずつの read が Bluetooth のソケットまで届かないよう、まとめて読む
+        val din = DataInputStream(java.io.BufferedInputStream(input, 65536))
         try {
             while (!closed) {
                 val t = din.readUnsignedByte()

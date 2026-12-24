@@ -223,11 +223,13 @@ class Peripheral:
         first = True
         for i in range(0, len(pkt), self.acl_len):
             frag = pkt[i:i + self.acl_len]
-            t0 = now_ms()
-            while self.acl_free <= 0:
-                if since(t0) > 3000:
-                    raise HciError("ACL の空きが戻りません")
-                self.pump(20)
+            if self.acl_free <= 0:
+                t0 = now_ms()
+                while self.acl_free <= 0:
+                    if since(t0) > 3000:
+                        raise HciError("ACL の空きが戻りません")
+                    self.pump(20)
+                self.stats["acl_wait_ms"] = self.stats.get("acl_wait_ms", 0) + since(t0)
             pb = 0x0000 if first else 0x1000
             self._write(b"\x02" + u16(self.conn | pb) + u16(len(frag)) + frag)
             self.acl_free -= 1
