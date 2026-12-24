@@ -16,6 +16,8 @@ on:
     paths: ["android/relay/**", "kindle/runtime/btrelay/**", "kindle/runtime/gb/gblink.py", ".github/workflows/android-relay.yml"]
   pull_request:
     paths: ["android/relay/**", "kindle/runtime/btrelay/**", "kindle/runtime/gb/gblink.py", ".github/workflows/android-relay.yml"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
