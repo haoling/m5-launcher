@@ -1,0 +1,64 @@
+name: Android relay app
+
+# スマホ側の中継アプリ（android/relay）の APK を作る。Kindle 側（kindle/runtime/btrelay）と合わせて、
+# PC の疑似スマホで通しの試験もする（kindle/experiments/btrelay/sim_relay.py）。
+# APK は artifact「m5-relay-apk」に入る。どのビルドも同じ鍵（android/relay/app/debug.keystore）で署名するので、
+# 上書きインストールできる。
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/relay/**", "kindle/runtime/btrelay/**", "kindle/runtime/gb/gblink.py", ".github/workflows/android-relay.yml"]
+  pull_request:
+    paths: ["android/relay/**", "kindle/runtime/btrelay/**", "kindle/runtime/gb/gblink.py", ".github/workflows/android-relay.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-relay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: android/relay
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK
+        run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Rename
+        run: cp app/build/outputs/apk/debug/app-debug.apk m5-relay.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m5-relay-apk
+          path: android/relay/m5-relay.apk
+
+  sim:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install bumble==0.0.236
+          curl -sSL -o /tmp/k.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.21/kotlin-compiler-2.1.21.zip
+          unzip -q /tmp/k.zip -d /tmp
+      - name: Build the relay core
+        run: /tmp/kotlinc/bin/kotlinc android/relay/core/src/main/kotlin/jp/m5launcher/relay/*.kt -include-runtime -d /tmp/core.jar
+      - name: Kindle (CPython) ⇄ phone (Kotlin) over a simulated BLE link
+        run: timeout 300 python3 kindle/experiments/btrelay/sim_relay.py python3 /tmp/core.jar

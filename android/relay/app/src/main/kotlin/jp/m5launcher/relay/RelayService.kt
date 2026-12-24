@@ -1,0 +1,248 @@
+package jp.m5launcher.relay
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.IBinder
+import android.os.ParcelUuid
+import android.os.PowerManager
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Kindle とつないで中継する常駐サービス（通知を 1 つ出す）。
+ *
+ * 登録した Kindle を探し（アドバタイズに目印の UUID）、L2CAP（PSM 0x0085）を開いて Mux を動かす。
+ * 切れたら探し直す。「いつも待ち受ける」でなければ、しばらく見つからないと自分で終わる
+ * （次に Kindle が現れたら、コンパニオン端末のしくみがまた起こす）。
+ */
+@SuppressLint("MissingPermission")
+class RelayService : Service() {
+    companion object {
+        private const val CHANNEL = "relay"
+        private const val NOTE_ID = 1
+        private const val GIVE_UP_MS = 3 * 60 * 1000L // 見つからなければ終わるまで
+
+        fun start(c: Context, why: String) {
+            val i = Intent(c, RelayService::class.java).putExtra("why", why)
+            c.startForegroundService(i)
+        }
+
+        fun stop(c: Context) {
+            c.stopService(Intent(c, RelayService::class.java))
+        }
+
+        @Volatile var running = false
+            private set
+    }
+
+    @Volatile private var worker: Thread? = null
+    @Volatile private var stopping = false
+    @Volatile private var socket: BluetoothSocket? = null
+    @Volatile private var mux: Mux? = null
+    private var wake: PowerManager.WakeLock? = null
+    private var lastNote = 0L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Kindle の中継", NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+            },
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(NOTE_ID, note("Kindle を探しています"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        running = true
+        if (worker == null) {
+            stopping = false
+            Relay.log("始める（${intent?.getStringExtra("why") ?: "?"}）")
+            worker = Thread({ loop() }, "relay-worker").also { it.start() }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        stopping = true
+        running = false
+        mux?.close()
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+        worker?.interrupt()
+        releaseWake()
+        Relay.setStatus("止まっています")
+        Relay.log("止めた")
+        super.onDestroy()
+    }
+
+    private fun loop() {
+        var lastSeen = System.currentTimeMillis()
+        try {
+            while (!stopping) {
+                val addr = Relay.address(this)
+                if (addr == null) {
+                    Relay.log("Kindle が登録されていません")
+                    break
+                }
+                val always = Relay.always(this)
+                setStatus("Kindle を探しています")
+                val dev = find(addr, if (always) 60_000 else 20_000, always)
+                if (stopping) break
+                if (dev == null) {
+                    if (!always && System.currentTimeMillis() - lastSeen > GIVE_UP_MS) {
+                        Relay.log("Kindle が見つからないので終わる（次に現れたらまた起きる）")
+                        break
+                    }
+                    continue
+                }
+                lastSeen = System.currentTimeMillis()
+                serve(dev)
+                lastSeen = System.currentTimeMillis()
+                if (!stopping) Thread.sleep(1500)
+            }
+        } catch (_: InterruptedException) {
+        } catch (e: Exception) {
+            Relay.log("止まった: $e")
+        }
+        worker = null
+        if (!stopping) stopSelf()
+    }
+
+    /** 目印の UUID でアドバタイズしている、登録した Kindle を探す。 */
+    private fun find(addr: String, timeoutMs: Long, lowPower: Boolean): BluetoothDevice? {
+        val bm = getSystemService(BluetoothManager::class.java)
+        val ad = bm.adapter
+        if (ad == null || !ad.isEnabled) {
+            setStatus("Bluetooth がオフです")
+            Thread.sleep(10_000)
+            return null
+        }
+        val scanner = ad.bluetoothLeScanner ?: return null
+        val done = CountDownLatch(1)
+        var found: BluetoothDevice? = null
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (result.device.address.equals(addr, ignoreCase = true)) {
+                    found = result.device
+                    done.countDown()
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                Relay.log("探せない（$errorCode）")
+                done.countDown()
+            }
+        }
+        val filters = listOf(
+            ScanFilter.Builder().setServiceUuid(ParcelUuid(Relay.SERVICE_UUID)).build(),
+        )
+        val settings = ScanSettings.Builder()
+            .setScanMode(if (lowPower) ScanSettings.SCAN_MODE_LOW_POWER else ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        scanner.startScan(filters, settings, cb)
+        try {
+            done.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } finally {
+            try {
+                scanner.stopScan(cb)
+            } catch (_: Exception) {
+            }
+        }
+        return found
+    }
+
+    private fun serve(dev: BluetoothDevice) {
+        setStatus("Kindle につないでいます")
+        val s = try {
+            dev.createInsecureL2capChannel(Relay.PSM).also {
+                socket = it
+                it.connect()
+            }
+        } catch (e: Exception) {
+            Relay.log("つなげない: ${e.message}")
+            try {
+                socket?.close()
+            } catch (_: Exception) {
+            }
+            socket = null
+            return
+        }
+        Relay.log("つながった（送れる大きさ ${s.maxTransmitPacketSize}、受け取れる大きさ ${s.maxReceivePacketSize}）")
+        acquireWake()
+        val m = Mux(s.inputStream, s.outputStream, log = { Relay.log(it) })
+        mux = m
+        m.onChange = {
+            setStatus("Kindle とつながっています（${m.opened.get()} 本、↓${kb(m.bytesDown.get())} ↑${kb(m.bytesUp.get())}）")
+        }
+        m.onChange()
+        try {
+            m.run()
+        } finally {
+            mux = null
+            try {
+                s.close()
+            } catch (_: Exception) {
+            }
+            socket = null
+            releaseWake()
+            Relay.log("切れた（${m.opened.get()} 本、↓${kb(m.bytesDown.get())} ↑${kb(m.bytesUp.get())}）")
+        }
+    }
+
+    private fun kb(n: Long) = if (n < 1024 * 1024) "${n / 1024}KB" else String.format("%.1fMB", n / 1048576.0)
+
+    private fun acquireWake() {
+        // つながっている間は CPU を眠らせない（Kindle は 10 分使わなければ自分から切る）
+        val pm = getSystemService(PowerManager::class.java)
+        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "m5relay:link").also { it.acquire(60 * 60 * 1000L) }
+    }
+
+    private fun releaseWake() {
+        try {
+            wake?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+        wake = null
+    }
+
+    private fun setStatus(s: String) {
+        Relay.setStatus(s)
+        val now = System.currentTimeMillis()
+        if (now - lastNote > 1000) {
+            lastNote = now
+            getSystemService(NotificationManager::class.java).notify(NOTE_ID, note(s))
+        }
+    }
+
+    private fun note(text: String): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle("Kindle の中継")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+    }
+}

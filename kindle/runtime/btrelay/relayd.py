@@ -1,0 +1,86 @@
+# スマホ経由の通信の常駐係。relay.sh が Bluetooth を借りてから動かす。
+#
+#   micropython relayd.py <デバイス> <ポート> <状態のフォルダ> [使わない時間の上限（秒）]
+#
+# 127.0.0.1:<ポート> で HTTP プロキシになり、スマホ（中継アプリ）とは BLE の L2CAP でつなぐ。
+# 状態のフォルダには state（up / wait）を書く。見張りの curl はこれを見て、up のときだけここを使う。
+# 何も通さない時間が上限を超えたら終わる（電池のため。次に通信したくなったら relay.sh がまた起こす）。
+import sys
+import time
+
+_here = __file__.rsplit("/", 1)[0] if "/" in __file__ else "."
+sys.path.insert(0, _here)
+sys.path.insert(1, _here + "/../gb")
+
+import proxy  # noqa: E402
+from coc import CocLink  # noqa: E402
+from gblink import HciError, log, now_ms, since  # noqa: E402
+
+
+def write_state(d, v):
+    try:
+        with open(d + "/state.tmp", "w") as f:
+            f.write(v + "\n")
+        import os
+
+        os.rename(d + "/state.tmp", d + "/state")
+    except OSError:
+        pass
+
+
+def main(argv):
+    dev, port, sdir = argv[1], int(argv[2]), argv[3]
+    idle_s = int(argv[4]) if len(argv) > 4 else 600
+    link = CocLink(dev)
+    write_state(sdir, "wait")
+    link.setup()
+    px = proxy.Proxy(link, port, log=log)
+    px.poller.register(link.f, proxy.POLLIN)
+    link.advertise(True)
+    link.need_adv = False
+    last_use = now_ms()
+    seen_up = 0
+    stats_t = now_ms()
+    try:
+        while True:
+            for obj, ev in px.poller.poll(1000):
+                if px.handle(obj, ev):
+                    continue
+                link.pump(0)
+            if link.new_conn:
+                link.after_connect()
+            while link.events:
+                e = link.events.pop(0)
+                if e == "open":
+                    write_state(sdir, "up")
+                    px.link_up(link.name)
+                    seen_up += 1
+                else:
+                    write_state(sdir, "wait")
+                    px.link_down()
+            d = link.take()
+            if d:
+                px.feed(d)
+            if link.conn is None and getattr(link, "need_adv", False):
+                link.need_adv = False
+                link.advertise(True)
+            if not px.idle():
+                last_use = now_ms()
+            elif since(last_use) > idle_s * 1000:
+                log("relay: %d 秒使わなかったので終わる" % idle_s)
+                return 0
+            if since(stats_t) > 60000:
+                stats_t = now_ms()
+                log("relay: 本数 %d 上り %d 下り %d" % (px.opened, px.bytes_up, px.bytes_down))
+    except HciError as e:
+        # Kindle が眠るとチップも止まる。終わって、次に要るときに起こし直してもらう
+        log("relay: %s" % (e,))
+        return 1
+    finally:
+        write_state(sdir, "down")
+        link.close_chan()
+        link.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

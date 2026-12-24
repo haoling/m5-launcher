@@ -26,6 +26,21 @@ m5k_weather_fetch() {
     fi
     rm -f "$_tmp"
   fi
+  # 自作の中継アプリ（runtime/btrelay）を使う設定なら、そちらで取る（Bluetooth のチップを取り合わないように）
+  if [ -f "$_sd/config/btrelay.json" ] && [ -f "$_r/runtime/btrelay/relay.sh" ]; then
+    _u=$(sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_sd/config/phone.json" | head -1)
+    _tmp=/var/tmp/m5k-weather.json
+    if [ -n "$_u" ] && sh "$_r/runtime/btrelay/relay.sh" ensure 20 &&
+      curl -fsS -x http://127.0.0.1:8118 --connect-timeout 15 --max-time 40 -o "$_tmp" "$_u" &&
+      "$MP" "$_gb/weather.py" save "$_sd" "$_tmp"; then
+      rm -f "$_tmp"
+      echo "weather: fetched by the phone relay"
+      return 0
+    fi
+    rm -f "$_tmp"
+    "$MP" "$_gb/weather.py" tried "$_sd" >/dev/null 2>&1
+    return 1
+  fi
   . "$_gb/btchip.sh"
   m5k_bt_take || return 1
   "$MP" -X heapsize=8M "$_gb/weather.py" ble "$_sd" "$M5K_BT_DEV"

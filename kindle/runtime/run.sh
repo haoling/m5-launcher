@@ -92,6 +92,11 @@ if [ "\$(lipc-get-prop com.lab126.cmd activeInterface 2>/dev/null)" = wan ]; the
   echo "LTE でつながっている間は通信しません（Wi-Fi につないでください）" >&2
   exit 7
 fi
+# Wi-Fi が無ければ、スマホ経由（Bluetooth の中継アプリ）を使う（runtime/btrelay、sd/config/btrelay.json がある時だけ）
+if [ -f "$DIR/runtime/btrelay/relay.sh" ] && sh "$DIR/runtime/btrelay/relay.sh" ensure 15; then
+  https_proxy=http://127.0.0.1:8118 http_proxy=http://127.0.0.1:8118 no_proxy=127.0.0.1,localhost
+  export https_proxy http_proxy no_proxy
+fi
 exec $REAL_CURL "\$@"
 EOF
   chmod 755 /var/tmp/m5k-bin/curl && PATH=/var/tmp/m5k-bin:$PATH && export PATH
