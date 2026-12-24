@@ -3,8 +3,8 @@
 #   sh relay.sh ensure [待つ秒]  Wi-Fi がつながっていなくて、使う設定（sd/config/btrelay.json）なら、
 #                               係を起こして、スマホとつながるまで待つ。つながれば 0
 #                               btrelay.json に "even_on_wifi": true があれば、Wi-Fi がつながっていても使う
-#   sh relay.sh start           係を起こす（すでに動いていれば何もしない）
-#   sh relay.sh stop            止めて、Bluetooth を返す
+#   sh relay.sh start           係を起こす（すでに動いていれば何もしない）。stop で休ませていたのも解く
+#   sh relay.sh stop            止めて、Bluetooth を返す。次に start するまで（か再起動まで）ensure でも起こさない
 #   sh relay.sh status          up（つながっている）/ wait（スマホ待ち）/ down（止まっている）
 #
 # 係（relayd.py）は 127.0.0.1:8118 で HTTP プロキシになり、見張りの curl（run.sh）が up のときだけ使う。
@@ -43,6 +43,7 @@ _enabled() {
 }
 
 start() {
+  rm -f "$STATE/paused"
   _alive && return 0
   # 何本も同時に起こさない（見張りの curl が並んで呼ぶ）
   mkdir "$STATE/lock" 2>/dev/null || { sleep 1; return 0; }
@@ -71,6 +72,7 @@ start() {
 }
 
 stop() {
+  : >"$STATE/paused"
   _m=$(cat "$STATE/mp.pid" 2>/dev/null)
   [ -n "$_m" ] && kill "$_m" 2>/dev/null
   _i=0
@@ -81,6 +83,7 @@ stop() {
 ensure() {
   _wait=${1:-15}
   _enabled || return 1  # 先に安いものから（Wi-Fi のときも curl のたびに通る）
+  [ -f "$STATE/paused" ] && return 1  # stop で休ませている
   _force || ! _wifi || return 1
   [ "$(_state)" = up ] && return 0
   start
