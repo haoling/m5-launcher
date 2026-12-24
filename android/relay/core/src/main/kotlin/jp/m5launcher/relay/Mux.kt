@@ -52,8 +52,14 @@ class Mux(
     val opened = AtomicLong()
     val bytesDown = AtomicLong() // 相手先 → Kindle
     val bytesUp = AtomicLong() // Kindle → 相手先
+    val failed = AtomicLong()
     @Volatile var kindleHello: String? = null
     var onChange: () -> Unit = {}
+    /** 1 本終わるたびに呼ぶ（OpenObserve へのアクセスログ・トレース）。 */
+    var onStreamEnd: (StreamRecord) -> Unit = {}
+
+    /** 今つながっている本数。 */
+    fun active() = streams.size
 
     private val streams = ConcurrentHashMap<Int, Stream>()
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "relay-stream").apply { isDaemon = true } }
@@ -62,6 +68,13 @@ class Mux(
     private object Shutdown
 
     private inner class Stream(val sid: Int, val target: String) {
+        val startMs = System.currentTimeMillis()
+        val startNs = System.nanoTime()
+        var connectMs = -1L
+        val down = AtomicLong()
+        val up = AtomicLong()
+        @Volatile var error: String? = null
+        @Volatile var reported = false
         @Volatile var sock: Socket? = null
         private val lock = Object()
         private var txWin = WINDOW // Kindle へまだ送ってよいバイト数
@@ -88,6 +101,9 @@ class Mux(
                 log("#$sid $target つなげない: ${e.message}")
                 send(FAIL, sid, (e.message ?: e.javaClass.simpleName).toByteArray())
                 streams.remove(sid)
+                failed.incrementAndGet()
+                error = "connect: " + (e.message ?: e.javaClass.simpleName)
+                report()
                 return
             }
             if (gone || closed) {
@@ -95,6 +111,7 @@ class Mux(
                 return
             }
             sock = s
+            connectMs = (System.nanoTime() - startNs) / 1_000_000
             send(OPENED, sid)
             pool.execute { writer(s) }
             reader(s)
@@ -116,11 +133,13 @@ class Mux(
                     }
                     if (n < room) addWindow(room - n)
                     bytesDown.addAndGet(n.toLong())
+                    down.addAndGet(n.toLong())
                     send(DATA, sid, buf.copyOf(n))
                 }
             } catch (e: Exception) {
                 if (!gone && !closed) {
                     log("#$sid 読めない: ${e.message}")
+                    error = "read: ${e.message}"
                     abort(true)
                 }
             }
@@ -142,6 +161,7 @@ class Mux(
                     out.write(b)
                     unacked += b.size
                     bytesUp.addAndGet(b.size.toLong())
+                    up.addAndGet(b.size.toLong())
                     if (unacked >= ACK_EVERY || toServer.isEmpty()) {
                         out.flush()
                         send(ACK, sid, intBytes(unacked))
@@ -151,6 +171,7 @@ class Mux(
             } catch (e: Exception) {
                 if (!gone && !closed) {
                     log("#$sid 書けない: ${e.message}")
+                    error = "write: ${e.message}"
                     abort(true)
                 }
             }
@@ -166,7 +187,22 @@ class Mux(
             } catch (_: Exception) {
             }
             if (tellKindle) send(CLOSE, sid)
+            report()
             onChange()
+        }
+
+        fun report() {
+            if (reported) return
+            reported = true
+            try {
+                onStreamEnd(
+                    StreamRecord(
+                        target, startMs, (System.nanoTime() - startNs) / 1_000_000, connectMs,
+                        down.get(), up.get(), error,
+                    ),
+                )
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -194,7 +230,10 @@ class Mux(
     fun close() {
         if (closed) return
         closed = true
-        for (s in streams.values.toList()) s.abort(false)
+        for (s in streams.values.toList()) {
+            if (s.error == null) s.error = "link lost"
+            s.abort(false)
+        }
         pool.shutdownNow()
         onChange()
     }
@@ -266,3 +305,14 @@ class Mux(
         ((p[0].toInt() and 0xFF) shl 24) or ((p[1].toInt() and 0xFF) shl 16) or
             ((p[2].toInt() and 0xFF) shl 8) or (p[3].toInt() and 0xFF)
 }
+
+/** 1 本ぶんの記録。durationMs は始まりから終わりまで、connectMs は相手先につながるまで（つなげなければ -1）。 */
+data class StreamRecord(
+    val target: String,
+    val startMs: Long,
+    val durationMs: Long,
+    val connectMs: Long,
+    val bytesDown: Long,
+    val bytesUp: Long,
+    val error: String?,
+)

@@ -28,7 +28,44 @@ object Relay {
     fun always(c: Context) = prefs(c).getBoolean("always", false)
     fun setAlways(c: Context, v: Boolean) = prefs(c).edit().putBoolean("always", v).apply()
 
+    /** OpenObserve の送り先（未設定なら送らない）。 */
+    fun o2(c: Context): Telemetry.Config {
+        val p = prefs(c)
+        return Telemetry.Config(
+            url = p.getString("o2_url", "") ?: "",
+            org = p.getString("o2_org", "") ?: "",
+            user = p.getString("o2_user", "") ?: "",
+            token = p.getString("o2_token", "") ?: "",
+            resource = mapOf(
+                "host.name" to (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL),
+                "os.version" to ("Android " + android.os.Build.VERSION.RELEASE),
+                "service.version" to versionName(c),
+            ),
+        )
+    }
+
+    fun setO2(c: Context, url: String, org: String, user: String, token: String?) {
+        val e = prefs(c).edit().putString("o2_url", url.trim()).putString("o2_org", org.trim())
+            .putString("o2_user", user.trim())
+        if (token != null) e.putString("o2_token", token.trim()) // 空欄のままなら前のトークンを残す
+        e.apply()
+    }
+
+    private fun versionName(c: Context) = try {
+        c.packageManager.getPackageInfo(c.packageName, 0).versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
     // ---- 画面に出す状態
+
+    /** 今の速さ（バイト/秒、直近 1 秒）と合計。 */
+    @Volatile var rateDown = 0.0
+    @Volatile var rateUp = 0.0
+    @Volatile var totalDown = 0L
+    @Volatile var totalUp = 0L
+    @Volatile var o2Status: String = ""
+
 
     @Volatile var status: String = "止まっています"
         private set
@@ -40,6 +77,14 @@ object Relay {
     fun setStatus(s: String) {
         status = s
         notifyListeners()
+    }
+
+    fun touch() = notifyListeners()
+
+    fun human(n: Double): String = when {
+        n < 1024 -> "%.0fB".format(n)
+        n < 1024 * 1024 -> "%.1fKB".format(n / 1024)
+        else -> "%.2fMB".format(n / 1048576)
     }
 
     fun log(s: String) {

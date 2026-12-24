@@ -17,7 +17,9 @@ import android.os.Bundle
 import android.os.ParcelUuid
 import android.os.Parcelable
 import android.view.Gravity
+import android.text.InputType
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -38,6 +40,7 @@ class MainActivity : Activity() {
 
     private lateinit var device: TextView
     private lateinit var status: TextView
+    private lateinit var traffic: TextView
     private lateinit var log: TextView
     private lateinit var always: Switch
     private val refresh: () -> Unit = { render() }
@@ -82,6 +85,37 @@ class MainActivity : Activity() {
         root.addView(row)
         status = text(16f)
         root.addView(status)
+        traffic = text(15f).apply { typeface = android.graphics.Typeface.MONOSPACE }
+        root.addView(traffic)
+        root.addView(text(18f).apply { text = "OpenObserve へ送る" })
+        root.addView(
+            text(13f).apply {
+                text = "1 本ごとのトレースとアクセスログ、1 分ごとのメトリクス（送受信の量・速さ・本数）を OTLP で送ります。" +
+                    "空欄なら送りません。設定は次に中継を始めたときから効きます。"
+            },
+        )
+        val cfg = Relay.o2(this)
+        fun field(hint: String, value: String, secret: Boolean = false) = EditText(this).apply {
+            this.hint = hint
+            setText(value)
+            isSingleLine = true
+            inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val url = field("URL（例: https://o2.example.jp）", cfg.url)
+        val org = field("組織（例: m5-relay）", cfg.org)
+        val user = field("サービスアカウントのメール", cfg.user)
+        val token = field(if (cfg.token.isEmpty()) "トークン" else "トークン（入れ直すときだけ）", "", secret = true)
+        listOf(url, org, user, token).forEach { root.addView(it) }
+        root.addView(
+            button("保存") {
+                Relay.setO2(this, url.text.toString(), org.text.toString(), user.text.toString(),
+                    token.text.toString().ifBlank { null })
+                token.setText("")
+                token.hint = "トークン（入れ直すときだけ）"
+                Toast.makeText(this, "保存しました（次に中継を始めたときから送ります）", Toast.LENGTH_SHORT).show()
+            },
+        )
         log = text(12f).apply {
             typeface = android.graphics.Typeface.MONOSPACE
             gravity = Gravity.START
@@ -106,6 +140,9 @@ class MainActivity : Activity() {
         device.text = if (a == null) "登録した Kindle: まだありません" else "登録した Kindle: ${Relay.name(this) ?: ""} $a"
         always.isChecked = Relay.always(this)
         status.text = "状態: " + Relay.status
+        traffic.text = "↓ ${Relay.human(Relay.rateDown)}/s  ↑ ${Relay.human(Relay.rateUp)}/s\n" +
+            "合計 ↓ ${Relay.human(Relay.totalDown.toDouble())}  ↑ ${Relay.human(Relay.totalUp.toDouble())}" +
+            (if (Relay.o2Status.isNotEmpty()) "\n" + Relay.o2Status else "")
         log.text = Relay.logText()
     }
 

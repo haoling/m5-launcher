@@ -55,6 +55,39 @@ class RelayService : Service() {
     @Volatile private var mux: Mux? = null
     private var wake: PowerManager.WakeLock? = null
     private var lastNote = 0L
+    private var tel: Telemetry? = null
+    private var baseDown = 0L // 前のつながりまでの合計
+    private var baseUp = 0L
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private var prevDown = 0L
+    private var prevUp = 0L
+    private var prevAt = System.nanoTime()
+    private val tick = object : Runnable {
+        override fun run() {
+            val (m, d, u) = synchronized(this@RelayService) {
+                val m = mux
+                Triple(m, baseDown + (m?.bytesDown?.get() ?: 0), baseUp + (m?.bytesUp?.get() ?: 0))
+            }
+            val now = System.nanoTime()
+            val dt = maxOf(0.2, (now - prevAt) / 1e9)
+            Relay.rateDown = (d - prevDown) / dt
+            Relay.rateUp = (u - prevUp) / dt
+            Relay.totalDown = d
+            Relay.totalUp = u
+            prevDown = d
+            prevUp = u
+            prevAt = now
+            tel?.let {
+                it.bytesDown.set(d)
+                it.bytesUp.set(u)
+                it.active = m?.active() ?: 0
+                it.connected = m != null
+                Relay.o2Status = it.lastError?.let { e -> "OpenObserve: 送れない（$e）" } ?: "OpenObserve: 送信 ${it.sent} 回"
+            }
+            Relay.touch()
+            ticker.postDelayed(this, 1000)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -73,6 +106,10 @@ class RelayService : Service() {
         running = true
         if (worker == null) {
             stopping = false
+            val cfg = Relay.o2(this)
+            tel = if (cfg.ok) Telemetry(cfg) { Relay.log(it) }.also { it.start() } else null
+            Relay.o2Status = if (cfg.ok) "OpenObserve: 送る" else ""
+            ticker.post(tick)
             Relay.log("始める（${intent?.getStringExtra("why") ?: "?"}）")
             worker = Thread({ loop() }, "relay-worker").also { it.start() }
         }
@@ -88,6 +125,9 @@ class RelayService : Service() {
         } catch (_: Exception) {
         }
         worker?.interrupt()
+        ticker.removeCallbacks(tick)
+        tel?.let { t -> Thread { t.stop() }.start() }
+        tel = null
         releaseWake()
         Relay.setStatus("止まっています")
         Relay.log("止めた")
@@ -189,15 +229,21 @@ class RelayService : Service() {
         Relay.log("つながった（送れる大きさ ${s.maxTransmitPacketSize}、受け取れる大きさ ${s.maxReceivePacketSize}）")
         acquireWake()
         val m = Mux(s.inputStream, s.outputStream, log = { Relay.log(it) })
+        m.onStreamEnd = { r -> tel?.record(r) }
         mux = m
         m.onChange = {
+            tel?.kindle = m.kindleHello?.let { h -> Regex("\"name\":\"([^\"]*)\"").find(h)?.groupValues?.get(1) } ?: ""
             setStatus("Kindle とつながっています（${m.opened.get()} 本、↓${kb(m.bytesDown.get())} ↑${kb(m.bytesUp.get())}）")
         }
         m.onChange()
         try {
             m.run()
         } finally {
-            mux = null
+            synchronized(this) {
+                baseDown += m.bytesDown.get()
+                baseUp += m.bytesUp.get()
+                mux = null
+            }
             try {
                 s.close()
             } catch (_: Exception) {
