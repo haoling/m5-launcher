@@ -110,9 +110,23 @@ class CocLink(Peripheral):
             except HciError as e:
                 log("切れない: %s" % e)
 
+    def ask_faster(self, after_ms=2500):
+        """スマホが最初の接続パラメータを決め終わったころに、間隔を 7.5〜11.25ms にしてと頼む。
+
+        Android の「優先度 高」でも 15ms どまりで、1 回の間隔に流れる量が少ないので速さが頭打ちになる。"""
+        if self.conn is None or self.chan is None or getattr(self, "asked_iv", True):
+            return
+        if since(self.conn_t) < after_ms:
+            return
+        self.asked_iv = True
+        # L2CAP の Connection Parameter Update Request: 最小 6 最大 9（×1.25ms）、遅延 0、切れ判定 2 秒
+        self._sig(0x12, 0x7D, u16(6) + u16(9) + u16(0) + u16(200))
+        log("接続の間隔を 7.5〜11.25ms にしてと頼んだ")
+
     def after_connect(self):
         """つながった直後に、速くするお願いをする（効かない機種ではエラーになるので無視）。"""
         self.new_conn = False
+        self.asked_iv = False
         h = u16(self.conn)
         try:
             self.cmd(0x08, 0x022, h + u16(251) + u16(2120), 1000)  # LE Set Data Length
@@ -135,6 +149,9 @@ class CocLink(Peripheral):
         if cid == 0x0005 and p:
             code, ident = p[0], p[1]
             d = p[4:]
+            if code == 0x13:  # Connection Parameter Update Response
+                log("間隔のお願い: %s" % ("受けてもらえた" if d[:2] == b"\x00\x00" else "断られた"))
+                return
             if code == 0x14:  # LE Credit Based Connection Request
                 psm, scid, mtu, mps, cr = struct.unpack("<HHHHH", d[:10])
                 if psm != PSM:

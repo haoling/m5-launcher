@@ -50,6 +50,7 @@ def main(argv):
             if link.new_conn:
                 link.after_connect()
             link.kick_idle()
+            link.ask_faster()
             while link.events:
                 e = link.events.pop(0)
                 if e == "open":
