@@ -524,8 +524,11 @@ def begin():
             setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
         except OSError:
             pass
-    # 明朝（serif-42.vlw と縦書き用の serif-42v.vlw）があれば、SerifJA24 / VerticalSerifJA24 として見せる（マンガアプリの小説）
-    for name, f, n in (("SerifJA24", "serif-42", 6024), ("VerticalSerifJA24", "serif-42v", 8024)):
+    # 明朝（serif-42）と太字（noto-42b・serif-42b）があれば、SerifJA24・BoldJA24・SerifBoldJA24 として見せる。
+    # 縦書き用（ファイル名の最後が v）は Vertical～（マンガアプリの小説）
+    for name, f, n in (("SerifJA24", "serif-42", 6024), ("VerticalSerifJA24", "serif-42v", 8024),
+                       ("BoldJA24", "noto-42b", 10024), ("VerticalBoldJA24", "noto-42bv", 12024),
+                       ("SerifBoldJA24", "serif-42b", 16024), ("VerticalSerifBoldJA24", "serif-42bv", 18024)):
         try:
             os.stat("%s/%s.vlw" % (fdir, f))
             setattr(_Fonts, name, n)

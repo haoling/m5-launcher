@@ -111,7 +111,7 @@ sh /mnt/us/m5kindle/sync-run.sh main         # いつもの配信元（Pages）�
 
 スプライトは Kindle の画面に合わせた大きさ（Oasis は 945x1680）で持ち、アプリの座標（540x960）を中で 1.75 倍して描く。
 線・枠は論理座標の 1 ドットの太さ（2 ドット）、字は efont の代わりに Noto Sans JP のなめらかな字（`fonts/noto-21|28|42.vlw`、
-`tools/make_kindle_fonts.py` で作る、JIS X 0208 の全部）で描く。縦書き用の `noto-<大きさ>v.vlw` があれば `M5.Lcd.FONTS.VerticalJA12/16/24`（番号 2000 + 大きさ）として見せ、リーダーは「縦書き」のフォントを選ぶと縦書きになる。明朝（Noto Serif JP）の `serif-42.vlw`・`serif-42v.vlw` があれば `SerifJA24`・`VerticalSerifJA24`（番号 6000 + 24、6000 + 2024）として見せる（マンガアプリの小説が使う）。字の幅・高さは論理座標で返す。字体が無ければ efont を拡大して描く。
+`tools/make_kindle_fonts.py` で作る、JIS X 0208 の全部）で描く。縦書き用の `noto-<大きさ>v.vlw` があれば `M5.Lcd.FONTS.VerticalJA12/16/24`（番号 2000 + 大きさ）として見せ、リーダーは「縦書き」のフォントを選ぶと縦書きになる。明朝（Noto Serif JP）の `serif-42.vlw`・`serif-42v.vlw` があれば `SerifJA24`・`VerticalSerifJA24`（番号 6000 + 24、6000 + 2024）として見せる。太字の `noto-42b`・`serif-42b`（縦書き用は最後に `v`）は `BoldJA24`・`SerifBoldJA24` と、頭に `Vertical` を付けたもの（番号はさらに 10000 を足す）。どちらもマンガアプリの小説が使う。字の幅・高さは論理座標で返す。字体が無ければ efont を拡大して描く。
 DejaVu は近い大きさのものを伸び縮みさせて使う。
 
 ### 拡大しないで描く（Kindle 専用のアプリ）

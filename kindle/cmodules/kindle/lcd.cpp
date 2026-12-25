@@ -68,6 +68,8 @@ bool want_color() {
 // 2000 + 大きさは縦書き用（M5.Lcd.FONTS.VerticalJA24 など。漢字などを左に 90 度回した字形。リーダーが使う）。
 // 4000 + 大きさは、なめらかな字を伸び縮みさせずに画面のドットのまま描く（M5.Lcd.FONTS.Dot42 など。大きさは画面のドット数）。
 // 6000 を足すと明朝（6024 = M5.Lcd.FONTS.SerifJA24、8024 = VerticalSerifJA24。serif-<大きさ>.vlw。無ければふつうの字）。
+// 10000 を足すと太字（10024 = BoldJA24、12024 = VerticalBoldJA24、16024 = SerifBoldJA24、18024 = VerticalSerifBoldJA24。
+// noto-<大きさ>b.vlw・serif-<大きさ>b.vlw。無ければ太字でない字）。
 // 論理座標での大きさ（幅・高さ）は元の字体で測り、スプライトには拡大した大きさの字で描く。
 struct Face {
     const lgfx::IFont *logical;  // 元の字体（論理座標での高さに使う）
@@ -80,23 +82,26 @@ struct Vlw {
     int size;
     bool vertical;
     bool serif;
+    bool bold;
     lgfx::VLWfont font;
     lgfx::PointerWrapper data;
     uint8_t *buf = nullptr;
     bool tried = false;
 };
-Vlw vlw[8] = {{21, false, false, {}, {}}, {28, false, false, {}, {}}, {42, false, false, {}, {}},
-              {21, true, false, {}, {}}, {28, true, false, {}, {}}, {42, true, false, {}, {}},
-              {42, false, true, {}, {}}, {42, true, true, {}, {}}};
+Vlw vlw[12] = {{21, false, false, false, {}, {}}, {28, false, false, false, {}, {}}, {42, false, false, false, {}, {}},
+               {21, true, false, false, {}, {}}, {28, true, false, false, {}, {}}, {42, true, false, false, {}, {}},
+               {42, false, true, false, {}, {}}, {42, true, true, false, {}, {}},
+               {42, false, false, true, {}, {}}, {42, true, false, true, {}, {}},
+               {42, false, true, true, {}, {}}, {42, true, true, true, {}, {}}};
 
-// なめらかな字（noto-<大きさ>.vlw、明朝は serif-<大きさ>.vlw）を、初めて使うときに読み込む。無ければ nullptr
-const lgfx::IFont *load_vlw(int size, bool vertical = false, bool serif = false) {
+// なめらかな字（noto-<大きさ>.vlw、明朝は serif-<大きさ>.vlw、太字は大きさの後に b）を、初めて使うときに読み込む。無ければ nullptr
+const lgfx::IFont *load_vlw(int size, bool vertical = false, bool serif = false, bool bold = false) {
     for (auto &v : vlw) {
-        if (v.size != size || v.vertical != vertical || v.serif != serif) continue;
+        if (v.size != size || v.vertical != vertical || v.serif != serif || v.bold != bold) continue;
         if (!v.tried) {
             v.tried = true;
             char path[300];
-            snprintf(path, sizeof(path), "%s/%s-%d%s.vlw", font_dir, serif ? "serif" : "noto", size, vertical ? "v" : "");
+            snprintf(path, sizeof(path), "%s/%s-%d%s%s.vlw", font_dir, serif ? "serif" : "noto", size, bold ? "b" : "", vertical ? "v" : "");
             FILE *f = font_dir[0] ? fopen(path, "rb") : nullptr;
             if (f) {
                 fseek(f, 0, SEEK_END);
@@ -153,6 +158,8 @@ Face face_for(int id) {
         Loaded &L = loaded[id - 3000];
         return {nullptr, &L.font, S / L.scale};
     }
+    bool bold = id >= 10000;
+    if (bold) id -= 10000;
     bool serif = id >= 6000;
     if (serif) id -= 6000;
     if (id >= 4000) {
@@ -179,8 +186,12 @@ Face face_for(int id) {
                                     : (const lgfx::IFont *)&fonts::efontJA_24;
     int px = id == 12 ? 12 : (id == 16 ? 16 : 24);
     int want = (int)lroundf(px * S);
+    if (bold) {
+        const lgfx::IFont *b = load_vlw(42, vertical, serif, true);
+        if (b) return {e, b, (float)want / 42};
+    }
     if (serif) {
-        // 明朝は 42 ドットだけなので、いつも伸び縮みさせて使う
+        // 明朝と太字は 42 ドットだけなので、いつも伸び縮みさせて使う
         const lgfx::IFont *m = load_vlw(42, vertical, true);
         if (m) return {e, m, (float)want / 42};
     }
