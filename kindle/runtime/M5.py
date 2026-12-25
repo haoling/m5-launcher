@@ -524,6 +524,13 @@ def begin():
             setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
         except OSError:
             pass
+    # 明朝（serif-42.vlw と縦書き用の serif-42v.vlw）があれば、SerifJA24 / VerticalSerifJA24 として見せる（マンガアプリの小説）
+    for name, f, n in (("SerifJA24", "serif-42", 6024), ("VerticalSerifJA24", "serif-42v", 8024)):
+        try:
+            os.stat("%s/%s.vlw" % (fdir, f))
+            setattr(_Fonts, name, n)
+        except OSError:
+            pass
     # 画面のドットのまま（伸び縮みさせずに）描く字を、M5.Lcd.FONTS.Dot21 / 28 / 42 として見せる
     for px in (21, 28, 42):
         try:

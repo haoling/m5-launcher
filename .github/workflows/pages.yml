@@ -161,7 +161,7 @@ jobs:
           path: build/firmware
           merge-multiple: true
 
-      # Kindle 版のなめらかな字（Noto Sans JP、21 / 28 / 42 ドット）と時計セイバーの字。作り方が変わったときだけ作り直す
+      # Kindle 版のなめらかな字（Noto Sans JP と、小説用の Noto Serif JP）と時計セイバーの字。作り方が変わったときだけ作り直す
       - name: Cache Kindle fonts
         id: kindle-fonts-cache
         uses: actions/cache@v4

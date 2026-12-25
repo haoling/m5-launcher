@@ -27,6 +27,8 @@ import hashlib
 import importlib.util
 import json
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -51,14 +53,26 @@ def convert_module():
     return mod
 
 
+def download(url):
+    """取ってくる。混んでいる（429・5xx）・つながらないときは、間を空けて 5 回まで試す"""
+    for wait in (5, 15, 30, 60, None):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                return r.read()
+        except OSError as e:  # HTTPError・URLError・タイムアウト
+            if wait is None or isinstance(e, urllib.error.HTTPError) and e.code != 429 and e.code < 500:
+                raise
+            print(f"retry in {wait}s: {e}", flush=True)
+            time.sleep(wait)
+
+
 def fetch(rel):
     path = CACHE / f"{COMMIT[:12]}-{rel.replace('/', '__')}"
     if not path.exists():
         CACHE.mkdir(parents=True, exist_ok=True)
         url = BASE + rel.replace("[", "%5B").replace("]", "%5D")
         print("download:", url, flush=True)
-        with urllib.request.urlopen(url, timeout=120) as r:
-            data = r.read()
+        data = download(url)
         tmp = path.with_suffix(".part")
         tmp.write_bytes(data)
         tmp.replace(path)
