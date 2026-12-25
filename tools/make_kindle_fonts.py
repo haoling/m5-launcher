@@ -9,7 +9,7 @@ efont（日本語の点の字、12 / 16 / 24 ドット）を選んだとき、�
 
 - 書体と作り方はリーダーの共通フォントと同じ（tools/make_shared_fonts.py の static_font、
   tools/m5book-convert.py の make_vlw）
-- 入れる字: ASCII と JIS X 0208 の全部（第2水準の漢字まで）と、CP932 の NEC 特殊文字（①など）、
+- 入れる字: ASCII と JIS X 0208・0213 の全部（第4水準の漢字まで。ただし U+FFFF まで）と、CP932 の NEC 特殊文字（①など）、
   それに EPUB によく出る字（いろいろな空白・ラテン文字の記号・矢印・囲み数字・半角カナなど。EXTRA）のうち
   Noto Sans JP にあるもの。Noto に無い空白（細い空白・幅の無い空白など。BLANKS）は何も描かない字として足す。
   字体に無い字は M5GFX が四角い枠で描いてしまうため
@@ -32,9 +32,12 @@ BOLD = 700  # 太字の太さ
 EXTRA = (
     (0x00A0, 0x024F),  # ノーブレークスペース・ラテン文字（é など）
     (0x2000, 0x206F),  # いろいろな空白（全角の半分・細い空白・幅の無い空白）・ダッシュ・引用符
-    (0x2100, 0x21FF),  # 文字のような記号・数字の形・矢印
+    (0x2100, 0x23FF),  # 文字のような記号・数字の形・矢印・数学の記号（⋯ など）・技術の記号
     (0x2460, 0x24FF),  # 囲み数字
     (0x2500, 0x27BF),  # 罫線・図形・記号
+    (0x2900, 0x2BFF),  # 矢印・記号の追加
+    (0x3200, 0x33FF),  # 囲み文字・単位
+    (0xF900, 0xFAFF),  # 互換漢字
     (0x3000, 0x303F),  # 和文の記号
     (0xFE30, 0xFE4F),  # 縦書きの記号
     (0xFF00, 0xFFEF),  # 全角・半角（半角カナ）
@@ -80,6 +83,14 @@ def jis_codes():
                 continue
             if len(ch) == 1 and ord(ch) != 0xFFFD:
                 s.add(ord(ch))
+    for hi in list(range(0x81, 0xA0)) + list(range(0xE0, 0xFD)):
+        for lo in range(0x40, 0xFD):
+            try:
+                ch = bytes((hi, lo)).decode("shift_jis_2004")
+            except UnicodeDecodeError:
+                continue
+            if len(ch) == 1 and ord(ch) <= 0xFFFF:  # M5GFX の字体は 16 ビットの字コードまで
+                s.add(ord(ch))
     s.update(map(ord, "〜～‖∥－−￢¬—―"))
     return s
 
@@ -100,7 +111,7 @@ def main():
     # 入れる字はどちらの書体も同じ。明朝に無い記号はゴシックの字で補う
     have = set(TTFont(str(ttf)).getBestCmap())
     extra = {c for a, b in EXTRA for c in range(a, b + 1) if c in have}
-    codes = sorted(jis_codes() | extra)
+    codes = sorted(jis_codes() & have | extra)  # 字体に無い字は入れない（アプリが has_glyph で気付ける）
     blanks = sorted(set(BLANKS) - set(codes))
     for family, bold, specs, sizes in (
         ("noto", "", [str(ttf)], SIZES),

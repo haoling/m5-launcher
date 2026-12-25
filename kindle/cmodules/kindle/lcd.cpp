@@ -530,6 +530,17 @@ static mp_obj_t l_text_width(mp_obj_t s) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(l_text_width_obj, l_text_width);
 
+// has_glyph(code): 今の字体に、その字（文字コード）があるか。無い字は四角い枠で描かれる
+static mp_obj_t l_has_glyph(mp_obj_t code) {
+    need();
+    int c = I(code);
+    if (c < 0 || c > 0xFFFF || !cur.hires) return mp_const_false;
+    lgfx::FontMetrics m;
+    cur.hires->getDefaultMetric(&m);
+    return mp_obj_new_bool(cur.hires->updateFontMetric(&m, (uint16_t)c));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(l_has_glyph_obj, l_has_glyph);
+
 // draw_string(s, x, y, align): align 0 左 / 1 中央 / 2 右
 static mp_obj_t l_draw_string(size_t n_args, const mp_obj_t *args) {
     need();
@@ -1155,6 +1166,7 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_set_text_color), MP_ROM_PTR(&l_set_text_color_obj)},
     {MP_ROM_QSTR(MP_QSTR_font_height), MP_ROM_PTR(&l_font_height_obj)},
     {MP_ROM_QSTR(MP_QSTR_text_width), MP_ROM_PTR(&l_text_width_obj)},
+    {MP_ROM_QSTR(MP_QSTR_has_glyph), MP_ROM_PTR(&l_has_glyph_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_string), MP_ROM_PTR(&l_draw_string_obj)},
     {MP_ROM_QSTR(MP_QSTR_fill_screen), MP_ROM_PTR(&l_fill_screen_obj)},
     {MP_ROM_QSTR(MP_QSTR_rect), MP_ROM_PTR(&l_rect_obj)},
