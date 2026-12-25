@@ -67,6 +67,7 @@ bool want_color() {
 // 番号: 12 / 16 / 24 は efont 日本語、1000 + 大きさは DejaVu（M5.Lcd.FONTS.DejaVu24 など）、
 // 2000 + 大きさは縦書き用（M5.Lcd.FONTS.VerticalJA24 など。漢字などを左に 90 度回した字形。リーダーが使う）。
 // 4000 + 大きさは、なめらかな字を伸び縮みさせずに画面のドットのまま描く（M5.Lcd.FONTS.Dot42 など。大きさは画面のドット数）。
+// 6000 を足すと明朝（6024 = M5.Lcd.FONTS.SerifJA24、8024 = VerticalSerifJA24。serif-<大きさ>.vlw。無ければふつうの字）。
 // 論理座標での大きさ（幅・高さ）は元の字体で測り、スプライトには拡大した大きさの字で描く。
 struct Face {
     const lgfx::IFont *logical;  // 元の字体（論理座標での高さに使う）
@@ -78,22 +79,24 @@ char font_dir[256] = "";
 struct Vlw {
     int size;
     bool vertical;
+    bool serif;
     lgfx::VLWfont font;
     lgfx::PointerWrapper data;
     uint8_t *buf = nullptr;
     bool tried = false;
 };
-Vlw vlw[6] = {{21, false, {}, {}}, {28, false, {}, {}}, {42, false, {}, {}},
-              {21, true, {}, {}}, {28, true, {}, {}}, {42, true, {}, {}}};
+Vlw vlw[8] = {{21, false, false, {}, {}}, {28, false, false, {}, {}}, {42, false, false, {}, {}},
+              {21, true, false, {}, {}}, {28, true, false, {}, {}}, {42, true, false, {}, {}},
+              {42, false, true, {}, {}}, {42, true, true, {}, {}}};
 
-// なめらかな字（noto-<大きさ>.vlw）を、初めて使うときに読み込む。無ければ nullptr
-const lgfx::IFont *load_vlw(int size, bool vertical = false) {
+// なめらかな字（noto-<大きさ>.vlw、明朝は serif-<大きさ>.vlw）を、初めて使うときに読み込む。無ければ nullptr
+const lgfx::IFont *load_vlw(int size, bool vertical = false, bool serif = false) {
     for (auto &v : vlw) {
-        if (v.size != size || v.vertical != vertical) continue;
+        if (v.size != size || v.vertical != vertical || v.serif != serif) continue;
         if (!v.tried) {
             v.tried = true;
             char path[300];
-            snprintf(path, sizeof(path), "%s/noto-%d%s.vlw", font_dir, size, vertical ? "v" : "");
+            snprintf(path, sizeof(path), "%s/%s-%d%s.vlw", font_dir, serif ? "serif" : "noto", size, vertical ? "v" : "");
             FILE *f = font_dir[0] ? fopen(path, "rb") : nullptr;
             if (f) {
                 fseek(f, 0, SEEK_END);
@@ -150,6 +153,8 @@ Face face_for(int id) {
         Loaded &L = loaded[id - 3000];
         return {nullptr, &L.font, S / L.scale};
     }
+    bool serif = id >= 6000;
+    if (serif) id -= 6000;
     if (id >= 4000) {
         // 拡大しない字: 論理座標の倍率に関わらず、作ったときの大きさのまま描く（高さは論理座標に戻して返す）
         const lgfx::IFont *d = load_vlw(id - 4000);
@@ -174,6 +179,11 @@ Face face_for(int id) {
                                     : (const lgfx::IFont *)&fonts::efontJA_24;
     int px = id == 12 ? 12 : (id == 16 ? 16 : 24);
     int want = (int)lroundf(px * S);
+    if (serif) {
+        // 明朝は 42 ドットだけなので、いつも伸び縮みさせて使う
+        const lgfx::IFont *m = load_vlw(42, vertical, true);
+        if (m) return {e, m, (float)want / 42};
+    }
     const lgfx::IFont *v = load_vlw(want, vertical);
     if (v) return {e, v, 1.0f};
     // 倍率がちょうど合う字が無い（読む画面の 632x840 は 2 倍で、12/16/24 ドットが 24/32/48 になる）ときは、
