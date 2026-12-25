@@ -79,16 +79,16 @@ def fetch(rel):
     return path
 
 
-def static_font(rel, name):
-    """太さ WEIGHT の 1 枚のフォント（TTF と WOFF2）にする。(ttf のパス, woff2 のパス)"""
-    ttf = CACHE / f"{COMMIT[:12]}-{name}-{WEIGHT}.ttf"
+def static_font(rel, name, weight=WEIGHT):
+    """太さ weight の 1 枚のフォント（TTF と WOFF2）にする。(ttf のパス, woff2 のパス)"""
+    ttf = CACHE / f"{COMMIT[:12]}-{name}-{weight}.ttf"
     woff2 = ttf.with_suffix(".woff2")
     if not (ttf.exists() and woff2.exists()):
         from fontTools.ttLib import TTFont
         from fontTools.varLib import instancer
 
-        print(f"instance: {name} wght={WEIGHT}", flush=True)
-        font = instancer.instantiateVariableFont(TTFont(fetch(rel)), {"wght": WEIGHT})
+        print(f"instance: {name} wght={weight}", flush=True)
+        font = instancer.instantiateVariableFont(TTFont(fetch(rel)), {"wght": weight})
         font.save(ttf)
         font.flavor = "woff2"
         font.save(woff2)

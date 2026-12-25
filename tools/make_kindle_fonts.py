@@ -16,7 +16,8 @@ efont（日本語の点の字、12 / 16 / 24 ドット）を選んだとき、�
 
 出力: noto-<大きさ>.vlw と縦書き用の noto-<大きさ>v.vlw（漢字などを左に 90 度回した字形。リーダーの縦書き。tools/build_site.py --kindle-fonts で Pages の kindle/fonts/ に入れ、
 Kindle の同期アプリが /mnt/us/m5kindle/fonts/ に取ってくる）と OFL.txt。
-明朝（Noto Serif JP）は、マンガアプリの小説だけが使うので 42 ドットだけ（serif-42.vlw・serif-42v.vlw）。
+明朝（Noto Serif JP。serif-）と太字（大きさの後に b）は、マンガアプリの小説だけが使うので 42 ドットだけ
+（serif-42.vlw・noto-42b.vlw・serif-42b.vlw と、それぞれの縦書き用）。
 """
 
 import argparse
@@ -26,7 +27,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SIZES = (21, 28, 42)  # efont 12 / 16 / 24 の 1.75 倍
-SERIF_SIZES = (42,)  # 明朝。ほかの大きさは伸び縮みさせて出す
+NOVEL_SIZES = (42,)  # 明朝と太字。ほかの大きさは伸び縮みさせて出す
+BOLD = 700  # 太字の太さ
 EXTRA = (
     (0x00A0, 0x024F),  # ノーブレークスペース・ラテン文字（é など）
     (0x2000, 0x206F),  # いろいろな空白（全角の半分・細い空白・幅の無い空白）・ダッシュ・引用符
@@ -91,6 +93,8 @@ def main():
     conv = shared.convert_module()
     ttf, _ = shared.static_font("notosansjp/NotoSansJP[wght].ttf", "NotoSansJP")
     serif, _ = shared.static_font("notoserifjp/NotoSerifJP[wght].ttf", "NotoSerifJP")
+    ttf_b, _ = shared.static_font("notosansjp/NotoSansJP[wght].ttf", "NotoSansJP", BOLD)
+    serif_b, _ = shared.static_font("notoserifjp/NotoSerifJP[wght].ttf", "NotoSerifJP", BOLD)
     from fontTools.ttLib import TTFont
 
     # 入れる字はどちらの書体も同じ。明朝に無い記号はゴシックの字で補う
@@ -98,11 +102,16 @@ def main():
     extra = {c for a, b in EXTRA for c in range(a, b + 1) if c in have}
     codes = sorted(jis_codes() | extra)
     blanks = sorted(set(BLANKS) - set(codes))
-    for family, specs, sizes in (("noto", [str(ttf)], SIZES), ("serif", [str(serif), str(ttf)], SERIF_SIZES)):
+    for family, bold, specs, sizes in (
+        ("noto", "", [str(ttf)], SIZES),
+        ("serif", "", [str(serif), str(ttf)], NOVEL_SIZES),
+        ("noto", "b", [str(ttf_b)], NOVEL_SIZES),
+        ("serif", "b", [str(serif_b), str(ttf_b)], NOVEL_SIZES),
+    ):
         for size in sizes:
             for vertical in (False, True):
                 data = add_blanks(conv.make_vlw(codes, specs, size, vertical), size, blanks)
-                name = f"{family}-{size}{'v' if vertical else ''}.vlw"
+                name = f"{family}-{size}{bold}{'v' if vertical else ''}.vlw"
                 (args.out / name).write_bytes(data)
                 print(f"{name}: {len(codes) + len(blanks)} 字 {len(data) // 1024} KB", flush=True)
     (args.out / "OFL.txt").write_bytes(shared.fetch(shared.LICENSE).read_bytes())
