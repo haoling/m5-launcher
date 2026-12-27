@@ -113,8 +113,42 @@ def find_pen():
     return None
 
 
-TRANSFORMS = ((), ("invx",), ("invy",), ("invx", "invy"),
-              ("swap",), ("swap", "invx"), ("swap", "invy"), ("swap", "invx", "invy"))
+def solve3(m, v):
+    """3 元の連立 1 次方程式 m x = v（ガウスの消去法）。"""
+    m = [list(m[i]) + [v[i]] for i in range(3)]
+    for c in range(3):
+        piv = max(range(c, 3), key=lambda r: abs(m[r][c]))
+        m[c], m[piv] = m[piv], m[c]
+        if abs(m[c][c]) < 1e-12:
+            raise ValueError("singular")
+        for r in range(3):
+            if r != c:
+                k = m[r][c] / m[c][c]
+                for j in range(c, 4):
+                    m[r][j] -= k * m[c][j]
+    return [m[i][3] / m[i][i] for i in range(3)]
+
+
+def fit_affine(src, dst):
+    """src の (nx, ny) を dst の (fx, fy) に移す 1 次変換を、最小二乗で決める。[a, b, c, d, e, f]。"""
+    sxx = sxy = syy = sx = sy = 0.0
+    for nx, ny in src:
+        sxx += nx * nx
+        sxy += nx * ny
+        syy += ny * ny
+        sx += nx
+        sy += ny
+    n = len(src)
+    m = ((sxx, sxy, sx), (sxy, syy, sy), (sx, sy, n))
+    out = []
+    for k in range(2):
+        v = [0.0, 0.0, 0.0]
+        for (nx, ny), d in zip(src, dst):
+            v[0] += nx * d[k]
+            v[1] += ny * d[k]
+            v[2] += d[k]
+        out += solve3(m, v)
+    return out
 
 
 class Pen:
@@ -131,15 +165,16 @@ class Pen:
         kindle.fb_open()
         self.fbw, self.fbh = kindle.fb_native()
         p = conf.get("pen") or {}
-        self.tf = tuple(p.get("tf") or ())
-        self.lin = p.get("lin") or [1.0, 0.0, 1.0, 0.0]
-        self.calibrated = "tf" in p
+        # aff: ペンの座標（0〜1 にならしたもの）から fb のドットへの 1 次変換 [a, b, c, d, e, f]
+        # （fx = a*nx + b*ny + c、fy = d*nx + e*ny + f）。5 点の向き合わせで決める。入れ替え・反転・ずれ・傾きもこれ 1 つで直る
+        self.aff = p.get("aff")
+        self.calibrated = self.aff is not None and len(self.aff) == 6
         self.rx = self.ry = self.p = 0
         self.touch = False
         self.rubber = False
         self.side = False
         self.near = False
-        print("inknote: pen %s x%r y%r p%r tf=%r" % (path, self.xr, self.yr, self.pr, self.tf))
+        print("inknote: pen %s x%r y%r p%r aff=%r" % (path, self.xr, self.yr, self.pr, self.aff))
 
     def close(self):
         kindle.ev_close(self.fd)
@@ -149,19 +184,10 @@ class Pen:
         ny = (self.ry - self.yr[0]) / max(1, self.yr[1] - self.yr[0])
         return nx, ny
 
-    def fb_of(self, nx, ny, tf):
-        if "swap" in tf:
-            nx, ny = ny, nx
-        if "invx" in tf:
-            nx = 1 - nx
-        if "invy" in tf:
-            ny = 1 - ny
-        return nx * self.fbw, ny * self.fbh
-
     def fb(self):
-        fx, fy = self.fb_of(*self.norm(), self.tf)
-        a, b, c, d = self.lin
-        return int(fx * a + b), int(fy * c + d)
+        nx, ny = self.norm()
+        a = self.aff or (self.fbw, 0, 0, 0, self.fbh, 0)
+        return int(a[0] * nx + a[1] * ny + a[2]), int(a[3] * nx + a[4] * ny + a[5])
 
     def pressure(self):
         lo, hi = self.pr
@@ -693,9 +719,11 @@ class Note:
     # --- ペンの向き合わせ
 
     def calibrate(self):
-        """的を 2 か所に出してペンで触ってもらい、ペンの座標の向き（入れ替え・反転）と、ずれを決める。"""
+        """的を 5 か所（四隅と真ん中）に出してペンで触ってもらい、ペンの座標から画面への 1 次変換を決める。
+        的ごとに、触れている間の点を平均する（触れた瞬間はぶれるので、最初の数点は捨てる）。"""
         pen = self.pen
-        targets = [(int(self.SW * 0.15), int(self.SH * 0.28)), (int(self.SW * 0.85), int(self.SH * 0.80))]
+        targets = [(0.12, 0.16), (0.88, 0.16), (0.5, 0.55), (0.12, 0.92), (0.88, 0.92)]
+        targets = [(int(self.SW * x), int(self.SH * y)) for x, y in targets]
         got = []
         lcd = M5.Lcd
         for i, (tx, ty) in enumerate(targets):
@@ -703,46 +731,47 @@ class Note:
             lcd.fillScreen(WHITE)
             lcd.setFont(lcd.FONTS.EFontJA24)
             lcd.setTextColor(BLACK, WHITE)
-            lcd.drawCenterString("ペンの向き合わせ（%d / 2）" % (i + 1), self.W // 2, 120)
-            lcd.drawCenterString("＋ の真ん中をペン先で触ってください", self.W // 2, 170)
+            msg_y = 300 if ty > self.SH * 0.3 and ty < self.SH * 0.7 else self.H // 2
+            lcd.drawCenterString("ペンの向き合わせ（%d / %d）" % (i + 1, len(targets)), self.W // 2, msg_y - 60)
+            lcd.drawCenterString("＋ の真ん中をペン先で押さえて、離してください", self.W // 2, msg_y - 20)
+            lcd.drawCenterString("（ペンは、ふだん書くときの持ち方で）", self.W // 2, msg_y + 20)
             lcd._depth -= 1
             lcd._show(True)
             r = int(self.dpmm * 6)
-            th = max(2, int(self.dpmm * 0.4))
+            th = max(2, int(self.dpmm * 0.3))
             _lcd.ink_fill(tx - r, ty - th // 2, 2 * r, th, BLACK, 1)
             _lcd.ink_fill(tx - th // 2, ty - r, th, 2 * r, BLACK, 1)
             _lcd.flush()
+            samples = []
             while True:
                 rd = pen.read(50)
-                if rd and pen.touch:
-                    break
                 if rd is None:
-                    M5.update()
-            nx, ny = pen.norm()
-            got.append((nx, ny))
-            while pen.touch:
-                pen.read(50)
+                    if not samples:
+                        M5.update()
+                    continue
+                if rd and pen.touch:
+                    samples.append(pen.norm())
+                elif rd and not pen.touch and len(samples) > 3:
+                    break
+                elif rd and not pen.touch:
+                    samples = []
+            use = samples[3:] if len(samples) > 8 else samples
+            got.append((sum(p[0] for p in use) / len(use), sum(p[1] for p in use) / len(use)))
             time.sleep_ms(200)
         want = [_lcd.fb_xy(tx, ty) for tx, ty in targets]
-        best, best_err = (), None
-        for tf in TRANSFORMS:
-            err = 0
-            for (nx, ny), (wx, wy) in zip(got, want):
-                fx, fy = pen.fb_of(nx, ny, tf)
-                err += (fx - wx) ** 2 + (fy - wy) ** 2
-            if best_err is None or err < best_err:
-                best, best_err = tf, err
-        lin = [1.0, 0.0, 1.0, 0.0]
-        (ax, ay), (bx, by) = [pen.fb_of(nx, ny, best) for nx, ny in got]
-        (wax, way), (wbx, wby) = want
-        if abs(bx - ax) > 50 and abs(by - ay) > 50:
-            sx, sy = (wbx - wax) / (bx - ax), (wby - way) / (by - ay)
-            if 0.9 < sx < 1.1 and 0.9 < sy < 1.1:
-                lin = [sx, wax - sx * ax, sy, way - sy * ay]
-        pen.tf, pen.lin, pen.calibrated = best, lin, True
-        self.conf["pen"] = {"tf": list(best), "lin": lin}
+        aff = fit_affine(got, want)
+        # 残りのずれ（mm）を出す
+        errs = []
+        for (nx, ny), (wx, wy) in zip(got, want):
+            fx = aff[0] * nx + aff[1] * ny + aff[2]
+            fy = aff[3] * nx + aff[4] * ny + aff[5]
+            errs.append(((fx - wx) ** 2 + (fy - wy) ** 2) ** 0.5 / self.dpmm)
+        pen.aff, pen.calibrated = aff, True
+        self.conf["pen"] = {"aff": aff, "raw": [list(p) for p in got], "want": [list(w) for w in want]}
         save_conf(self.conf)
-        print("inknote: calibrated tf=%r lin=%r err=%r" % (best, lin, best_err))
+        print("inknote: calibrated aff=%r err_mm=%r" % (aff, errs))
+        self.message("向き合わせができました。残りのずれは平均 %.1f mm、いちばん大きい所で %.1f mm です。"
+                     "ずれが大きいときは、メニューからやり直せます。" % (sum(errs) / len(errs), max(errs)))
 
     # --- 回す
 
