@@ -32,12 +32,13 @@
 # 座標: 板の上は 0.1 mm を 1 とする（機種の細かさによらない）。板の線の太さ（半径）は 0.01 mm を 1。
 # 画面に出すときに、スプライトのドット（手書きノートと同じく画面の細かさのまま）に直して _lcd.ink で描く。
 import os
+import sys
 import time
 from array import array
 
 import M5
 import _lcd
-from pen import Pen, find_pen, fit_affine, load_json, save_json, sd_path
+from pen import PEN_CONF, Pen, find_pen, fit_affine, load_json, save_json, sd_path
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -166,6 +167,7 @@ class Board:
         mkdirs(NOTE_DIR)
         self.load()
         path = find_pen()
+        self.pen_path = path
         self.pen = None
         if path and not SIM:
             try:
@@ -848,7 +850,8 @@ class Board:
         for i, (_nm, s) in enumerate(NOTE_SIZES):
             if abs(s - n.w) < abs(NOTE_SIZES[size_i][1] - n.w):
                 size_i = i
-        key = self.choose("付箋", [("link", "ほかの付箋とつなぐ"),
+        key = self.choose("付箋", [("big", "大きく開く（手書きノートで書く）"),
+                                   ("link", "ほかの付箋とつなぐ"),
                                    ("copy", "中身をクリップボードにコピー"),
                                    ("paste", "クリップボードから貼り付け"),
                                    ("size", "大きさ: %s（押すと変わる）" % NOTE_SIZES[size_i][0]),
@@ -869,6 +872,8 @@ class Board:
             return self.note_menu(n)
         elif key == "del":
             self.delete_note(n)
+        elif key == "big":
+            self.open_big(n)
         elif key == "copy":
             k = self.copy_note(n)
             self.message("付箋の中身（%d 本の線）をクリップボードにコピーしました。手書きノートや、ほかの付箋に貼り付けられます。" % k
@@ -878,6 +883,51 @@ class Board:
             if not k:
                 self.message("クリップボードが空です。手書きノートで線を選んでコピーするか、付箋の中身をコピーしてください。")
         self.draw_view()
+
+    def open_big(self, n):
+        """付箋の中身を、手書きノートで 1 ページとして開く（同じプロセスの中で手書きノートを動かし、終わったら戻る）。
+        手書きノートは /sd/config/inknote.json の "open" を見て、そのファイルだけを開く。"""
+        import launcher
+        import run_app
+
+        here = launcher.app_dir() or os.getcwd()
+        ink_app = here.rsplit("/", 1)[0] + "/inknote"
+        try:
+            os.stat(ink_app + "/main.py")
+        except OSError:
+            self.message("手書きノートのアプリが入っていません。アプリ同期で入れてください。")
+            return
+        if any(st[0] == n.id for st in self.strokes):
+            self.rewrite_strokes({n.id})  # いまの中身をファイルにそろえておく
+        c = load_json(PEN_CONF)
+        c["open"] = {"path": self.note_path(n.id)}
+        save_json(PEN_CONF, c)
+        self.save()
+        if self.pen:
+            self.pen.close()  # 手書きノートがペンを専有するので、先に放す
+        try:
+            run_app.run(ink_app)
+        finally:
+            # 手書きノートの後始末（論理座標・作業ディレクトリ・動いているアプリの印）を、付箋ボードに戻す
+            launcher._app_dir = here
+            run_app._mark_app(here)
+            if here not in sys.path:
+                sys.path.insert(1, here)
+            os.chdir(here)
+            M5.FONT_SCALE = 1.0
+            M5.Lcd.setRotation(0)
+            M5.Lcd.clearClipRect()
+            M5.set_logical(self.W, self.H)
+            if self.pen:
+                try:
+                    self.pen = Pen(self.pen_path)
+                except OSError as e:
+                    print("board: pen reopen failed", e)
+                    self.pen = None
+            self.strokes = [st for st in self.strokes if st[0] != n.id]
+            self.load_note_page(n.id)
+            self.undo = [op for op in self.undo if op[0] in ("move", "link+", "link-", "arrow", "flip", "note+", "size")]
+            self.dirty_jpg = True
 
     # ---------------------------------------------------------------- クリップボード（手書きノートと共通）
 
