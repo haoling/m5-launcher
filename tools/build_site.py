@@ -247,7 +247,7 @@ def build_firmware(out, fw_dir, version):
     (out / "firmware" / "info.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
 
 
-def build_kindle(out, kindle_bin, kindle_fonts=None):
+def build_kindle(out, kindle_bin, kindle_fonts=None, kindle_dropbear=None):
     """Kindle の実行環境（kindle/ 以下）を並べる。アプリは apps/ のもの（devices に kindle）を同期アプリが入れる。"""
     if not kindle_bin or not kindle_bin.exists():
         print("kindle: なし（kindle/build.sh で micropython を作って --kindle-bin に渡す）")
@@ -263,6 +263,11 @@ def build_kindle(out, kindle_bin, kindle_fonts=None):
         sub_sh = p.suffix == ".sh" and p.parent != k / "runtime"
         if p.is_file() and (p.suffix == ".py" or sub_sh) and not any(part in SKIP for part in p.parts):
             files.append(("runtime/" + p.relative_to(k / "runtime").as_posix(), p))
+    # リモート接続の SSH サーバー（kindle/build-dropbear.sh）。無ければ remote.sh は jobman などの dropbear を探す
+    if kindle_dropbear and kindle_dropbear.exists():
+        files.append(("bin/dropbearmulti", kindle_dropbear))
+    else:
+        print("kindle: dropbear なし（kindle/build-dropbear.sh で作って --kindle-dropbear に渡す）")
     # 描画の小物と文字を順に出す画面は M5Paper と同じもの。同期アプリの本の表紙は M5 の同期アプリと同じ絵
     files.append(("runtime/launcher/gfx.py", ROOT / "device" / "launcher" / "gfx.py"))
     files.append(("runtime/launcher/console.py", ROOT / "device" / "launcher" / "console.py"))
@@ -368,6 +373,7 @@ def main():
     ap.add_argument("--firmware-dir", help="core2.bin / paper.bin を置いたディレクトリ")
     ap.add_argument("--fonts-dir", help="tools/make_shared_fonts.py の出力（共通フォントと Noto）")
     ap.add_argument("--kindle-bin", help="kindle/build.sh で作った micropython（Kindle 用）")
+    ap.add_argument("--kindle-dropbear", help="kindle/build-dropbear.sh で作った dropbearmulti（Kindle 用）")
     ap.add_argument("--kindle-fonts", help="tools/make_kindle_fonts.py の出力（Kindle 用の字体）")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--mpy-cross", default="mpy-cross", help="mpy-cross のコマンド")
@@ -388,7 +394,8 @@ def main():
     build_firmware(out, Path(args.firmware_dir) if args.firmware_dir else None, args.version)
     build_fonts(out, Path(args.fonts_dir) if args.fonts_dir else None)
     build_kindle(out, Path(args.kindle_bin) if args.kindle_bin else None,
-                 Path(args.kindle_fonts) if args.kindle_fonts else None)
+                 Path(args.kindle_fonts) if args.kindle_fonts else None,
+                 Path(args.kindle_dropbear) if args.kindle_dropbear else None)
     build_kpm(out)
 
 
