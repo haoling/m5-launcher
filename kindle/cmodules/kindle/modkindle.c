@@ -1,7 +1,11 @@
 // Kindle 用の MicroPython C 拡張: 画面（FBInk）と入力（evdev）の最小限。
 //
 // import kindle
-//   kindle.fb_open() -> (幅, 高さ)            画面を開く（以降の fb_* はこれを使う）
+//   kindle.fb_open() -> (幅, 高さ)            画面を開く（以降の fb_* はこれを使う）。縦に持って使うとき（下）は縦にした幅・高さ
+//   kindle.fb_native() -> (幅, 高さ)          画面（fb）そのもののドット数（回さない）
+//
+// 横長の fb を縦に持って使うとき（Kindle Scribe。_lcd.init の rot90 で決まる）は、fb_open・fb_blit・fb_refresh の
+// 座標も縦長の画面のつもりで受け、fb へは 90 度回して出す（_lcd と同じ向き: 縦の (u, v) → fb の (v, fb_h - 1 - u)）
 //   kindle.fb_close()
 //   kindle.fb_clear(flash=False)               全体を白にして反映する
 //   kindle.fb_print(text, row, scale=0, centered=True)   内蔵の 8x8 字体で 1 行（ASCII のみ。動作確認用）
@@ -35,6 +39,27 @@ static FBInkConfig cfg;
 // lcd.cpp（_lcd）から使う
 int kindle_fbfd(void) { return fbfd; }
 const FBInkConfig *kindle_fbcfg(void) { return &cfg; }
+static int rot90 = 0;
+void kindle_set_rot90(int on) { rot90 = on; }
+
+static void native_size(int *w, int *h) {
+    FBInkState st;
+    fbink_get_state(&cfg, &st);
+    *w = (int)st.screen_width;
+    *h = (int)st.screen_height;
+}
+
+// 縦長のつもりの矩形 (x, y, w, h) を、fb の矩形にする
+static void rot_rect(int *x, int *y, int *w, int *h) {
+    if (!rot90) return;
+    int fw, fh;
+    native_size(&fw, &fh);
+    int nx = *y, ny = fh - *x - *w, nw = *h, nh = *w;
+    *x = nx;
+    *y = ny;
+    *w = nw;
+    *h = nh;
+}
 
 static void check_open(void) {
     if (fbfd < 0) {
@@ -72,12 +97,21 @@ static mp_obj_t k_fb_open(void) {
             check_rc(rc, "fbink_init");
         }
     }
-    FBInkState st;
-    fbink_get_state(&cfg, &st);
-    mp_obj_t t[2] = {mp_obj_new_int(st.screen_width), mp_obj_new_int(st.screen_height)};
+    int w, h;
+    native_size(&w, &h);
+    mp_obj_t t[2] = {mp_obj_new_int(rot90 ? h : w), mp_obj_new_int(rot90 ? w : h)};
     return mp_obj_new_tuple(2, t);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(k_fb_open_obj, k_fb_open);
+
+static mp_obj_t k_fb_native(void) {
+    check_open();
+    int w, h;
+    native_size(&w, &h);
+    mp_obj_t t[2] = {mp_obj_new_int(w), mp_obj_new_int(h)};
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(k_fb_native_obj, k_fb_native);
 
 static mp_obj_t k_fb_close(void) {
     if (fbfd >= 0) {
@@ -131,9 +165,25 @@ static mp_obj_t k_fb_blit(size_t n_args, const mp_obj_t *args) {
     FBInkConfig c = cfg;
     c.no_refresh = true;
     c.ignore_alpha = true;
-    check_rc(fbink_print_raw_data(fbfd, b.buf, w, h, (size_t)w * h, (short)mp_obj_get_int(args[3]),
-                                  (short)mp_obj_get_int(args[4]), &c),
-             "fbink_print_raw_data");
+    int x = mp_obj_get_int(args[3]), y = mp_obj_get_int(args[4]);
+    const uint8_t *src = (const uint8_t *)b.buf;
+    uint8_t *tmp = NULL;
+    if (rot90) {
+        // 縦長のつもりの (x + i, y + j) → fb の (y + j, fb_h - 1 - x - i)
+        tmp = m_new(uint8_t, (size_t)w * h);
+        for (int i = 0; i < w; i++) {
+            uint8_t *drow = tmp + (size_t)(w - 1 - i) * h;
+            for (int j = 0; j < h; j++) drow[j] = src[(size_t)j * w + i];
+        }
+        src = tmp;
+        int rw = w, rh = h;
+        rot_rect(&x, &y, &rw, &rh);
+        w = rw;
+        h = rh;
+    }
+    int rc = fbink_print_raw_data(fbfd, src, w, h, (size_t)w * h, (short)x, (short)y, &c);
+    if (tmp) m_del(uint8_t, tmp, (size_t)w * h);
+    check_rc(rc, "fbink_print_raw_data");
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(k_fb_blit_obj, 5, 5, k_fb_blit);
@@ -143,9 +193,10 @@ static mp_obj_t k_fb_refresh(size_t n_args, const mp_obj_t *args) {
     FBInkConfig c = cfg;
     c.wfm_mode = n_args > 4 ? wfm_from_str(mp_obj_str_get_str(args[4])) : WFM_AUTO;
     c.is_flashing = n_args > 5 && mp_obj_is_true(args[5]);
-    check_rc(fbink_refresh(fbfd, (uint32_t)mp_obj_get_int(args[1]), (uint32_t)mp_obj_get_int(args[0]),
-                           (uint32_t)mp_obj_get_int(args[2]), (uint32_t)mp_obj_get_int(args[3]), &c),
-             "fbink_refresh");
+    int x = mp_obj_get_int(args[0]), y = mp_obj_get_int(args[1]);
+    int w = mp_obj_get_int(args[2]), h = mp_obj_get_int(args[3]);
+    rot_rect(&x, &y, &w, &h);
+    check_rc(fbink_refresh(fbfd, (uint32_t)y, (uint32_t)x, (uint32_t)w, (uint32_t)h, &c), "fbink_refresh");
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(k_fb_refresh_obj, 4, 6, k_fb_refresh);
@@ -228,6 +279,7 @@ static MP_DEFINE_CONST_FUN_OBJ_1(k_ev_close_obj, k_ev_close);
 static const mp_rom_map_elem_t kindle_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_kindle)},
     {MP_ROM_QSTR(MP_QSTR_fb_open), MP_ROM_PTR(&k_fb_open_obj)},
+    {MP_ROM_QSTR(MP_QSTR_fb_native), MP_ROM_PTR(&k_fb_native_obj)},
     {MP_ROM_QSTR(MP_QSTR_fb_close), MP_ROM_PTR(&k_fb_close_obj)},
     {MP_ROM_QSTR(MP_QSTR_fb_dpi), MP_ROM_PTR(&k_fb_dpi_obj)},
     {MP_ROM_QSTR(MP_QSTR_fb_clear), MP_ROM_PTR(&k_fb_clear_obj)},

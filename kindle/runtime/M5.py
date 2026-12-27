@@ -529,7 +529,11 @@ def _fb_size():
         v = (os.getenv("M5K_SCREEN") or "1264x1680@300").split("@")[0]
         w, h = v.split("x")
         return int(w), int(h)
-    return kindle.fb_open()
+    kindle.fb_open()
+    try:
+        return kindle.fb_native()  # 縦に持って使うとき fb_open は縦にした大きさを返すので、回さない大きさ
+    except AttributeError:
+        return kindle.fb_open()
 
 
 def _rot90(w, h):
@@ -634,6 +638,33 @@ def screen_size():
     if _rot90(w, h):
         w, h = h, w
     return w, h, dpi or 300
+
+
+def fb_save_bottom(y0):
+    """画面（/dev/fb0）の、縦長の画面で y0 から下の部分を読んでおく（お知らせ・時計セイバーの言葉の欄が、描く前の絵に戻すため）。
+    横長の fb を縦に持って使うとき、その部分は fb の右の縦長の帯になるので、fb 全体を読む。"""
+    nw, nh = _fb_size()
+    try:
+        with open("/sys/class/graphics/fb0/stride") as f:
+            stride = int(f.read())
+    except (OSError, ValueError):
+        stride = nw
+    first = 0 if _rot90(nw, nh) else y0
+    with open("/dev/fb0", "rb") as f:
+        f.seek(first * stride)
+        data = f.read((nh - first) * stride)
+    return (y0, first, stride, data)
+
+
+def fb_restore_bottom(saved):
+    """fb_save_bottom で読んだものを書き戻して、その部分を出し直す。"""
+    y0, first, stride, data = saved
+    with open("/dev/fb0", "r+b") as f:
+        f.seek(first * stride)
+        f.write(data)
+    w, h = kindle.fb_open()
+    kindle.fb_refresh(0, y0, w, h - y0, "gc16")
+    kindle.fb_wait()
 
 
 def end():

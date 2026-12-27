@@ -28,6 +28,7 @@ extern "C" {
 #include "jpeglib.h"
 int kindle_fbfd(void);
 const FBInkConfig *kindle_fbcfg(void);
+void kindle_set_rot90(int on);
 }
 
 namespace {
@@ -306,6 +307,7 @@ static mp_obj_t l_init(size_t n_args, const mp_obj_t *args) {
     fb_w = I(args[0]);
     fb_h = I(args[1]);
     if (n_args > 4) rot90 = mp_obj_is_true(args[4]);
+    kindle_set_rot90(rot90);  // kindle.fb_open・fb_blit・fb_refresh も縦長のつもりにする
     vw = rot90 ? fb_h : fb_w;
     vh = rot90 ? fb_w : fb_h;
     if (n_args > 3) {
