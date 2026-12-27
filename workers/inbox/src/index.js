@@ -17,7 +17,12 @@
 //
 // API（CORS はどこからでも可。クッキーは使わない）:
 //   POST   /api/devices                     {"id", "key", "name", "dest"} 端末を登録する（同じ id と key なら名前・取り込み先の更新）
-//   GET    /api/devices/<id>                {"name", "dest"} 端末の名前と取り込み先（送信ページの表示用）
+//                                           送信ページで名前を変えてあって、端末がまだ覚えていないときは、送ってきた name ではなく
+//                                           変えた名前のままにして {"rename": 新しい名前} を返す（端末はそれを設定に書く）
+//   GET    /api/devices/<id>                {"name", "dest"[, "renaming": true]} 端末の名前と取り込み先（送信ページの表示用）
+//                                           renaming は、変えた名前を端末がまだ覚えていない（受け取り箱を起動していない）とき
+//   PUT    /api/devices/<id>                {"name"} 送信ページから端末の名前を変える（端末 ID だけで変えられる）。
+//                                           すぐに送信ページの名前になり、端末は次に受け取り箱を起動したときに覚える
 //   GET    /api/devices/<id>/files          {"files": [{fid, name, dir, size, t, h}]} 箱の中身（h は中身の SHA-256）
 //   PUT    /api/devices/<id>/files?name=&dir=[&z=1&h=&size=][&root=1]
 //                                           本文をそのままファイルにする → {"fid", "name", "dir", "size", "t", "h", "replaced"}
@@ -41,7 +46,8 @@
 //                                           受け取り箱とは別のもの。src/runs.js を参照
 //
 // KV のキー:
-//   dev:<id>          {"k": sha256(key), "name", "d": 取り込み先（"books" など。先頭の / なし）, "t"}
+//   dev:<id>          {"k": sha256(key), "name", "d": 取り込み先（"books" など。先頭の / なし）, "t",
+//                      "pn": 送信ページで変えて、端末がまだ覚えていない名前（覚えたら消す）}
 //   f:<id>:<fid>      ファイルの中身。メタデータに {n: 名前, d: フォルダ, s: 大きさ, t: 時刻, h: SHA-256,
 //                     z: 1（圧縮して置いた）, c: 置いた大きさ（圧縮したもの）, r: 1（microSD の頭から。root=1）}。
 //                     s と h は圧縮する前のもの
@@ -193,17 +199,47 @@ async function register(request, env) {
     return error(400, "JSON で送ってください");
   }
   const { id, key } = body;
-  const name = String(body.name || "M5").slice(0, 40);
+  let name = cleanDevName(body.name) || "M5";
   const d = cleanDir(typeof body.dest === "string" ? body.dest : "") || "books";
   if (!validId(id)) return error(400, "id の形が違います");
   if (typeof key !== "string" || key.length < 32 || key.length > 128) return error(400, "key は 32〜128 文字");
   const k = await sha256(key);
   const old = await env.INBOX.get("dev:" + id, { type: "json" });
   if (old && old.k !== k) return error(409, "この id は別の端末が使っています");
-  if (!old || old.name !== name || old.d !== d) {
-    await env.INBOX.put("dev:" + id, JSON.stringify({ k, name, d, t: Date.now() }));
+  // 送信ページで名前を変えてあれば、端末がその名前を送ってくる（覚えた）までは、変えた名前のままにする
+  const pn = old && old.pn && old.pn !== name ? old.pn : null;
+  if (pn) name = pn;
+  if (!old || old.name !== name || old.d !== d || (old.pn && !pn)) {
+    const dev = { k, name, d, t: Date.now() };
+    if (pn) dev.pn = pn;
+    await env.INBOX.put("dev:" + id, JSON.stringify(dev));
   }
-  return json({ id, name, dest: "/" + d }, old ? 200 : 201);
+  const res = { id, name, dest: "/" + d };
+  if (pn) res.rename = pn;
+  return json(res, old ? 200 : 201);
+}
+
+// 端末の名前。制御文字を除き、前後の空白を取って 40 文字まで。空なら null
+function cleanDevName(name) {
+  if (typeof name !== "string") return null;
+  name = [...name.replace(/[\x00-\x1f\x7f]/g, "").trim()].slice(0, 40).join("").trim();
+  return name || null;
+}
+
+// 送信ページから端末の名前を変える
+async function rename(request, env, id, dev) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return error(400, "JSON で送ってください");
+  }
+  const name = cleanDevName(body && body.name);
+  if (!name) return error(400, "名前を入れてください");
+  if (name !== dev.name || dev.pn !== name) {
+    await env.INBOX.put("dev:" + id, JSON.stringify({ ...dev, name, pn: name, t: Date.now() }));
+  }
+  return json({ id, name, dest: "/" + (dev.d || "books"), renaming: true });
 }
 
 async function upload(request, env, id, dev, url) {
@@ -465,7 +501,12 @@ async function handle(request, env, ctx) {
   if (!dev) return error(404, "端末が見つかりません（端末で受け取り箱アプリを一度起動してください）");
 
   if (parts.length === 3) {
-    if (method === "GET") return json({ id, name: dev.name, dest: "/" + (dev.d || "books") });
+    if (method === "GET") {
+      const res = { id, name: dev.name, dest: "/" + (dev.d || "books") };
+      if (dev.pn) res.renaming = true;
+      return json(res);
+    }
+    if (method === "PUT") return rename(request, env, id, dev);
     return error(405, "使えないメソッドです");
   }
   if (parts[3] === "have" && parts.length === 4) {

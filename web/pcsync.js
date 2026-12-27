@@ -515,12 +515,20 @@ export async function receiveInbox(fs, ui) {
   }
   const server = (conf.server || DEFAULT_SERVER).replace(/\/?$/, "/");
   const dest = conf.dest || "/books";
-  const name = conf.name || (fs.board === "paper" ? "M5Paper" : "M5Core2");
+  let name = conf.name || (fs.board === "paper" ? "M5Paper" : "M5Core2");
   const devBase = server + "api/devices/" + conf.id;
   const key = conf.key;
   ui.log(`端末 ID: ${conf.id.match(/.{4}/g).join("-")}（${name}）`);
 
-  await api(ui, "POST", server + "api/devices", { id: conf.id, key, name, dest });
+  const reg = await api(ui, "POST", server + "api/devices", { id: conf.id, key, name, dest });
+  if (reg && typeof reg.rename === "string" && reg.rename && reg.rename !== name) {
+    // 送信ページで名前が変えられていた: 端末の設定に書いて覚え、覚えたことを受け取り箱に知らせる（apps/inbox/main.py と同じ）
+    name = reg.rename;
+    conf = { ...((await fs.readJson(INBOX_CONF)) || conf), name };
+    await fs.writeJson(INBOX_CONF, conf);
+    ui.log(`送信ページで変えた名前（${name}）を覚えました`);
+    await api(ui, "POST", server + "api/devices", { id: conf.id, key, name, dest }).catch(() => {});
+  }
   // このブラウザの送信ページにも、この端末を覚えておく（QR コードを読まなくても送れるように）
   if (!loadDevices().some((d) => d.id === conf.id)) rememberDevice({ id: conf.id, server, name });
 

@@ -35,9 +35,21 @@
       </div>
       <div class="form">
         <div class="label">端末</div>
-        <div class="ctrl row">
-          <select id="device" class="grow"></select>
-          <button class="btn sub small" id="forget">この端末を忘れる</button>
+        <div class="ctrl">
+          <div class="row">
+            <select id="device" class="grow"></select>
+            <button class="btn sub small" id="renameBtn">名前を変える</button>
+            <button class="btn sub small" id="forget">この端末を忘れる</button>
+          </div>
+          <div id="renameBox" hidden style="margin-top:8px">
+            <div class="row">
+              <input type="text" id="renameText" class="grow" maxlength="40" placeholder="新しい名前（40 文字まで）" autocomplete="off">
+              <button class="btn small" id="renameSave">変える</button>
+              <button class="btn sub small" id="renameCancel">やめる</button>
+            </div>
+            <p class="muted">端末は、次に受け取り箱アプリを起動したときに、この名前を覚えます（<code>/config/inbox.json</code> の <code>name</code>）。</p>
+          </div>
+          <p class="muted" id="renameMsg" hidden></p>
         </div>
 
         <div class="label">入れる先</div>
@@ -103,7 +115,7 @@
 <script type="module">
   import {
     loadDevices, rememberDevice, forgetDevice, parsePairing, formatId,
-    deviceInfo, listFiles, cancelFile, sendFile, dropOlder, isPart, DEFAULT_SERVER,
+    deviceInfo, renameDevice, listFiles, cancelFile, sendFile, dropOlder, isPart, DEFAULT_SERVER,
   } from "./inbox.js";
 
   const $ = (id) => document.getElementById(id);
@@ -123,7 +135,8 @@
     if (select) $("device").value = select;
     const none = devices.length === 0;
     $("pairHelp").hidden = !none;
-    $("device").disabled = $("forget").disabled = none;
+    $("device").disabled = $("forget").disabled = $("renameBtn").disabled = none;
+    if (none) $("renameBox").hidden = true;
     $("drop").classList.toggle("off", none);
     $("textBtn").disabled = none;
     refresh();
@@ -165,16 +178,26 @@
     ].join("\n");
   }
 
+  // 名前を変えたのに、端末がまだ覚えていない（受け取り箱を起動していない）ことを出す
+  function renderRenaming(dev, renaming) {
+    $("renameMsg").hidden = !renaming;
+    $("renameMsg").textContent = renaming
+      ? `「${dev.name}」に変えました。端末は、次に受け取り箱アプリを起動したときにこの名前を覚えます。`
+      : "";
+  }
+
   async function refresh() {
     const dev = current();
     const t = $("pending");
     t.innerHTML = "";
     renderDest();
     renderCli();
+    renderRenaming(dev, false);
     if (!dev) return;
     // 端末の名前と取り込み先は、端末を起動するたびに変わりうるので取り直す
     try {
       const info = await deviceInfo(dev);
+      renderRenaming(dev, info.renaming && info.name === dev.name);
       if (info.name !== dev.name || info.dest !== dev.dest) {
         Object.assign(dev, { name: info.name, dest: info.dest });
         devices = rememberDevice(dev);
@@ -271,6 +294,35 @@
   $("device").addEventListener("change", refresh);
   $("dir").addEventListener("input", renderCli);
   $("reload").addEventListener("click", refresh);
+  $("renameBtn").addEventListener("click", () => {
+    const dev = current();
+    if (!dev) return;
+    $("renameBox").hidden = false;
+    $("renameText").value = dev.name || "";
+    $("renameText").focus();
+    $("renameText").select();
+  });
+  $("renameCancel").addEventListener("click", () => { $("renameBox").hidden = true; });
+  async function saveName() {
+    const dev = current();
+    const name = $("renameText").value.trim();
+    if (!dev || !name) return;
+    $("renameSave").disabled = true;
+    try {
+      const info = await renameDevice(dev, name);
+      Object.assign(dev, { name: info.name, dest: info.dest || dev.dest });
+      devices = rememberDevice(dev);
+      $("renameBox").hidden = true;
+      renderDevices(dev.id);
+    } catch (e) {
+      alert("名前を変えられませんでした: " + e.message);
+    } finally {
+      $("renameSave").disabled = false;
+    }
+  }
+  $("renameSave").addEventListener("click", saveName);
+  $("renameText").addEventListener("keydown", (ev) => { if (ev.key === "Enter") saveName(); });
+  $("device").addEventListener("change", () => { $("renameBox").hidden = true; });
   $("forget").addEventListener("click", () => {
     const dev = current();
     if (dev && confirm(`${dev.name || dev.id} を忘れますか？（端末の中のファイルは消えません）`)) {
