@@ -51,14 +51,18 @@ HEADER_H = 80
 FOOTER_H = 100
 # タイルの大きさは画面の物理的な大きさ（ドット数 ÷ dpi）から決める。幅およそ 0.7 インチ（18mm）、高さはその 1.22 倍。
 # Oasis・Colorsoft（幅 4.2 インチ）は 6 x 6、もっと大きい画面なら列が増え、小さい画面なら減る。
+# 大きい画面ではタイルも少し大きくする（幅の比の平方根。Scribe 幅 6.2 インチなら約 0.85 インチで 7 列）
 TILE_INCH = 0.7
+TILE_BASE_INCH = 4.2
 TILE_ASPECT = 1.22
 
 
 def grid_layout(screen):
     """(列, 行, タイルの幅, アイコンの大きさ, 名前の字の大きさ)。screen は M5.screen_size() の (幅, 高さ, dpi)。"""
     fw, fh, dpi = screen
-    cols = max(3, min(10, int(fw / dpi / TILE_INCH + 0.5)))
+    width_in = fw / dpi
+    tile_in = TILE_INCH * max(1.0, width_in / TILE_BASE_INCH) ** 0.5
+    cols = max(3, min(10, int(width_in / tile_in + 0.5)))
     tile_w = W // cols
     rows = max(3, min(10, int((H - HEADER_H) / (tile_w * TILE_ASPECT) + 0.5)))
     icon = tile_w * 3 // 5  # 6 列なら 72（128 の絵が 1.75 倍の画面でほぼ等倍の 126 ドットになる）

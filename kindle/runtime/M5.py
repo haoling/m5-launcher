@@ -496,13 +496,27 @@ def _open_input(path):
 _begun = False
 
 
+def _fb_size():
+    """Kindle の画面（fb）のドット数（幅, 高さ）。試験（M5K_SIM=1）では M5K_SCREEN で変えられる。"""
+    if SIM:
+        v = (os.getenv("M5K_SCREEN") or "1264x1680@300").split("@")[0]
+        w, h = v.split("x")
+        return int(w), int(h)
+    return kindle.fb_open()
+
+
+def _rot90(w, h):
+    """fb が横長なら、縦に持って使う（Kindle Scribe は回転 0 で横向き）。M5K_ROT90=0 で止められる。"""
+    return w > h and os.getenv("M5K_ROT90") != "0"
+
+
 def set_logical(w, h):
     """アプリから見た画面の大きさ（縦向き）を変える。begin() の後なら、スプライトを作り直す（中身は白）。"""
     global LOGICAL
     LOGICAL = (w, h)
     if _begun:
-        fw, fh = (1264, 1680) if SIM else kindle.fb_open()
-        _lcd.init(fw, fh, w, h)
+        fw, fh = _fb_size()
+        _lcd.init(fw, fh, w, h, _rot90(fw, fh))
         if not SIM and not NOINPUT:
             kindle.fb_clear(False)  # 大きさが変わると左右の余白に前の絵が残るので消す
 
@@ -510,11 +524,8 @@ def set_logical(w, h):
 def begin():
     global _touch_fd, _keys_fd, _scale, _touch_tf, _sim_taps, _begun
     _begun = True
-    if SIM:
-        w, h = 1264, 1680
-    else:
-        w, h = kindle.fb_open()
-    out_h = _lcd.init(w, h, LOGICAL[0], LOGICAL[1])[2]
+    w, h = _fb_size()
+    out_h = _lcd.init(w, h, LOGICAL[0], LOGICAL[1], _rot90(w, h))[2]
     # なめらかな字（noto-<大きさ>.vlw）は runtime/ の隣の fonts/ に置く（同期アプリが取ってくる）
     fdir = os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts")
     _lcd.set_font_dir(fdir)
@@ -581,17 +592,19 @@ def begin():
 
 def screen_size():
     """画面のドット数と細かさ（幅, 高さ, dpi）。dpi は FBInk が機種から決めた値で、分からなければ 300 とする
-    （Oasis・Colorsoft は 300）。試験（M5K_SIM=1）では M5K_SCREEN="1264x1680@300" で変えられる。"""
+    （Oasis・Colorsoft は 300）。試験（M5K_SIM=1）では M5K_SCREEN="1264x1680@300" で変えられる。
+    横長の fb を縦に持って使うとき（_rot90）は、縦にしたときの幅・高さ。"""
+    w, h = _fb_size()
     if SIM:
-        v = os.getenv("M5K_SCREEN") or "1264x1680@300"
-        wh, dpi = v.split("@") if "@" in v else (v, "300")
-        w, h = wh.split("x")
-        return int(w), int(h), int(dpi) or 300
-    w, h = kindle.fb_open()
-    try:
-        dpi = kindle.fb_dpi()  # 古い実行ファイルには無い
-    except AttributeError:
-        dpi = 0
+        v = os.getenv("M5K_SCREEN") or ""
+        dpi = int(v.split("@")[1]) if "@" in v else 300
+    else:
+        try:
+            dpi = kindle.fb_dpi()  # 古い実行ファイルには無い
+        except AttributeError:
+            dpi = 0
+    if _rot90(w, h):
+        w, h = h, w
     return w, h, dpi or 300
 
 
