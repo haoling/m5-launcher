@@ -1,12 +1,15 @@
 {
   "name": "手書きノート",
-  "description": "Kindle Scribe のペンで書くノート",
+  "description": "ペン（Scribe）や指で書くノート",
   "version": 1,
   "devices": [
     "kindle"
   ],
   "order": 25,
   "kindle": {
-    "needs": "pen"
+    "needs": [
+      "pen",
+      "color"
+    ]
   }
 }

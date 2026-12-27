@@ -364,6 +364,15 @@ def has_pen():
     return False
 
 
+def has_color():
+    """カラーの画面（Colorsoft）か。fb0 が 32 ビット（白黒の Oasis・Scribe は 8 ビット）なら、カラーとみなす。"""
+    try:
+        with open("/sys/class/graphics/fb0/bits_per_pixel") as f:
+            return int(f.read().strip()) >= 24
+    except (OSError, ValueError):
+        return False
+
+
 def sync_apps(repo):
     tmp = ROOT + "/index.json.part"
     fetch(repo + "apps/index.json", tmp)
@@ -372,10 +381,21 @@ def sync_apps(repo):
     os.remove(tmp)
     if index.get("format") != 1:
         raise OSError("知らない形の一覧です（同期アプリを新しくしてください）")
-    # "kindle": {"needs": "pen"} のアプリ（手書きノート）は、ペンのある Kindle（Scribe）にだけ入れる
-    pen = has_pen()
-    apps = [a for a in index["apps"] if "kindle" in (a.get("devices") or [])
-            and ((a.get("kindle") or {}).get("needs") != "pen" or pen)]
+    # "kindle": {"needs": ["pen", "color"]} のアプリ（手書きノート）は、どれか 1 つを持つ Kindle にだけ入れる
+    # （pen = ペンのある Scribe、color = カラーの画面の Colorsoft。文字列 1 つでもよい）
+    have = set()
+    if has_pen():
+        have.add("pen")
+    if has_color():
+        have.add("color")
+
+    def wanted(a):
+        need = (a.get("kindle") or {}).get("needs")
+        if not need:
+            return True
+        return any(n in have for n in ([need] if isinstance(need, str) else need))
+
+    apps = [a for a in index["apps"] if "kindle" in (a.get("devices") or []) and wanted(a)]
     state = read_json(STATE, {})
     makedirs(ROOT + "/apps")
     keep = {}
