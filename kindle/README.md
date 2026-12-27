@@ -82,7 +82,10 @@ M5 ランチャー（`runtime/home.py`）が画面を占有します。「Kindle
 - `micropython` とシェルスクリプト（`run.sh`・常駐する `clocksaver.sh`）は、`/var/tmp`（tmpfs）に写してから動かす（`runtime/mp.sh`）。`/mnt/us` は vfat に Kindle の FUSE を重ねたもので、動いている実行ファイルを同期が置き換えると「Bus error」で落ちるため（KOReader も同じことをしている。koreader/koreader#4602）
 - 配信元は `sd/config/kindle.json` の `{"repo": "https://<user>.github.io/<repo>/"}` で変えられる
 
-初回だけ、SSH で次を実行します（実行環境を `/mnt/us/m5kindle/` に入れて、同期アプリを起動する）。
+初回は、SSH が無くても入れられます。`kindle/m5k_install.sh`（Pages の `kindle/m5k_install.sh`、トップページの「Kindle に入れる」から落とせる）を
+USB で Kindle の `documents/` に置き、本棚の「M5 ランチャーを入れる」を開くと、下の install.sh を実行します（jobman は要らない）。
+
+SSH なら次を実行します（実行環境を `/mnt/us/m5kindle/` に入れて、同期アプリを起動する）。
 `curl … | sh` のようにパイプで渡すと止まるので、いったん保存してから実行します。
 
 ```sh

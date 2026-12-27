@@ -296,6 +296,7 @@ def build_kindle(out, kindle_bin, kindle_fonts=None, kindle_dropbear=None):
         lines.append(f"{sha256(src)} {src.stat().st_size} {rel}")
     (dest / "files.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     shutil.copy2(k / "install.sh", dest / "install.sh")
+    shutil.copy2(k / "m5k_install.sh", dest / "m5k_install.sh")   # 初めて入れるとき USB で documents/ に置く（トップページの案内）
     print(f"kindle: {len(lines)} files")
 
 
