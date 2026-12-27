@@ -730,8 +730,7 @@ ACCEL = "/sys/class/input/input7/value"  # "x y z"（mg）。立てると y が 
 ACCEL_UP, ACCEL_DOWN = 15, 16
 # 横に倒したときは、ランチャーの向きは変えず、どちらに倒したかだけ覚える（_side、tilt() で渡す。マンガの横向き）。
 # _side は「縦向き（さかさまでない）の画面から setRotation でいくつ回せば正しく見えるか」で、1 か 3、縦なら 0。
-# どちらが 1 かは見込み（実機で逆なら入れ替える）
-ACCEL_SIDE = {17: 1, 18: 3}
+ACCEL_SIDE = {17: 3, 18: 1}  # 12-27 はおりんの実機で、17→1 だと上下が逆だった
 _accel_fd = None
 _flip = False
 _side = 0
