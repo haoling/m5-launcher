@@ -348,6 +348,21 @@ class Page:
 
 _bb = {}
 
+# 線の「色」の欄（int16）: 下の 1 ビットが色（0 黒・1 白）、2 がロック、16 から上がグループの番号（0 = グループ無し）
+C_WHITE, C_LOCK = 1, 2
+
+
+def ink_color(col):
+    return WHITE if col & C_WHITE else BLACK
+
+
+def grp(col):
+    return col >> 4
+
+
+def is_locked(col):
+    return bool(col & C_LOCK)
+
 
 def point_in_poly(x, y, poly):
     """(x, y) が折れ線 poly（閉じているとみなす）の中か（偶奇の規則）。"""
@@ -544,7 +559,7 @@ class Note:
         for col, pts in self.page.strokes:
             bx0, by0, bx1, by1 = bbox(pts)
             if bx1 >= x0 and bx0 <= x1 and by1 >= y0 and by0 <= y1:
-                _lcd.ink(pts, BLACK if col == 0 else WHITE, mode)
+                _lcd.ink(pts, ink_color(col), mode)
         # 線は紙の外（上の帯）へもはみ出して描くので、帯を描き直す
         if y0 < self.top + 40:
             self.draw_bar()
@@ -582,7 +597,8 @@ class Note:
         lcd.drawCenterString(label, x + lw // 2, by + (bh - 24) // 2)
         x += lw + gap
         btn(x, "＋" if last else "▶", "next")
-        right = [("≡", "menu", False), ("戻す", "undo", False), ("削除", "delsel", False) if self.sel else ("消", "eraser", self.eraser),
+        right = [("操作" if self.sel else "≡", "menu", False), ("戻す", "undo", False),
+                 ("削除", "delsel", False) if self.sel and not self.sel_locked() else ("消", "eraser", self.eraser),
                  (self.tool_label(), "tools", False)]
         x = W - gap
         for label, key, on in right:
@@ -600,7 +616,7 @@ class Note:
             lcd.fillScreen(WHITE)
             self.paper_lines(0, self.top, self.SW - 1, self.SH - 1)
             for col, pts in self.page.strokes:
-                _lcd.ink(pts, BLACK if col == 0 else WHITE, 1)
+                _lcd.ink(pts, ink_color(col), 1)
             self.draw_bar()
         finally:
             lcd._depth -= 1
@@ -621,7 +637,7 @@ class Note:
         """(x, y) に触れた線を、白で塗って消す（離したときに消した所を描き直す）。"""
         rr = r4 // 4
         for i, (col, pts) in enumerate(self.page.strokes):
-            if i in hits:
+            if i in hits or is_locked(col):
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if x < bx0 - rr or x > bx1 + rr or y < by0 - rr or y > by1 + rr:
@@ -662,6 +678,21 @@ class Note:
         if not self.undo:
             return
         kind, data = self.undo.pop()
+        if kind == "cols":
+            for i, col in data:
+                self.page.strokes[i] = (col, self.page.strokes[i][1])
+            self.page.rewrite()
+            return
+        if kind == "moved":
+            removed, path, n = data
+            other = Page(path, self.SW, self.SH)
+            del other.strokes[-n:]
+            other.rewrite()
+            for i, st in removed:
+                self.page.strokes.insert(i, st)
+            self.page.rewrite()
+            self.repaint_strokes([st for _i, st in removed])
+            return
         if kind == "edit":
             old = []
             for i, pts in data:
@@ -894,6 +925,15 @@ class Note:
             _lcd.ink_fill(x1 - th, y, th, min(dash, y1 - y), BLACK, 4)
             y += dash * 2
         hs, hr = self.sel_handles(box)
+        if self.sel_locked():
+            # ロック中は取っ手を出さず、左上に錠の印
+            lx, ly = x0 + int(3 * self.dpmm), y0 - int(1 * self.dpmm)
+            _lcd.ink_fill(int(lx - hr * 0.6), int(ly - hr * 0.2), int(hr * 1.2), int(hr), BLACK, 4)
+            loop = self.lines_to_arrays([_circle_pts(lx, ly - hr * 0.2, hr * 0.4, hr * 0.5, 20)[10:]])
+            for a in loop:
+                _lcd.ink(a, BLACK, 4)
+            pad = int(hr + th * 2)
+            return (x0 - pad, int(ly - hr) - pad, x1 - x0 + 2 * pad, y1 - int(ly - hr) + 2 * pad)
         sx, sy = hs["scale"]
         _lcd.ink_fill(int(sx - hr), int(sy - hr), int(2 * hr), int(2 * hr), BLACK, 4)
         _lcd.ink_fill(int(sx - hr + th * 2), int(sy - hr + th * 2), int(2 * hr - th * 4), int(2 * hr - th * 4), WHITE, 4)
@@ -914,7 +954,8 @@ class Note:
             return
         _lcd.snap_save()
         box = self.sel_bbox(idx)
-        self.sel = {"idx": idx, "box": box, "drawn": self.sel_draw_frame(box)}
+        self.sel = {"idx": idx, "box": box, "drawn": None}
+        self.sel["drawn"] = self.sel_draw_frame(box)
         self.bar_now()
         self.flush()
 
@@ -951,6 +992,9 @@ class Note:
             x0, y0, x1, y1 = sel["box"]
             if mode is None and x0 <= x <= x1 and y0 <= y <= y1:
                 mode = "move"
+            if mode and self.sel_locked():
+                self.drag = {"mode": "picked"}  # ロック中は選ぶだけ（動かせない）
+                return
             if mode:
                 # 選んだ線を消した画面を控えにする
                 _lcd.snap_restore(*sel["drawn"], 4)
@@ -966,7 +1010,7 @@ class Note:
             self.sel_clear()
         i = self.sel_pick(x, y)
         if i is not None:
-            self.sel_show([i])
+            self.sel_show(self.with_groups([i]))
             self.drag = {"mode": "picked"}
             return
         # 何も無い所: 囲んで選ぶ
@@ -1054,7 +1098,7 @@ class Note:
                     if n and inside * 10 >= n * 6:
                         idx.append(i)
             self.flush()
-            self.sel_show(idx)
+            self.sel_show(self.with_groups(idx))
             return
         xf = self.sel_xform(d)
         self.undo_preview(d["box"])
@@ -1064,7 +1108,7 @@ class Note:
             new = self.xform_pts(pts, xf)
             changed.append((i, pts))
             self.page.strokes[i] = (col, new)
-            _lcd.ink(new, BLACK if col == 0 else WHITE, 3)
+            _lcd.ink(new, ink_color(col), 3)
         if xf[2:] != (1.0, 0.0, 0, 0):
             self.page.rewrite()
             self.undo.append(("edit", changed))
@@ -1073,7 +1117,7 @@ class Note:
 
     def sel_delete(self):
         sel = self.sel
-        if not sel:
+        if not sel or self.sel_locked():
             return
         self.sel_clear()
         idx = sorted(sel["idx"])
@@ -1083,6 +1127,148 @@ class Note:
         self.page.rewrite()
         self.undo.append(("del", removed))
         self.repaint_strokes([st for _i, st in removed])
+
+    # --- 選んだ線の操作（グループ・ロック・複製・別のページへ）
+
+    def sel_locked(self):
+        return bool(self.sel) and any(is_locked(self.page.strokes[i][0]) for i in self.sel["idx"])
+
+    def with_groups(self, idx):
+        """idx に、同じグループの線を足す（グループは丸ごと選ぶ）。"""
+        gs = {grp(self.page.strokes[i][0]) for i in idx} - {0}
+        out = set(idx)
+        if gs:
+            for j, (col, _p) in enumerate(self.page.strokes):
+                if grp(col) in gs:
+                    out.add(j)
+        return sorted(out)
+
+    def set_cols(self, fn):
+        """選んだ線の色の欄を fn(col) に変える（戻せる）。"""
+        old = []
+        for i in self.sel["idx"]:
+            col, pts = self.page.strokes[i]
+            old.append((i, col))
+            self.page.strokes[i] = (fn(col), pts)
+        self.page.rewrite()
+        self.undo.append(("cols", old))
+
+    def sel_menu(self):
+        sel = self.sel
+        idx = sel["idx"]
+        cols = [self.page.strokes[i][0] for i in idx]
+        gs = {grp(c) for c in cols}
+        grouped = len(gs) == 1 and 0 not in gs
+        locked = self.sel_locked()
+        items = []
+        if len(idx) > 1 or grouped:
+            items.append(("ungroup", "グループを解く") if grouped else ("group", "グループにする"))
+        items.append(("unlock", "ロックを解く") if locked else ("lock", "ロックする（選ぶだけにする）"))
+        items.append(("dup", "複製する"))
+        if not locked:
+            if self.cur > 0:
+                items.append(("to_prev", "前のページへ移す"))
+            if self.cur < len(self.pages) - 1:
+                items.append(("to_next", "次のページへ移す"))
+            items.append(("to_new", "新しいページへ移す"))
+        items.append(("close", "閉じる"))
+        key = self.pick_menu(items)
+        _lcd.snap_free()
+        self.sel = None
+        self.draw_all()
+        if key in (None, "close"):
+            self.sel_show(idx)
+            return
+        if key == "group":
+            gid = 1 + max([grp(c) for c, _p in self.page.strokes] + [0])
+            self.sel = {"idx": idx}
+            self.set_cols(lambda c: (c & 15) | (gid << 4))
+        elif key == "ungroup":
+            self.sel = {"idx": idx}
+            self.set_cols(lambda c: c & 15)
+        elif key == "lock":
+            self.sel = {"idx": idx}
+            self.set_cols(lambda c: c | C_LOCK)
+        elif key == "unlock":
+            self.sel = {"idx": idx}
+            self.set_cols(lambda c: c & ~C_LOCK)
+        elif key == "dup":
+            self.sel = None
+            self.duplicate(idx)
+            return
+        elif key in ("to_prev", "to_next", "to_new"):
+            self.sel = None
+            self.move_to_page(idx, key)
+            return
+        self.sel = None
+        self.sel_show(idx)
+
+    def pick_menu(self, items):
+        """真ん中に項目の箱を出し、選んだ項目の鍵を返す（箱の外なら None）。"""
+        lcd = M5.Lcd
+        x, w, ih = 60, self.W - 120, 84
+        y0 = self.BAR + 20
+        lcd.startWrite()
+        lcd.fillRect(x - 4, y0 - 4, w + 8, ih * len(items) + 8, BLACK)
+        lcd.fillRect(x, y0, w, ih * len(items), WHITE)
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setTextColor(BLACK, WHITE)
+        for i, (_k, label) in enumerate(items):
+            yy = y0 + i * ih
+            if i:
+                lcd.fillRect(x + 12, yy, w - 24, 2, BLACK)
+            lcd.drawString(label, x + 24, yy + (ih - 24) // 2)
+        lcd.endWrite()
+        t = self.wait_tap()
+        if t is None:
+            return None
+        tx, ty = t
+        if not (x <= tx < x + w and y0 <= ty < y0 + ih * len(items)):
+            return None
+        return items[(ty - y0) // ih][0]
+
+    def duplicate(self, idx):
+        """選んだ線を 5 mm ずらして写し、写した方を選ぶ。グループは新しい番号にし、ロックは外す。"""
+        self.sel_clear()
+        off = int(5 * self.dpmm)
+        base = max([grp(c) for c, _p in self.page.strokes] + [0])
+        remap = {}
+        sts = []
+        for i in idx:
+            col, pts = self.page.strokes[i]
+            g = grp(col)
+            if g:
+                if g not in remap:
+                    remap[g] = base + 1 + len(remap)
+                g = remap[g]
+            new = self.xform_pts(pts, (0, 0, 1.0, 0.0, off, off))
+            st = ((col & C_WHITE) | (g << 4), new)
+            self.page.append(st)
+            sts.append(st)
+            _lcd.ink(new, ink_color(st[0]), 3)
+        self.undo.append(("add", sts))
+        self.flush()
+        n = len(self.page.strokes)
+        self.sel_show(list(range(n - len(sts), n)))
+
+    def move_to_page(self, idx, where):
+        if where == "to_new":
+            self.pages.append(self.pages[-1] + 1)
+            target = len(self.pages) - 1
+        else:
+            target = self.cur + (-1 if where == "to_prev" else 1)
+        other = Page(self.page_path(target), self.SW, self.SH)
+        removed = [(i, self.page.strokes[i]) for i in sorted(idx)]
+        for _i, st in removed:
+            other.append(st)
+        for i, _st in reversed(removed):
+            del self.page.strokes[i]
+        self.page.rewrite()
+        self.undo.append(("moved", (removed, other.path, len(removed))))
+        self.repaint_strokes([st for _i, st in removed])
+        self.bar_now()
+        self.message("%d ページへ移しました。" % (target + 1))
+        self.draw_all()
 
     # --- 道具のパレット
 
@@ -1175,7 +1361,7 @@ class Note:
     def press(self, key):
         if key != "undo":
             self.poly_commit()
-        if key not in ("delsel", "undo"):
+        if key not in ("delsel", "undo", "menu"):
             self.sel_clear()
         if key == "quit":
             raise SystemExit(0)
@@ -1198,7 +1384,10 @@ class Note:
         elif key == "undo":
             self.do_undo()
         elif key == "menu":
-            self.menu()
+            if self.sel:
+                self.sel_menu()
+            else:
+                self.menu()
 
     def flush(self):
         if SIM:
@@ -1268,6 +1457,8 @@ class Note:
         from launcher import gfx
 
         gfx.modal(text)
+        if SIM and os.getenv("INKNOTE_DEMO"):
+            return
         self.wait_tap()
 
     def delete_page(self):
@@ -1595,6 +1786,36 @@ def _demo_select(self):
     self.shape_end()
     shot()
     print("demo: lasso selected", self.sel and len(self.sel["idx"]))
+    if os.getenv("INKNOTE_DEMO_OPS"):
+        idx = self.sel["idx"]
+        gid = 1 + max([grp(c) for c, _p in self.page.strokes] + [0])
+        self.set_cols(lambda c: (c & 15) | (gid << 4))
+        self.sel_clear()
+        # グループの 1 つ（星）を触ると、全部選ばれる
+        star = (W * 0.1, t + H * 0.8 - 7 * self.dpmm)
+        drag(star, star, 1)
+        print("demo: group pick", len(self.sel["idx"]), "of", len(idx))
+        self.set_cols(lambda c: c | C_LOCK)
+        sel = self.sel["idx"]
+        self.sel_clear()
+        self.sel_show(sel)
+        shot()
+        # ロック中は動かない
+        drag(star, (star[0], star[1] - 300))
+        print("demo: locked moved?", self.page.strokes[sel[0]][1][1] != int(star[1]))
+        self.erase_at(int(star[0]), int(star[1]), 40, {}) 
+        self.sel_clear()
+        self.sel_show(sel)
+        self.duplicate(sel)
+        shot()
+        dup = self.sel["idx"]
+        self.sel_clear()
+        self.move_to_page(dup, "to_new")
+        shot()
+        self.do_undo()
+        shot()
+        print("demo: pages", self.pages, "strokes", len(self.page.strokes))
+        return
     self.sel_delete()
     self.flush()
     shot()
