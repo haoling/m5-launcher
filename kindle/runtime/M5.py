@@ -560,13 +560,16 @@ def begin():
     # なめらかな字（noto-<大きさ>.vlw）は runtime/ の隣の fonts/ に置く（同期アプリが取ってくる）
     fdir = os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts")
     _lcd.set_font_dir(fdir)
-    # 縦書き用の字（noto-<大きさ>v.vlw）があれば、M5.Lcd.FONTS.VerticalJA12 / 16 / 24 として見せる（リーダーの縦書き）
+    # 縦書き用の字（noto-<大きさ>v.vlw）があれば、M5.Lcd.FONTS.VerticalJA12 / 16 / 24 として見せる（リーダーの縦書き）。
+    # ちょうどの大きさが無くても（Scribe は 24 ドットが 62 ドットになる）、配っている 42 ドットを伸び縮みさせて描ける
     for px in (12, 16, 24):
-        try:
-            os.stat("%s/noto-%dv.vlw" % (fdir, (px * out_h * 2 + 960) // 1920))
-            setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
-        except OSError:
-            pass
+        for size in ((px * out_h * 2 + 960) // 1920, 42):
+            try:
+                os.stat("%s/noto-%dv.vlw" % (fdir, size))
+                setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
+                break
+            except OSError:
+                pass
     # 明朝（serif-42）と太字（noto-42b・serif-42b）があれば、SerifJA24・BoldJA24・SerifBoldJA24 として見せる。
     # 縦書き用（ファイル名の最後が v）は Vertical～（マンガアプリの小説）
     for name, f, n in (("SerifJA24", "serif-42", 6024), ("VerticalSerifJA24", "serif-42v", 8024),
@@ -725,9 +728,33 @@ ACCEL = "/sys/class/input/input7/value"  # "x y z"（mg）。立てると y が 
 # Kindle Scribe は傾きセンサーが入力（_find_accel）で、向きが変わったときだけ ABS_PRESSURE が来る。
 # 15 = 縦（太い縁が左）、16 = さかさま。17・18（横）のときは向きを変えない
 ACCEL_UP, ACCEL_DOWN = 15, 16
+# 横に倒したときは、ランチャーの向きは変えず、どちらに倒したかだけ覚える（_side、tilt() で渡す。マンガの横向き）。
+# _side は「縦向き（さかさまでない）の画面から setRotation でいくつ回せば正しく見えるか」で、1 か 3、縦なら 0。
+ACCEL_SIDE = {17: 3, 18: 1}  # 12-27 はおりんの実機で、17→1 だと上下が逆だった
 _accel_fd = None
 _flip = False
+_side = 0
 _accel_t = 0
+
+
+def tilt():
+    """横に倒しているなら、今の画面を正しく見せる setRotation の値（1 か 3）。縦・さかさま・傾きの分からない機種は 0。
+    さかさまの持ち方から倒したときは、ランチャーがもう 180 度回しているので、その分を引いてある"""
+    side = _side
+    if SIM and os.getenv("M5K_TILT"):  # 試験用: このファイルに 0・1・3 を書くと、その向きに倒したことにする
+        try:
+            with open(os.getenv("M5K_TILT")) as f:
+                side = int(f.read().strip() or 0)
+        except (OSError, ValueError):
+            side = 0
+    if not side:
+        return 0
+    return (side + 2) % 4 if _flip else side
+
+
+def flipped():
+    """さかさまの向き（画面を 180 度回している）か。"""
+    return _flip
 
 
 def _open_accel():
@@ -744,20 +771,27 @@ def _open_accel():
     except (OSError, AttributeError):
         v = 0
     print("M5: accel %s (now %d)" % (dev, v))
+    global _side
+    _side = ACCEL_SIDE.get(v, 0)
     if v in (ACCEL_UP, ACCEL_DOWN):
         _flip = v == ACCEL_DOWN
         _lcd.set_flip(_flip)
 
 
 def _read_accel():
-    """傾きセンサー（入力）の向き。来ていなければ今の向きのまま。"""
+    """傾きセンサー（入力）の向き。来ていなければ今の向きのまま。横に倒したかは _side に覚える"""
+    global _side
     flip = _flip
     while True:
         ev = kindle.ev_read(_accel_fd, 0)
         if ev is None:
             return flip
-        if ev[0] == EV_ABS and ev[1] == ABS_PRESSURE and ev[2] in (ACCEL_UP, ACCEL_DOWN):
-            flip = ev[2] == ACCEL_DOWN
+        if ev[0] == EV_ABS and ev[1] == ABS_PRESSURE:
+            if ev[2] in ACCEL_SIDE:
+                print("M5: tilt %d" % ev[2])
+            _side = ACCEL_SIDE.get(ev[2], 0)
+            if ev[2] in (ACCEL_UP, ACCEL_DOWN):
+                flip = ev[2] == ACCEL_DOWN
 
 
 # スリープ（スクリーンセーバー）から戻ったら、画面全体を出し直す。Kindle の絵（スクリーンセーバーや時計セイバー）が
@@ -848,14 +882,23 @@ def _check_orientation():
     else:
         try:
             with open(ACCEL) as f:
-                y = int(f.read().split()[1])
+                x, y = [int(v) for v in f.read().split()[:2]]
         except (OSError, ValueError, IndexError):
             return
+        global _side
         flip = _flip
         if y < -600:
             flip = True
         elif y > 600:
             flip = False
+        # 横に倒すと x が ±1000 くらい（どちらが 1 かは見込み）。y が大きい間は縦とみなす
+        if abs(y) > 600:
+            _side = 0
+        elif abs(x) > 700 and abs(y) < 400:
+            side = 1 if x > 0 else 3
+            if side != _side:
+                print("M5: tilt x=%d y=%d" % (x, y))
+            _side = side
     if flip != _flip:
         _flip = flip
         _lcd.set_flip(flip)
