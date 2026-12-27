@@ -133,13 +133,18 @@ prepare_keys() {
     done
   fi
   if [ -s "$INBOX_KEYS" ]; then
-    # 受け取り箱から: まだ無い行だけ足す（Windows の改行も直す）
-    tr -d '\r' <"$INBOX_KEYS" | while IFS= read -r line; do
+    # 受け取り箱から: まだ無い行だけ足す（Windows の改行も直す。最後の行に改行が無くても読む）
+    tr -d '\r' <"$INBOX_KEYS" | while IFS= read -r line || [ -n "$line" ]; do
       [ -n "$line" ] || continue
       grep -qxF "$line" "$SSH_DIR/authorized_keys" 2>/dev/null || echo "$line" >>"$SSH_DIR/authorized_keys"
     done
-    rm -f "$INBOX_KEYS"
-    log "sshd: authorized_keys added from sd/books"
+    # 取り込めたときだけ消す（取り込めなければ、わけを調べられるように残す）
+    if [ -s "$SSH_DIR/authorized_keys" ]; then
+      rm -f "$INBOX_KEYS"
+      log "sshd: authorized_keys added from sd/books"
+    else
+      log "sshd: could not read sd/books/authorized_keys"
+    fi
   fi
   if ! ls "$SSH_DIR"/dropbear_*_host_key >/dev/null 2>&1; then
     for d in /mnt/us/jobman/ssh/etc/dropbear /mnt/us/usbnetlite/etc/dropbear /mnt/us/usbnet/etc; do
@@ -150,7 +155,14 @@ prepare_keys() {
     done
   fi
   if ! ls "$SSH_DIR"/dropbear_*_host_key >/dev/null 2>&1; then
-    $DROPBEAR dropbearkey -t ed25519 -f "$SSH_DIR/dropbear_ed25519_host_key" >>"$LOG" 2>&1
+    # /var/tmp で作ってから写す（dropbearkey は保存にハードリンクを使う。/mnt/us は vfat＋FUSE なので避ける）
+    rm -f /var/tmp/m5k-hostkey
+    if $DROPBEAR dropbearkey -t ed25519 -f /var/tmp/m5k-hostkey >>"$LOG" 2>&1; then
+      cp /var/tmp/m5k-hostkey "$SSH_DIR/dropbear_ed25519_host_key" && log "sshd: host key generated"
+    else
+      log "sshd: dropbearkey failed"
+    fi
+    rm -f /var/tmp/m5k-hostkey
   fi
 }
 
@@ -169,12 +181,19 @@ start_own_sshd() {
   chmod 755 "$SCP_DIR/scp"
   keys=
   for k in "$SSH_DIR"/dropbear_*_host_key; do
-    [ -f "$k" ] && keys="$keys -r $k"
+    [ -s "$k" ] && keys="$keys -r $k"
   done
+  if [ -z "$keys" ]; then
+    SSHD_WHY="ホスト鍵を作れません"
+    return 1
+  fi
   log "sshd: own dropbear$keys"
-  # -s: パスワードでは入れない、-E: ログを remote.log へ
+  # -s: パスワードでは入れない、-E: ログを remote.log へ。
+  # トンネルの ingress が ssh://localhost:22 だと cloudflared が ::1 へつなぐことがあるので、[::1]:22 でも待つ
+  # （IPv6 が無ければそちらは失敗するだけで、127.0.0.1 では動く）
   # shellcheck disable=SC2086
-  $DROPBEAR dropbear -E -s -p 127.0.0.1:22 -P "$SSHD_PID" -D "$SSH_DIR" $keys >>"$LOG" 2>&1
+  $DROPBEAR dropbear -E -s -p 127.0.0.1:22 -p '[::1]:22' -P "$SSHD_PID" -D "$SSH_DIR" $keys >>"$LOG" 2>&1 \
+    || log "sshd: dropbear exited with $?"
 }
 
 start_sshd() {
