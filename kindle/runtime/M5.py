@@ -34,7 +34,7 @@ TOUCH_DEV = os.getenv("M5K_TOUCH")
 KEYS_DEV = os.getenv("M5K_KEYS")
 # タッチの向きの補正。sd/config/input.json の {"touch": "swap,invx,invy"}（使うものだけ、カンマ区切り）。
 # 無ければ、タッチの X の幅が Y より広いとき（横向きの座標のパネル）だけ swap にする。
-# 画面が横長（Scribe は回転 0 で横向き）のときは、タッチが画面と 180 度逆なので invx,invy も足す
+# 画面が横長（Scribe は回転 0 で横向き）のときは、タッチが画面と上下逆なので invy も足す
 INPUT_CONF = (__file__.rsplit("/", 2)[0] if __file__.count("/") >= 2 else "..") + "/sd/config/input.json"
 
 
@@ -618,9 +618,9 @@ def _touch_transform(scale):
     xmin, xr, ymin, yr, w, h = scale
     # 画面は縦長なのにタッチの X の方が広い → パネルの座標が横向き。X と Y を入れ替える
     tf = ("swap",) if (xr > yr) != (w > h) else ()
-    # Kindle Scribe: 画面（回転 0）が横長で、タッチはそれと 180 度逆（2026-12-27 実機）。Oasis・Colorsoft は縦長なので当たらない
+    # Kindle Scribe: 画面（回転 0）が横長で、タッチはそれと上下だけ逆（2026-12-27 実機）。Oasis・Colorsoft は縦長なので当たらない
     if w > h:
-        tf += ("invx", "invy")
+        tf += ("invy",)
     return tf
 
 
