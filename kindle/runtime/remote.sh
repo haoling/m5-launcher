@@ -133,13 +133,18 @@ prepare_keys() {
     done
   fi
   if [ -s "$INBOX_KEYS" ]; then
-    # 受け取り箱から: まだ無い行だけ足す（Windows の改行も直す）
-    tr -d '\r' <"$INBOX_KEYS" | while IFS= read -r line; do
+    # 受け取り箱から: まだ無い行だけ足す（Windows の改行も直す。最後の行に改行が無くても読む）
+    tr -d '\r' <"$INBOX_KEYS" | while IFS= read -r line || [ -n "$line" ]; do
       [ -n "$line" ] || continue
       grep -qxF "$line" "$SSH_DIR/authorized_keys" 2>/dev/null || echo "$line" >>"$SSH_DIR/authorized_keys"
     done
-    rm -f "$INBOX_KEYS"
-    log "sshd: authorized_keys added from sd/books"
+    # 取り込めたときだけ消す（取り込めなければ、わけを調べられるように残す）
+    if [ -s "$SSH_DIR/authorized_keys" ]; then
+      rm -f "$INBOX_KEYS"
+      log "sshd: authorized_keys added from sd/books"
+    else
+      log "sshd: could not read sd/books/authorized_keys"
+    fi
   fi
   if ! ls "$SSH_DIR"/dropbear_*_host_key >/dev/null 2>&1; then
     for d in /mnt/us/jobman/ssh/etc/dropbear /mnt/us/usbnetlite/etc/dropbear /mnt/us/usbnet/etc; do
