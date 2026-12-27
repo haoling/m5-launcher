@@ -5,7 +5,7 @@
 //
 // NNN.ink の形（apps/inknote/main.py の Page と同じ）:
 //   "INK1", int16 sw, sh（座標の基準にした Kindle のスプライトの大きさ）、そのあと線ごとに
-//   int16 色（0 = 黒）, 点の数 n, (x, y, r4) * n（r4 は半径の 4 倍。どれも little endian）
+//   int16 色と印（下の 1 ビットが色 0 黒・1 白、2 がロック、16 から上がグループの番号。読んだ値のまま書き戻す）, 点の数 n, (x, y, r4) * n（r4 は半径の 4 倍。どれも little endian）
 //   座標は sw x sh の画面のドット。紙は上の帯（top = int(64 * sh / 960) + 2）より下
 //
 // 敷く画像の置き方も手書きノートと同じ（bgRect）: 紙の所に縦横比を保って収め、真ん中に置く。
@@ -156,7 +156,7 @@ function paperLines(c, sw, sh, paper) {
 
 function drawStroke(c, s) {
   const p = s.pts;
-  c.strokeStyle = c.fillStyle = s.col === 0 ? "#000" : "#fff";
+  c.strokeStyle = c.fillStyle = s.col & 1 ? "#fff" : "#000"; // 下の 1 ビットが色。2 はロック、16 から上はグループ
   c.lineCap = "round";
   if (p.length === 3) {
     c.beginPath();
@@ -351,7 +351,7 @@ function eraseAt(x, y, r4) {
   const rr = r4 / 4;
   const top = topOf(st.page.sh);
   st.page.strokes.forEach((s, i) => {
-    if (cur.hits.has(i)) return;
+    if (cur.hits.has(i) || s.col & 2) return; // ロックした線は消さない
     const p = s.pts;
     for (let k = 0; k < p.length; k += 3) {
       const d = rr + p[k + 2] / 4;
