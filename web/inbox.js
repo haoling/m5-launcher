@@ -103,6 +103,27 @@ export async function deviceInfo(dev) {
   return call("GET", base(dev));
 }
 
+/**
+ * 端末の名前を変える。送信ページにはすぐ出て、端末は次に受け取り箱を起動したときに覚える。
+ * 戻り値: { name, dest, renaming }。古い受け取り箱（名前を変えられない）なら例外
+ */
+export async function renameDevice(dev, name) {
+  const r = await fetch(base(dev), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  let data = null;
+  try {
+    data = await r.json();
+  } catch {
+    /* 本文が JSON でないとき */
+  }
+  if (r.status === 405) throw new Error("受け取り箱が古く、名前を変えられません");
+  if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  return data;
+}
+
 export async function listFiles(dev) {
   return (await call("GET", base(dev) + "/files")).files || [];
 }

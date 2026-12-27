@@ -10,7 +10,8 @@
 #   {
 #     "server": "https://m5-inbox.poko.be/",  受け取り箱の URL（省略時はこの値）
 #     "dest": "/books",                        取り込む先のフォルダ（省略時は /books）
-#     "name": "M5Paper",                       送信ページに出す名前（省略時は機種名）
+#     "name": "M5Paper",                       送信ページに出す名前（省略時は機種名。送信ページで変えると、
+#                                              次に起動したときにここへ書く）
 #     "root": true                             管理者の鍵で送られた（root: 1 の）ファイルを、取り込む先ではなく
 #                                              microSD の頭から置くか（省略時は true。false なら取り込む先の下に置く）
 #   }
@@ -307,6 +308,21 @@ def load_conf():
         server += "/"
     conf["server"] = server
     return conf
+
+
+def clean_name(name):
+    """端末の名前（制御文字を除いて 40 文字まで）。空なら None。"""
+    if not isinstance(name, str):
+        return None
+    name = "".join(c for c in name if ord(c) >= 0x20 and c != "\x7f").strip()[:40].strip()
+    return name or None
+
+
+def save_name(name):
+    """設定ファイルの name だけを書き換える（load_conf が足した server などは書かない）。"""
+    conf = load_json(CONF, {}) or {}
+    conf["name"] = name
+    save_json(CONF, conf)
 
 
 def send_url(conf):
@@ -804,7 +820,18 @@ def main():
     name = conf.get("name") or ("M5Paper" if launcher.device() == "paper" else "M5Core2")
     # 取り込み先も知らせて、送信ページに「まだ受け取られていないもの」をフルパスで出してもらう
     dest = conf.get("dest") or "/books"
-    api("POST", conf["server"] + "api/devices", {"id": conf["id"], "key": conf["key"], "name": name, "dest": dest})
+    body = {"id": conf["id"], "key": conf["key"], "name": name, "dest": dest}
+    r = api("POST", conf["server"] + "api/devices", body)
+    new = clean_name((r or {}).get("rename"))
+    if new and new != name:
+        # 送信ページで名前が変えられていた: 設定に書いて覚え、覚えたことを受け取り箱に知らせる
+        save_name(new)
+        name = body["name"] = new
+        con.print("送信ページで変えた名前を覚えました")
+        try:
+            api("POST", conf["server"] + "api/devices", body)
+        except Exception as e:  # noqa: BLE001  知らせられなくても、次に起動したときに知らせる
+            print("inbox: rename", e)
     con.print("端末名: " + name)
 
     seen = load_json(SEEN, {}) or {}
