@@ -40,6 +40,43 @@ BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2 = 320, 321, 33
 WIDTHS = (("細", 1.2), ("中", 2.2), ("太", 4.0))  # 線の太さの名前と、半径（mm の 1/10 くらい。300dpi で 1 = 約 3 ドット）
 ERASER_R = 12.0  # 消しゴムの半径（同じ単位）
 PAPERS = (("lines", "罫線"), ("grid", "方眼"), ("dots", "点"), ("plain", "無地"))
+# 道具（上の帯の「道具」ボタンで選ぶ）。帯に出す短い名前と、パレットの名前
+TOOLS = (("pen", "ペン", "ペン"), ("line", "直線", "直線"), ("rect", "四角", "四角"), ("circle", "円", "円"),
+         ("ellipse", "楕円", "楕円"), ("poly", "多角", "多角形"), ("stamp", "印", "スタンプ"))
+STAMP_MM = 7.0  # スタンプの大きさ（半分の幅、mm）
+
+
+def _circle_pts(cx, cy, rx, ry, n):
+    import math
+
+    return [(cx + rx * math.cos(2 * math.pi * i / n), cy + ry * math.sin(2 * math.pi * i / n)) for i in range(n + 1)]
+
+
+def _stamps():
+    """スタンプの形。1 つのスタンプは折れ線の並びで、座標は -1〜1（y は下向き）。"""
+    import math
+
+    star = []
+    for i in range(11):
+        a = -math.pi / 2 + i * math.pi / 5
+        r = 1.0 if i % 2 == 0 else 0.42
+        star.append((r * math.cos(a), r * math.sin(a)))
+    heart = []
+    for i in range(41):
+        t = 2 * math.pi * i / 40
+        heart.append((16 * math.sin(t) ** 3 / 17,
+                      -(13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)) / 17 - 0.1))
+    return (("star", [star]),
+            ("check", [[(-0.85, 0.0), (-0.3, 0.6), (0.85, -0.75)]]),
+            ("heart", [heart]),
+            ("circle", [_circle_pts(0, 0, 0.9, 0.9, 40)]),
+            ("cross", [[(-0.75, -0.75), (0.75, 0.75)], [(0.75, -0.75), (-0.75, 0.75)]]),
+            ("arrow", [[(-0.9, 0.0), (0.9, 0.0)], [(0.35, -0.5), (0.9, 0.0), (0.35, 0.5)]]),
+            ("tri", [[(0.0, -0.9), (0.85, 0.65), (-0.85, 0.65), (0.0, -0.9)]]),
+            ("excl", [[(0.0, -0.95), (0.0, 0.4)], [(0.0, 0.82)]]))
+
+
+STAMPS = _stamps()
 
 
 # ---------------------------------------------------------------- 設定
@@ -348,6 +385,13 @@ class Note:
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
         self.paper = self.conf.get("paper", "lines")
         self.eraser = False
+        self.tool = self.conf.get("tool", "pen")
+        if self.tool not in [t[0] for t in TOOLS]:
+            self.tool = "pen"
+        self.stamp_i = int(self.conf.get("stamp", 0)) % len(STAMPS)
+        self.shape = None  # 図形を描いている途中: {"tool", "x0", "y0", "x1", "y1", "box"（下書きの範囲）}
+        self.poly = []  # 多角形の頂点（確定する前）
+        self.poly_box = None
         mkdirs(NOTE_DIR)
         self.pages = self.list_pages()
         self.cur = min(int(self.conf.get("page", 0)), max(0, len(self.pages) - 1))
@@ -381,6 +425,8 @@ class Note:
         return "%s/%03d.ink" % (NOTE_DIR, self.pages[i])
 
     def open_page(self, i):
+        self.poly = []
+        self.poly_box = None
         self.leave_page()
         self.cur = i
         self.page = Page(self.page_path(i), self.SW, self.SH)
@@ -465,11 +511,11 @@ class Note:
         self.buttons = []
 
         def btn(x, label, key, on=False):
-            fg, bg = (WHITE, BLACK) if on else (BLACK, WHITE)
+            fg = WHITE if on else BLACK
             lcd.fillRect(x, by, bw, bh, BLACK)
             if not on:
                 lcd.fillRect(x + 2, by + 2, bw - 4, bh - 4, WHITE)
-            lcd.setTextColor(fg, bg)
+            lcd.setTextColor(fg)  # 地の色を塗らない（字の箱が枠に掛かって枠が切れる）
             lcd.drawCenterString(label, x + bw // 2, by + (bh - 24) // 2)
             self.buttons.append((x, by, bw, bh, key))
 
@@ -487,7 +533,7 @@ class Note:
         x += lw + gap
         btn(x, "＋" if last else "▶", "next")
         right = [("≡", "menu", False), ("戻す", "undo", False), ("消", "eraser", self.eraser),
-                 (WIDTHS[self.width_i][0], "width", False)]
+                 (self.tool_label(), "tools", False)]
         x = W - gap
         for label, key, on in right:
             x -= bw
@@ -563,18 +609,268 @@ class Note:
             self.flush()
 
     def do_undo(self):
+        if self.poly:
+            self.poly_cancel()
+            return
         if not self.undo:
             return
         kind, data = self.undo.pop()
         if kind == "add":
-            st = self.page.strokes.pop()
+            n = len(data) if isinstance(data, list) else 1
+            sts = self.page.strokes[-n:]
+            del self.page.strokes[-n:]
             self.page.rewrite()
-            self.repaint_strokes([st])
+            self.repaint_strokes(sts)
         else:
             for i, st in data:
                 self.page.strokes.insert(i, st)
             self.page.rewrite()
             self.repaint_strokes([s for _i, s in data])
+
+    # --- 図形とスタンプ
+    #
+    # 描いている間は、始めたときのスプライトの控え（_lcd.snap_save）から前の下書きの範囲を戻し、新しい下書きを描いて
+    # A2 で出す（間引いて 70 ms おき）。離したら確定して、線と同じくページに足す（図形は太さが一定の折れ線）。
+
+    def tool_label(self):
+        for k, short, _name in TOOLS:
+            if k == self.tool:
+                return short
+        return "ペン"
+
+    def shape_r4(self):
+        return self.radius4(None, False)
+
+    def shape_lines(self, tool, x0, y0, x1, y1):
+        """図形の折れ線の並び（スプライトのドット）。"""
+        import math
+
+        if tool == "line":
+            dx, dy = x1 - x0, y1 - y0
+            # 水平・垂直・45 度の近く（5 度以内）なら、ぴったりにそろえる
+            if dx or dy:
+                ang = math.atan2(dy, dx)
+                snap = round(ang / (math.pi / 4)) * (math.pi / 4)
+                if abs(ang - snap) < math.radians(5):
+                    ln = math.sqrt((dx) ** 2 + (dy) ** 2)
+                    x1, y1 = x0 + ln * math.cos(snap), y0 + ln * math.sin(snap)
+            return [[(x0, y0), (x1, y1)]]
+        if tool == "rect":
+            return [[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]]
+        if tool == "circle":
+            r = math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2)
+            n = max(24, min(240, int(2 * math.pi * r / 8)))
+            return [_circle_pts(x0, y0, r, r, n)]
+        if tool == "ellipse":
+            rx, ry = abs(x1 - x0) / 2, abs(y1 - y0) / 2
+            n = max(24, min(240, int(math.pi * (rx + ry) / 8)))
+            return [_circle_pts((x0 + x1) / 2, (y0 + y1) / 2, rx, ry, n)]
+        if tool == "stamp":
+            sz = STAMP_MM * self.dpmm
+            return [[(x1 + px * sz, y1 + py * sz) for px, py in line] for line in STAMPS[self.stamp_i][1]]
+        return []
+
+    def lines_to_arrays(self, lines):
+        r4 = self.shape_r4()
+        out = []
+        top, bot = self.top, self.SH - 1
+        for line in lines:
+            a = array("h")
+            for x, y in line:
+                a.extend((int(x), int(min(bot, max(top, y))), r4))
+            out.append(a)
+        return out
+
+    def draw_preview(self, arrays):
+        """前の下書きを戻し、新しい下書きを描く。描いた範囲を返す。"""
+        box = None
+        for a in arrays:
+            b = _lcd.ink(a, BLACK, 4)
+            if b[2] and b[3]:
+                box = b if box is None else (min(box[0], b[0]), min(box[1], b[1]),
+                                             max(box[0] + box[2], b[0] + b[2]) - min(box[0], b[0]),
+                                             max(box[1] + box[3], b[1] + b[3]) - min(box[1], b[1]))
+        return box
+
+    def undo_preview(self, box):
+        if box:
+            _lcd.snap_restore(box[0], box[1], box[2], box[3], 4)
+
+    def shape_begin(self, x, y):
+        if self.tool == "poly":
+            self.poly_tap(x, y)
+            self.shape = {"tool": "poly"}
+            return
+        _lcd.snap_save()
+        self.shape = {"tool": self.tool, "x0": x, "y0": y, "x1": x, "y1": y, "box": None, "t": 0}
+        if self.tool == "stamp":
+            self.shape_preview(force=True)
+
+    def shape_move(self, x, y):
+        sh = self.shape
+        if sh is None or sh["tool"] == "poly":
+            return
+        sh["x1"], sh["y1"] = x, y
+        self.shape_preview()
+
+    def shape_preview(self, force=False):
+        sh = self.shape
+        now = time.ticks_ms()
+        if not force and time.ticks_diff(now, sh["t"]) < 70:
+            return
+        sh["t"] = now
+        self.undo_preview(sh["box"])
+        sh["box"] = self.draw_preview(self.lines_to_arrays(
+            self.shape_lines(sh["tool"], sh["x0"], sh["y0"], sh["x1"], sh["y1"])))
+
+    def shape_end(self):
+        sh, self.shape = self.shape, None
+        if sh is None or sh["tool"] == "poly":
+            return
+        self.undo_preview(sh["box"])
+        _lcd.snap_free()
+        dx, dy = sh["x1"] - sh["x0"], sh["y1"] - sh["y0"]
+        if sh["tool"] != "stamp" and dx * dx + dy * dy < (self.dpmm * 1.5) ** 2:
+            self.flush()  # ほとんど動かしていない（触っただけ）なら描かない
+            return
+        self.commit_arrays(self.lines_to_arrays(self.shape_lines(sh["tool"], sh["x0"], sh["y0"], sh["x1"], sh["y1"])))
+
+    def commit_arrays(self, arrays):
+        sts = []
+        for a in arrays:
+            _lcd.ink(a, BLACK, 3)
+            st = (0, a)
+            self.page.append(st)
+            sts.append(st)
+        if sts:
+            self.undo.append(("add", sts))
+        self.flush()
+
+    # 多角形: 触るたびに頂点を足す。最初の頂点の近く（4 mm）を触ると閉じて確定。ほかの道具・ボタンを押すと、開いたまま確定
+
+    def poly_tap(self, x, y):
+        if self.poly:
+            fx, fy = self.poly[0]
+            if len(self.poly) >= 3 and (x - fx) ** 2 + (y - fy) ** 2 < (4 * self.dpmm) ** 2:
+                self.poly.append((fx, fy))
+                self.poly_commit()
+                return
+        else:
+            _lcd.snap_save()
+        self.poly.append((x, y))
+        self.undo_preview(self.poly_box)
+        lines = [self.poly] if len(self.poly) > 1 else [[self.poly[0]]]
+        arrays = self.lines_to_arrays(lines)
+        self.poly_box = self.draw_preview(arrays)
+        # 最初の頂点に小さな丸（閉じる所の目印）
+        fx, fy = self.poly[0]
+        mark = self.lines_to_arrays([_circle_pts(fx, fy, 4 * self.dpmm, 4 * self.dpmm, 24)])
+        b = self.draw_preview(mark) if len(self.poly) >= 2 else None
+        if b and self.poly_box:
+            x0, y0 = min(b[0], self.poly_box[0]), min(b[1], self.poly_box[1])
+            x1 = max(b[0] + b[2], self.poly_box[0] + self.poly_box[2])
+            y1 = max(b[1] + b[3], self.poly_box[1] + self.poly_box[3])
+            self.poly_box = (x0, y0, x1 - x0, y1 - y0)
+        self.flush()
+
+    def poly_commit(self):
+        if not self.poly:
+            return
+        pts, self.poly = self.poly, []
+        self.undo_preview(self.poly_box)
+        self.poly_box = None
+        _lcd.snap_free()
+        if len(pts) >= 2:
+            self.commit_arrays(self.lines_to_arrays([pts]))
+        else:
+            self.flush()
+
+    def poly_cancel(self):
+        self.poly = []
+        self.undo_preview(self.poly_box)
+        self.poly_box = None
+        _lcd.snap_free()
+        self.flush()
+
+    # --- 道具のパレット
+
+    def palette(self):
+        lcd = M5.Lcd
+        x0, w = 24, self.W - 48
+        y0 = self.BAR + 12
+        cw, ch = (w - 24) // len(TOOLS), 72
+        rows_y = [y0 + 44, y0 + 44 + ch + 56, y0 + 44 + (ch + 56) * 2]
+        h = rows_y[2] + ch + 20 - y0
+        sw = (w - 24) // len(STAMPS)
+        while True:
+            lcd.startWrite()
+            lcd.fillRect(x0 - 4, y0 - 4, w + 8, h + 8, BLACK)
+            lcd.fillRect(x0, y0, w, h, WHITE)
+            lcd.setFont(lcd.FONTS.EFontJA24)
+            lcd.setTextColor(BLACK, WHITE)
+            lcd.drawString("道具", x0 + 16, y0 + 10)
+            lcd.drawString("太さ", x0 + 16, rows_y[1] - 34)
+            lcd.drawString("スタンプ", x0 + 16, rows_y[2] - 34)
+            cells = []
+
+            def cell(cx, cy, cwid, label, key, on):
+                lcd.fillRect(cx, cy, cwid - 6, ch, BLACK)
+                if not on:
+                    lcd.fillRect(cx + 2, cy + 2, cwid - 10, ch - 4, WHITE)
+                if label:
+                    lcd.setTextColor(WHITE if on else BLACK)
+                    lcd.drawCenterString(label, cx + (cwid - 6) // 2, cy + (ch - 24) // 2)
+                cells.append((cx, cy, cwid - 6, ch, key))
+
+            for i, (k, _short, name) in enumerate(TOOLS):
+                cell(x0 + 12 + i * cw, rows_y[0], cw, name if len(name) <= 3 else name[:3], ("tool", k), k == self.tool)
+            ww = (w - 24) // 3
+            for i, (name, _r) in enumerate(WIDTHS):
+                cell(x0 + 12 + i * ww, rows_y[1], ww, name, ("width", i), i == self.width_i)
+            for i in range(len(STAMPS)):
+                cell(x0 + 12 + i * sw, rows_y[2], sw, "", ("stamp", i), i == self.stamp_i and self.tool == "stamp")
+            lcd.setTextColor(BLACK, WHITE)
+            lcd._depth -= 1
+            # スタンプの絵は、画面のドットで描く（白黒反転のセルには白で）
+            for cx, cy, cwid, chh, key in cells:
+                if key[0] != "stamp":
+                    continue
+                on = key[1] == self.stamp_i and self.tool == "stamp"
+                sc = min(cwid, chh) * self.S * 0.32
+                mx, my = (cx + cwid / 2) * self.S, (cy + chh / 2) * self.S
+                for line in STAMPS[key[1]][1]:
+                    a = array("h")
+                    for px, py in line:
+                        a.extend((int(mx + px * sc), int(my + py * sc), int(self.dpmm * 0.25 * 4) + 2))
+                    _lcd.ink(a, WHITE if on else BLACK, 2)
+            lcd._show()
+            t = self.wait_tap()
+            if t is None:
+                continue
+            tx, ty = t
+            hitk = None
+            for cx, cy, cwid, chh, key in cells:
+                if cx <= tx < cx + cwid and cy <= ty < cy + chh:
+                    hitk = key
+            if not (x0 <= tx < x0 + w and y0 <= ty < y0 + h):
+                break
+            if hitk is None:
+                continue
+            kind, v = hitk
+            if kind == "tool":
+                self.tool = v
+                self.eraser = False
+            elif kind == "width":
+                self.width_i = v
+            else:
+                self.stamp_i = v
+                self.tool = "stamp"
+                self.eraser = False
+            self.conf.update(tool=self.tool, width=self.width_i, stamp=self.stamp_i)
+            save_conf(self.conf)
+            if kind != "width":
+                break
+        self.draw_all()
 
     # --- ボタン
 
@@ -585,6 +881,8 @@ class Note:
         return None
 
     def press(self, key):
+        if key != "undo":
+            self.poly_commit()
         if key == "quit":
             raise SystemExit(0)
         if key == "prev":
@@ -596,12 +894,8 @@ class Note:
             elif self.page.strokes:
                 self.pages.append(self.pages[-1] + 1)
                 self.open_page(len(self.pages) - 1)
-        elif key == "width":
-            self.width_i = (self.width_i + 1) % len(WIDTHS)
-            self.conf["width"] = self.width_i
-            save_conf(self.conf)
-            self.eraser = False
-            self.bar_now()
+        elif key == "tools":
+            self.palette()
         elif key == "eraser":
             self.eraser = not self.eraser
             self.bar_now()
@@ -779,7 +1073,9 @@ class Note:
         if self.pen and not self.pen.calibrated:
             self.calibrate()
         self.open_page(self.cur)
-        if os.getenv("INKNOTE_DEMO"):
+        if os.getenv("INKNOTE_DEMO") == "shapes":
+            self.demo_shapes()
+        elif os.getenv("INKNOTE_DEMO"):
             self.demo()
         pen = self.pen
         stroke = None  # 書いている線: [色, array, 消しゴムか, 消した線]
@@ -835,9 +1131,16 @@ class Note:
                     self.press(key)
                 return None
             er = self.eraser or pen.rubber or pen.side
+            if not er and self.tool != "pen":
+                stroke = ["shape"]
+                self.shape_begin(x, max(y, self.top))
+                return stroke
             stroke = [1 if er else 0, array("h"), er, {}]
         if y < self.top:
             y = self.top
+        if stroke[0] == "shape":
+            self.shape_move(x, y)
+            return stroke
         self.add_point(stroke, x, y, pen.pressure())
         return stroke
 
@@ -859,6 +1162,9 @@ class Note:
         pts.extend((x, y, r4))
 
     def end_stroke(self, stroke):
+        if stroke[0] == "shape":
+            self.shape_end()
+            return
         if stroke[2]:
             self.finish_erase(stroke[3])
             return
@@ -870,10 +1176,16 @@ class Note:
     def finger_draw(self, x, y):
         """ペンの無い Kindle: 指で書く（論理座標を画面のドットにする）。"""
         stroke = [1 if self.eraser else 0, array("h"), self.eraser, {}]
+        if not self.eraser and self.tool != "pen":
+            stroke = ["shape"]
+            self.shape_begin(int(x * self.S), max(self.top, int(y * self.S)))
         while M5.Touch.getCount() > 0:
             x, y = M5.Touch.getX(), M5.Touch.getY()
             sx, sy = int(x * self.S), max(self.top, int(y * self.S))
-            self.add_point(stroke, sx, sy, None)
+            if stroke[0] == "shape":
+                self.shape_move(sx, sy)
+            else:
+                self.add_point(stroke, sx, sy, None)
             self.flush()
             M5.update()
         self.end_stroke(stroke)
@@ -898,6 +1210,35 @@ class Note:
         self.do_undo()
         self.do_undo()
         self.flush()
+
+
+def _demo_shapes(self):
+    """試験用: 図形とスタンプを一通り描く（INKNOTE_DEMO=shapes）。"""
+    W, H, t = self.SW, self.SH, self.top
+    for tool, a, b in (("line", (0.08, 0.06), (0.45, 0.07)), ("rect", (0.55, 0.04), (0.92, 0.16)),
+                       ("circle", (0.25, 0.32), (0.38, 0.32)), ("ellipse", (0.55, 0.24), (0.92, 0.40))):
+        self.tool = tool
+        self.shape_begin(int(W * a[0]), int(t + H * a[1]))
+        for i in range(1, 11):
+            f = i / 10
+            self.shape_move(int(W * (a[0] + (b[0] - a[0]) * f)), int(t + H * (a[1] + (b[1] - a[1]) * f)))
+            time.sleep_ms(80)
+        self.shape_end()
+    self.tool = "poly"
+    for px, py in ((0.1, 0.5), (0.4, 0.45), (0.45, 0.65), (0.15, 0.7), (0.105, 0.502)):
+        self.shape_begin(int(W * px), int(t + H * py))
+        self.shape_end()
+    self.tool = "stamp"
+    for i in range(len(STAMPS)):
+        self.stamp_i = i
+        x, y = int(W * (0.1 + 0.11 * i)), int(t + H * 0.8)
+        self.shape_begin(x, y)
+        self.shape_end()
+    self.tool = "pen"
+    self.flush()
+
+
+Note.demo_shapes = _demo_shapes
 
 
 def main():

@@ -1093,6 +1093,7 @@ static MP_DEFINE_CONST_FUN_OBJ_0(l_dither_obj, l_dither);
 // fb_xy(sx, sy) -> (fx, fy)               その逆（ペンの向き合わせの的を、fb のどこに出したか）
 // geom() -> (SW, SH, PW, PH)              スプライトの大きさと、論理座標の画面の大きさ
 // ink_fill(x, y, w, h, color, mode=3)     スプライトの回転なしのドットの矩形を塗る
+// snap_save(slot=0)・snap_restore(x, y, w, h, mode=4, slot=0)・snap_free(slot=0)   スプライトの控え（2 つまで）
 // save_jpg(path, x, y, w, h, quality=90)  スプライトの回転なしのドットの矩形を JPEG に書く（ノートのページを PC で見る）
 
 namespace {
@@ -1189,6 +1190,70 @@ static mp_obj_t l_ink_fill(size_t n_args, const mp_obj_t *args) {
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_ink_fill_obj, 5, 6, l_ink_fill);
+
+// snap_save(slot=0): スプライト全体の控えを取る（図形の下書きを消して元に戻す、下地の画像から描き直す）
+// snap_restore(x, y, w, h, mode=4, slot=0): 控えの矩形（スプライトの回転なしのドット）をスプライトに書き戻す。控えが無ければ False
+// snap_free(slot=0): 控えを捨てる
+// 控えは 2 つ（slot 0・1）まで持てる。手書きノートは 0 を図形の下書きに使う
+namespace {
+constexpr int NSNAP = 2;
+uint8_t *snapbuf[NSNAP] = {nullptr, nullptr};
+size_t snaplen[NSNAP] = {0, 0};
+int snap_slot(size_t n_args, const mp_obj_t *args, size_t i) {
+    int k = n_args > i ? I(args[i]) : 0;
+    if (k < 0 || k >= NSNAP) mp_raise_ValueError(MP_ERROR_TEXT("slot"));
+    return k;
+}
+}
+
+static mp_obj_t l_snap_save(size_t n_args, const mp_obj_t *args) {
+    need();
+    int k = snap_slot(n_args, args, 0);
+    size_t n = (size_t)SW * SH * CB;
+    if (snaplen[k] != n) {
+        free(snapbuf[k]);
+        snapbuf[k] = (uint8_t *)malloc(n);
+        snaplen[k] = snapbuf[k] ? n : 0;
+        if (!snapbuf[k]) mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("snap"));
+    }
+    memcpy(snapbuf[k], sp->getBuffer(), n);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_snap_save_obj, 0, 1, l_snap_save);
+
+static mp_obj_t l_snap_restore(size_t n_args, const mp_obj_t *args) {
+    need();
+    int k = snap_slot(n_args, args, 5);
+    if (!snapbuf[k] || snaplen[k] != (size_t)SW * SH * CB) return mp_const_false;
+    int x = I(args[0]), y = I(args[1]), w = I(args[2]), h = I(args[3]);
+    int mode = n_args > 4 ? I(args[4]) : 4;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SW) w = SW - x;
+    if (y + h > SH) h = SH - y;
+    if (w <= 0 || h <= 0) return mp_const_true;
+    uint8_t *buf = (uint8_t *)sp->getBuffer();
+    for (int j = y; j < y + h; j++) {
+        size_t o = ((size_t)j * SW + x) * CB;
+        memcpy(buf + o, snapbuf[k] + o, (size_t)w * CB);
+    }
+    if (x < dx0) dx0 = x;
+    if (y < dy0) dy0 = y;
+    if (x + w > dx1) dx1 = x + w;
+    if (y + h > dy1) dy1 = y + h;
+    if (!pending_mode || mode < pending_mode) pending_mode = mode;
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_snap_restore_obj, 4, 6, l_snap_restore);
+
+static mp_obj_t l_snap_free(size_t n_args, const mp_obj_t *args) {
+    int k = snap_slot(n_args, args, 0);
+    free(snapbuf[k]);
+    snapbuf[k] = nullptr;
+    snaplen[k] = 0;
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_snap_free_obj, 0, 1, l_snap_free);
 
 static mp_obj_t l_view_xy(mp_obj_t fx_in, mp_obj_t fy_in) {
     need();
@@ -1412,6 +1477,9 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_snapshot), MP_ROM_PTR(&l_snapshot_obj)},
     {MP_ROM_QSTR(MP_QSTR_ink), MP_ROM_PTR(&l_ink_obj)},
     {MP_ROM_QSTR(MP_QSTR_ink_fill), MP_ROM_PTR(&l_ink_fill_obj)},
+    {MP_ROM_QSTR(MP_QSTR_snap_save), MP_ROM_PTR(&l_snap_save_obj)},
+    {MP_ROM_QSTR(MP_QSTR_snap_restore), MP_ROM_PTR(&l_snap_restore_obj)},
+    {MP_ROM_QSTR(MP_QSTR_snap_free), MP_ROM_PTR(&l_snap_free_obj)},
     {MP_ROM_QSTR(MP_QSTR_view_xy), MP_ROM_PTR(&l_view_xy_obj)},
     {MP_ROM_QSTR(MP_QSTR_fb_xy), MP_ROM_PTR(&l_fb_xy_obj)},
     {MP_ROM_QSTR(MP_QSTR_geom), MP_ROM_PTR(&l_geom_obj)},

@@ -139,6 +139,7 @@ M5Paper と共用しないアプリは、1.75 倍の拡大を使わずに、画�
   太さの変わる線として描く（ぼかさないので白黒のまま、次の flush を A2 / DU にできる）。`_lcd.ink_fill` は矩形を塗る。
   `_lcd.view_xy(fx, fy)` は fb のドットをスプライトのドットに（ペンの座標）、`_lcd.fb_xy` はその逆。`_lcd.geom()` は
   (スプライトの幅, 高さ, 論理座標の幅, 高さ)。`_lcd.save_jpg(パス, x, y, w, h, 品質)` はスプライトの矩形を JPEG に書く
+  `_lcd.snap_save(slot=0)`・`snap_restore(x, y, w, h, mode=4, slot=0)`・`snap_free(slot=0)` はスプライト全体の控え（2 つまで）と、その矩形の書き戻し（図形の下書きを消す）
 
 ## 受け取り箱と本
 
