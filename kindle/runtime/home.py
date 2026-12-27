@@ -17,6 +17,8 @@
 #
 # 画面は Oasis の比率に合わせて 720x960（1.75 倍で 1260x1680）。アプリは今までどおり 540x960 で動かす。
 # 並べるアプリは同期アプリが書く installed.json（名前・並び順・Kindle での扱い）から。
+# タイルを長押しすると「隠すものを選ぶ」画面になり、触ったタイルを隠す・出す（端末ごとに sd/config/home.json の hidden に
+# 覚える。同期しても残る）。もう一度長押しするか「おわる」で戻る。「アプリの同期」だけは隠せない。
 # M5Paper のランチャーにある、起動を速くする・メモリを節約する仕掛け（タイルのキャッシュ、待ち時間の先読み、
 # 眠る nap など）は持たない（Kindle はメモリも速さも足りる）。
 import sys
@@ -78,6 +80,8 @@ LINE_GAP = 12
 RC = "/var/tmp/m5k-home.rc"  # run.sh に返す終了コード（75 = 読み直す）
 CHANGED = "/var/tmp/m5k-runtime-changed"  # 同期アプリが、実行環境を新しくしたときに置く
 SAVER_PID = "/var/tmp/m5k-clocksaver/pid"
+HOME_CONF = "/sd/config/home.json"  # {"hidden": [隠すタイルの key, ...]}（端末ごと。同期では消えない）
+LONG_MS = 800  # これだけ押し続けたら長押し
 PIC_PID = "/var/tmp/m5k-picsaver/pid"
 
 
@@ -124,6 +128,38 @@ def load_items():
     items.append({"kind": "sync", "name": "アプリの同期", "icon": ROOT + "/runtime/sync/icon.png"})
     items.append({"kind": "remote", "name": "リモート接続", "icon": None})
     return items
+
+
+def item_key(it):
+    """隠す設定で覚える名前。アプリはアプリの id、ほかは種類（picsaver・remote）。同期は None（隠せない）。"""
+    if it["kind"] == "app":
+        return it["id"]
+    return None if it["kind"] == "sync" else it["kind"]
+
+
+def load_conf():
+    try:
+        with open(HOME_CONF) as f:
+            conf = json.load(f)
+        return conf if isinstance(conf, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_hidden():
+    h = load_conf().get("hidden")
+    return set(h) if isinstance(h, list) else set()
+
+
+def save_hidden(hidden):
+    conf = load_conf()
+    conf["hidden"] = sorted(hidden)
+    try:
+        os.mkdir("/sd/config")
+    except OSError:
+        pass
+    with open(HOME_CONF, "w") as f:
+        json.dump(conf, f)
 
 
 def pid_alive(path):
@@ -194,10 +230,53 @@ def draw_net(x, y, fh, st):
 
 class Home:
     def __init__(self):
-        self.items = load_items()
+        self.all = load_items()
+        self.hidden = load_hidden()
+        self.edit = False  # 隠すものを選んでいる間は True（隠したものも全部並べる）
         self.page = 0
+        self.refresh()
         self.icons = {}  # パス → 中身（何度も読まない）
         self.minute = None  # ヘッダーに出している時刻の「分」（変わったら描き直す）
+
+    def refresh(self):
+        """並べるタイルを決め直す（ページが減ったら最後のページへ）。"""
+        if self.edit:
+            self.items = self.all
+        else:
+            self.items = [it for it in self.all if item_key(it) not in self.hidden]
+        self.page = min(self.page, self.pages() - 1)
+
+    def is_hidden(self, it):
+        return item_key(it) in self.hidden
+
+    def set_edit(self, on):
+        if self.edit == on:
+            return
+        # 今のページの先頭のタイルが、切り替えた後もなるべく同じページに来るようにする
+        first = self.items[self.page * PER_PAGE] if self.page * PER_PAGE < len(self.items) else None
+        self.edit = on
+        self.page = 0
+        self.refresh()
+        if first in self.items:
+            self.page = self.items.index(first) // PER_PAGE
+        elif not on:
+            # 隠したもの（今は出さない）なら、その後ろで最初に出ているもののページへ
+            for it in self.all[self.all.index(first) + 1:] if first in self.all else []:
+                if it in self.items:
+                    self.page = self.items.index(it) // PER_PAGE
+                    break
+        self.page = min(self.page, self.pages() - 1)
+
+    def toggle_hidden(self, it):
+        k = item_key(it)
+        if k is None:
+            return False
+        if k in self.hidden:
+            self.hidden.discard(k)
+        else:
+            self.hidden.add(k)
+        save_hidden(self.hidden)
+        return True
 
     def pages(self):
         return max(1, (len(self.items) + PER_PAGE - 1) // PER_PAGE)
@@ -223,7 +302,8 @@ class Home:
         return self.icons[path]
 
     def draw_header(self, pressed=False):
-        """ヘッダー: 左から時刻・通信（Wi-Fi / LTE とアンテナ）・電池、右端に「Kindle に戻る」。"""
+        """ヘッダー: 左から時刻・通信（Wi-Fi / LTE とアンテナ）・電池、右端に「Kindle に戻る」。
+        隠すものを選んでいる間は、左に説明、右端に「おわる」。"""
         lcd = M5.Lcd
         lcd.fillRect(0, 0, W, HEADER_H - 3, WHITE)
         f = gfx.font(gfx.LARGE)
@@ -233,6 +313,12 @@ class Home:
         y = (HEADER_H - 3 - fh) // 2
         t = now_local()
         self.minute = t[4]
+        if self.edit:
+            bx = self.back_rect()[0]
+            lcd.drawString(gfx.fit("触ると隠す・出す", bx - 40), 20, y)
+            self.draw_back(pressed)
+            lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
+            return
         lcd.drawString("%d:%02d" % (t[3], t[4]), 20, y)
         x = 20 + lcd.textWidth("00:00") + 28
         x = draw_net(x, y, fh, netstat.status_cached())
@@ -254,7 +340,7 @@ class Home:
         f = gfx.font(gfx.LARGE)
         lcd.setFont(f)
         lcd.setTextColor(fg, bg)
-        lcd.drawCenterString("Kindle に戻る", bx + bw // 2, by + (bh - gfx.font_h(f)) // 2)
+        lcd.drawCenterString("おわる" if self.edit else "Kindle に戻る", bx + bw // 2, by + (bh - gfx.font_h(f)) // 2)
 
     def redraw_header(self, pressed=False):
         lcd = M5.Lcd
@@ -276,17 +362,36 @@ class Home:
         lcd.setFont(f)
         fh = gfx.font_h(f)
         lh = fh + LINE_GAP * NAME_FONT // 24
-        state = item_state(it)
+        if self.edit:
+            # 隠すものを選んでいる間は、オン・オフの代わりに「隠す」（黒い札）・「表示」（白い札）を出す。同期は札なし
+            hid = self.is_hidden(it)
+            state = None if item_key(it) is None else hid
+            badge = "隠す" if hid else "表示"
+        else:
+            state = item_state(it)
+            badge = "オン" if state else "オフ"
         lines = gfx.wrap(it["name"], w - 12)
         if state is not None:
-            lines = lines[:1] + ["オン" if state else "オフ"]
+            lines = lines[:1] + [badge]
         elif len(lines) > 2:
             lines = [lines[0], gfx.fit("".join(lines[1:]), w - 12)]
         top = y + (h - ICON - 8 - 2 * lh) // 2  # 名前が 1 行でも 2 行でも、アイコンの高さをそろえる
         ix = x + (w - ICON) // 2
         data = self.icon(it["icon"]) if it["icon"] else None
         drawn = False
-        if data and not inverted:
+        faded = self.edit and self.is_hidden(it)
+        if faded:
+            # 隠すものは、アイコンを描かずに点線の枠だけにする（電子ペーパーでは灰色より見分けやすい）
+            for d in range(0, ICON, 12):
+                for px, py, pw, ph in ((ix + d, top, 6, 3), (ix + d, top + ICON - 3, 6, 3),
+                                       (ix, top + d, 3, 6), (ix + ICON - 3, top + d, 3, 6)):
+                    lcd.fillRect(px, py, pw, ph, fg)
+            lcd.setTextColor(fg, bg)
+            lcd.setTextSize(2)
+            lcd.drawCenterString(it["name"][:1], ix + ICON // 2, top + ICON // 2 - fh)
+            lcd.setTextSize(1)
+            drawn = True
+        if data and not inverted and not drawn:
             try:
                 lcd.drawImage(data, ix, top, 0, 0, 0, 0, ICON / 128)
                 drawn = True
@@ -365,7 +470,7 @@ class Home:
     def hit(self, x, y):
         bx, by, bw, bh = self.back_rect()
         if y < HEADER_H and x >= bx - 20:
-            return ("back", None)
+            return ("done" if self.edit else "back", None)
         if self.pages() > 1 and y >= H - FOOTER_H:
             return ("page", -1 if x < W // 2 else 1)
         if HEADER_H <= y < HEADER_H + self.grid_h():
@@ -459,6 +564,17 @@ def toggle_picsaver(it):
         notice("画像セイバー: %s" % ("オン（%d 枚）" % n if now else "オフ"))
 
 
+def held(ms):
+    """指を ms 離さずにいたら True（離したら、その時点で False）。"""
+    t0 = time.ticks_ms()
+    while M5.Touch.getCount():
+        if time.ticks_diff(time.ticks_ms(), t0) >= ms:
+            return True
+        M5.update()
+        M5.wait_input(30)
+    return False
+
+
 def wait_release():
     while M5.Touch.getCount():
         M5.update()
@@ -519,8 +635,18 @@ def main():
                 home.redraw_header()  # 1 分ごとに時刻・通信・電池を描き直す（スリープの間は描かない）
             continue
         kind, arg = home.hit(M5.Touch.getX(), M5.Touch.getY())
+        if kind == "tile" and held(LONG_MS):
+            # 長押し: 隠すものを選ぶ画面に入る・出る（指を離す前に描き替えて、長押しが効いたと分かるようにする）
+            home.set_edit(not home.edit)
+            home.draw(True)
+            wait_release()
+            continue
         wait_release()
-        if kind == "back":
+        if kind == "done":
+            home.redraw_header(True)
+            home.set_edit(False)
+            home.draw(True)
+        elif kind == "back":
             # 押したことが分かるようボタンを反転し、Kindle のホームが出るまで知らせを出しておく
             # （run.sh が裏方を戻してホームを出すまで数秒かかる）
             home.redraw_header(True)
@@ -530,6 +656,10 @@ def main():
             home.turn(arg)
         elif kind == "tile":
             it = home.items[home.page * PER_PAGE + arg]
+            if home.edit:
+                if home.toggle_hidden(it):
+                    home.redraw_tile(arg)
+                continue
             home.redraw_tile(arg, True)  # 押したことが分かるよう反転する
             if it["kind"] == "remote":
                 toggle(it)
@@ -549,7 +679,9 @@ def main():
                     # ランチャー自身が新しくなったかもしれないので、読み直す（run.sh がもう一度起動する）
                     os.remove(CHANGED)
                     finish(75)
+                page = home.page
                 home = Home()  # アプリが増えた・減った
+                home.page = min(page, home.pages() - 1)
             else:
                 failed = run("%s/apps/%s" % (ROOT, it["id"]), it["name"])
                 wait_awake()
