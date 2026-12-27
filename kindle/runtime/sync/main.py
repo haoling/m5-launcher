@@ -344,6 +344,26 @@ def put_book(fname, text):
     return True
 
 
+def has_pen():
+    """ペン（BTN_TOOL_PEN = 320 を持つ本物の入力。Kindle Scribe の WacomDigitizer）があるか。"""
+    try:
+        with open("/proc/bus/input/devices") as f:
+            blocks = f.read().split("\n\n")
+    except OSError:
+        return False
+    for b in blocks:
+        if "/virtual/" in b:
+            continue
+        for line in b.split("\n"):
+            if line.startswith("B: KEY="):
+                words = line[7:].split()
+                width = 64 if any(len(w) > 8 for w in words) else 32
+                i = 320 // width
+                if i < len(words) and (int(words[-1 - i], 16) >> (320 % width)) & 1:
+                    return True
+    return False
+
+
 def sync_apps(repo):
     tmp = ROOT + "/index.json.part"
     fetch(repo + "apps/index.json", tmp)
@@ -352,7 +372,10 @@ def sync_apps(repo):
     os.remove(tmp)
     if index.get("format") != 1:
         raise OSError("知らない形の一覧です（同期アプリを新しくしてください）")
-    apps = [a for a in index["apps"] if "kindle" in (a.get("devices") or [])]
+    # "kindle": {"needs": "pen"} のアプリ（手書きノート）は、ペンのある Kindle（Scribe）にだけ入れる
+    pen = has_pen()
+    apps = [a for a in index["apps"] if "kindle" in (a.get("devices") or [])
+            and ((a.get("kindle") or {}).get("needs") != "pen" or pen)]
     state = read_json(STATE, {})
     makedirs(ROOT + "/apps")
     keep = {}

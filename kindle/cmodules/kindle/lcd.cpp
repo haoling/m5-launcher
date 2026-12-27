@@ -10,6 +10,7 @@
 // カラーの画面（Colorsoft など、FBInk の has_color_panel）では、スプライトを RGB（24 ビット）で持ち、そのまま出す。
 // 環境変数 M5K_COLOR=0 / 1 で切り替えられる（1 は画面の無い試験で色を見るとき）。
 
+#include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1081,6 +1082,201 @@ static mp_obj_t l_dither(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(l_dither_obj, l_dither);
 
+// --- 手書き（ノートアプリ）: スプライトのドット（回転なし）にじかに描く。字や図形と違い拡大しないので、画面の細かさのまま線が引ける
+//
+// ink(pts, color, mode=4)
+//   pts は int16 の並び（array('h')）で、点ごとに x, y, r4（太さの半径の 4 倍。0.25 ドット刻み）。点を順に丸い端の線でつなぐ
+//   （1 点だけなら丸を打つ）。座標はスプライトの回転なしのドット（view_xy で画面の座標から得る）。
+//   color は 0xRRGGBB。ぼかさない（白か黒だけなら、次の flush を DU / A2 の速い書き換えにできる）。
+//   mode は次の flush の更新モード（3 = DU、4 = A2。ほかに描いたものがあれば、きれいな方になる）。描いた範囲 (x, y, w, h) を返す
+// view_xy(fx, fy) -> (sx, sy) か None    Kindle の画面（fb）のドットを、スプライトの回転なしのドットにする（ペンの座標）
+// fb_xy(sx, sy) -> (fx, fy)               その逆（ペンの向き合わせの的を、fb のどこに出したか）
+// geom() -> (SW, SH, PW, PH)              スプライトの大きさと、論理座標の画面の大きさ
+// ink_fill(x, y, w, h, color, mode=3)     スプライトの回転なしのドットの矩形を塗る
+// save_jpg(path, x, y, w, h, quality=90)  スプライトの回転なしのドットの矩形を JPEG に書く（ノートのページを PC で見る）
+
+namespace {
+
+inline void ink_px(uint8_t *buf, int x, int y, uint32_t c) {
+    if (CB == 1) {
+        buf[(size_t)y * SW + x] = (uint8_t)(((c >> 16 & 0xFF) * 77 + (c >> 8 & 0xFF) * 151 + (c & 0xFF) * 28) >> 8);
+    } else {
+        uint8_t *p = buf + ((size_t)y * SW + x) * 3;
+        p[0] = (uint8_t)(c >> 16);
+        p[1] = (uint8_t)(c >> 8);
+        p[2] = (uint8_t)c;
+    }
+}
+
+// (x0, y0) 半径 r0 から (x1, y1) 半径 r1 までの、太さの変わる線（両端は丸）。描いた範囲を bb に足す
+void ink_seg(uint8_t *buf, float x0, float y0, float r0, float x1, float y1, float r1, uint32_t c, int bb[4]) {
+    float rm = r0 > r1 ? r0 : r1;
+    int bx0 = (int)floorf((x0 < x1 ? x0 : x1) - rm), by0 = (int)floorf((y0 < y1 ? y0 : y1) - rm);
+    int bx1 = (int)ceilf((x0 > x1 ? x0 : x1) + rm), by1 = (int)ceilf((y0 > y1 ? y0 : y1) + rm);
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > SW - 1) bx1 = SW - 1;
+    if (by1 > SH - 1) by1 = SH - 1;
+    if (bx0 > bx1 || by0 > by1) return;
+    float dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
+    for (int y = by0; y <= by1; y++) {
+        float py = y + 0.5f - y0;
+        for (int x = bx0; x <= bx1; x++) {
+            float px = x + 0.5f - x0;
+            float t = l2 > 0 ? (px * dx + py * dy) / l2 : 0;
+            if (t < 0) t = 0;
+            if (t > 1) t = 1;
+            float ex = px - t * dx, ey = py - t * dy, r = r0 + (r1 - r0) * t;
+            if (ex * ex + ey * ey <= r * r) ink_px(buf, x, y, c);
+        }
+    }
+    if (bx0 < bb[0]) bb[0] = bx0;
+    if (by0 < bb[1]) bb[1] = by0;
+    if (bx1 + 1 > bb[2]) bb[2] = bx1 + 1;
+    if (by1 + 1 > bb[3]) bb[3] = by1 + 1;
+}
+
+}  // namespace
+
+static mp_obj_t l_ink(size_t n_args, const mp_obj_t *args) {
+    need();
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(args[0], &b, MP_BUFFER_READ);
+    uint32_t c = color(args[1]);
+    int mode = n_args > 2 ? I(args[2]) : 4;
+    const int16_t *p = (const int16_t *)b.buf;
+    size_t n = b.len / (sizeof(int16_t) * 3);
+    uint8_t *buf = (uint8_t *)sp->getBuffer();
+    int bb[4] = {SW, SH, 0, 0};
+    for (size_t i = 0; i < n; i++) {
+        size_t j = i ? i - 1 : 0;
+        if (i == 0 && n > 1) continue;
+        ink_seg(buf, p[j * 3], p[j * 3 + 1], p[j * 3 + 2] / 4.0f, p[i * 3], p[i * 3 + 1], p[i * 3 + 2] / 4.0f, c, bb);
+    }
+    if (bb[0] < bb[2] && bb[1] < bb[3]) {
+        if (bb[0] < dx0) dx0 = bb[0];
+        if (bb[1] < dy0) dy0 = bb[1];
+        if (bb[2] > dx1) dx1 = bb[2];
+        if (bb[3] > dy1) dy1 = bb[3];
+        if (!pending_mode || mode < pending_mode) pending_mode = mode;
+    }
+    mp_obj_t t[4] = {mp_obj_new_int(bb[0]), mp_obj_new_int(bb[1]), mp_obj_new_int(bb[2] > bb[0] ? bb[2] - bb[0] : 0),
+                     mp_obj_new_int(bb[3] > bb[1] ? bb[3] - bb[1] : 0)};
+    return mp_obj_new_tuple(4, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_ink_obj, 2, 3, l_ink);
+
+// ink_fill(x, y, w, h, color, mode=3): スプライトの回転なしのドットの矩形を塗る（ノートのページの描き直し）
+static mp_obj_t l_ink_fill(size_t n_args, const mp_obj_t *args) {
+    need();
+    int x = I(args[0]), y = I(args[1]), w = I(args[2]), h = I(args[3]);
+    uint32_t c = color(args[4]);
+    int mode = n_args > 5 ? I(args[5]) : 3;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SW) w = SW - x;
+    if (y + h > SH) h = SH - y;
+    if (w <= 0 || h <= 0) return mp_const_none;
+    uint8_t *buf = (uint8_t *)sp->getBuffer();
+    for (int j = y; j < y + h; j++) {
+        for (int i = x; i < x + w; i++) ink_px(buf, i, j, c);
+    }
+    if (x < dx0) dx0 = x;
+    if (y < dy0) dy0 = y;
+    if (x + w > dx1) dx1 = x + w;
+    if (y + h > dy1) dy1 = y + h;
+    if (!pending_mode || mode < pending_mode) pending_mode = mode;
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_ink_fill_obj, 5, 6, l_ink_fill);
+
+static mp_obj_t l_view_xy(mp_obj_t fx_in, mp_obj_t fy_in) {
+    need();
+    int fx = I(fx_in), fy = I(fy_in);
+    if (rot90) {
+        int u = fb_h - 1 - fy;
+        fy = fx;
+        fx = u;
+    }
+    if (flip) {
+        fx = vw - 1 - fx;
+        fy = vh - 1 - fy;
+    }
+    fx -= out_x;
+    if (fx < 0 || fx >= SW || fy < 0 || fy >= SH) return mp_const_none;
+    mp_obj_t t[2] = {mp_obj_new_int(fx), mp_obj_new_int(fy)};
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(l_view_xy_obj, l_view_xy);
+
+static mp_obj_t l_fb_xy(mp_obj_t sx_in, mp_obj_t sy_in) {
+    need();
+    int u = I(sx_in) + out_x, v = I(sy_in);
+    if (flip) {
+        u = vw - 1 - u;
+        v = vh - 1 - v;
+    }
+    int fx = u, fy = v;
+    if (rot90) {
+        fx = v;
+        fy = fb_h - 1 - u;
+    }
+    mp_obj_t t[2] = {mp_obj_new_int(fx), mp_obj_new_int(fy)};
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(l_fb_xy_obj, l_fb_xy);
+
+static mp_obj_t l_geom(void) {
+    need();
+    mp_obj_t t[4] = {mp_obj_new_int(SW), mp_obj_new_int(SH), mp_obj_new_int(PW), mp_obj_new_int(PH)};
+    return mp_obj_new_tuple(4, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(l_geom_obj, l_geom);
+
+static mp_obj_t l_save_jpg(size_t n_args, const mp_obj_t *args) {
+    need();
+    const char *path = mp_obj_str_get_str(args[0]);
+    int x = I(args[1]), y = I(args[2]), w = I(args[3]), h = I(args[4]);
+    int q = n_args > 5 ? I(args[5]) : 90;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SW) w = SW - x;
+    if (y + h > SH) h = SH - y;
+    if (w <= 0 || h <= 0) mp_raise_ValueError(MP_ERROR_TEXT("empty rect"));
+    FILE *volatile fp = fopen(path, "wb");
+    if (!fp) mp_raise_OSError(errno);
+    jpeg_compress_struct cinfo;
+    JErr jerr;
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jerr_exit;
+    jerr.pub.output_message = jerr_out;
+    if (setjmp(jerr.jb)) {
+        jpeg_destroy_compress(&cinfo);
+        fclose(fp);
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("jpeg write failed"));
+    }
+    jpeg_create_compress(&cinfo);
+    jpeg_stdio_dest(&cinfo, fp);
+    cinfo.image_width = w;
+    cinfo.image_height = h;
+    cinfo.input_components = CB;
+    cinfo.in_color_space = CB == 3 ? JCS_RGB : JCS_GRAYSCALE;
+    jpeg_set_defaults(&cinfo);
+    jpeg_set_quality(&cinfo, q, TRUE);
+    jpeg_start_compress(&cinfo, TRUE);
+    const uint8_t *src = (const uint8_t *)sp->getBuffer();
+    while (cinfo.next_scanline < cinfo.image_height) {
+        JSAMPROW row = (JSAMPROW)(src + ((size_t)(y + cinfo.next_scanline) * SW + x) * CB);
+        jpeg_write_scanlines(&cinfo, &row, 1);
+    }
+    jpeg_finish_compress(&cinfo);
+    jpeg_destroy_compress(&cinfo);
+    int rc = fclose(fp);
+    if (rc != 0) mp_raise_OSError(errno);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_save_jpg_obj, 5, 6, l_save_jpg);
+
 // snapshot() -> (w, h, bytes): スプライトの中身（回転なし、8 ビット。カラーの画面では RGB の 24 ビット）。試験で画面を画像にするのに使う
 static mp_obj_t l_snapshot(void) {
     need();
@@ -1214,6 +1410,12 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_draw_image), MP_ROM_PTR(&l_draw_image_obj)},
     {MP_ROM_QSTR(MP_QSTR_draw_qr), MP_ROM_PTR(&l_draw_qr_obj)},
     {MP_ROM_QSTR(MP_QSTR_snapshot), MP_ROM_PTR(&l_snapshot_obj)},
+    {MP_ROM_QSTR(MP_QSTR_ink), MP_ROM_PTR(&l_ink_obj)},
+    {MP_ROM_QSTR(MP_QSTR_ink_fill), MP_ROM_PTR(&l_ink_fill_obj)},
+    {MP_ROM_QSTR(MP_QSTR_view_xy), MP_ROM_PTR(&l_view_xy_obj)},
+    {MP_ROM_QSTR(MP_QSTR_fb_xy), MP_ROM_PTR(&l_fb_xy_obj)},
+    {MP_ROM_QSTR(MP_QSTR_geom), MP_ROM_PTR(&l_geom_obj)},
+    {MP_ROM_QSTR(MP_QSTR_save_jpg), MP_ROM_PTR(&l_save_jpg_obj)},
     {MP_ROM_QSTR(MP_QSTR_is_color), MP_ROM_PTR(&l_is_color_obj)},
     {MP_ROM_QSTR(MP_QSTR_jpg_load), MP_ROM_PTR(&l_jpg_load_obj)},
     {MP_ROM_QSTR(MP_QSTR_jpg_has), MP_ROM_PTR(&l_jpg_has_obj)},
