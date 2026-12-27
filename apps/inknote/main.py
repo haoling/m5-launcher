@@ -458,11 +458,25 @@ class Note:
         self.poly_box = None
         self.sel = None  # 選んでいる線: {"idx": [番号], "box": (x0, y0, x1, y1), "drawn": 枠の下書きの範囲}
         self.drag = None
-        mkdirs(NOTE_DIR)
-        self.pages = self.list_pages()
-        self.cur = min(int(self.conf.get("page", 0)), max(0, len(self.pages) - 1))
-        if not self.pages:
-            self.pages = [1]
+        # ほかのアプリ（付箋ボード）から 1 ページだけ開くとき: inknote.json の "open": {"path": ".ink のパス"}。
+        # 読んだら取り除く。ページ送り・このページを消す・PC 用の画像は出さず、[終了] で戻る
+        self.single = None
+        op = self.conf.pop("open", None)
+        if op is not None:
+            save_conf(self.conf)
+            if isinstance(op, dict) and op.get("path"):
+                self.single = op["path"]
+        if self.single:
+            d = self.single.rsplit("/", 1)[0]
+            if d:
+                mkdirs(d)
+            self.pages, self.cur = [0], 0
+        else:
+            mkdirs(NOTE_DIR)
+            self.pages = self.list_pages()
+            self.cur = min(int(self.conf.get("page", 0)), max(0, len(self.pages) - 1))
+            if not self.pages:
+                self.pages = [1]
         self.page = None
         self.undo = []
         path = find_pen()
@@ -488,6 +502,8 @@ class Note:
         return nums
 
     def page_path(self, i):
+        if self.single:
+            return self.single
         return "%s/%03d.ink" % (NOTE_DIR, self.pages[i])
 
     def open_page(self, i):
@@ -501,13 +517,14 @@ class Note:
         self.cur = i
         self.page = Page(self.page_path(i), self.SW, self.SH)
         self.undo = []
-        self.conf["page"] = i
-        save_conf(self.conf)
+        if not self.single:
+            self.conf["page"] = i
+            save_conf(self.conf)
         self.draw_all(flash=True)
 
     def leave_page(self):
         p = self.page
-        if p is not None and p.dirty_jpg and p.strokes:
+        if p is not None and p.dirty_jpg and p.strokes and not self.single:
             try:
                 _lcd.save_jpg(sd_path(p.jpg()), 0, self.top, self.SW, self.SH - self.top, 85)
             except (OSError, AttributeError) as e:
@@ -591,17 +608,18 @@ class Note:
 
         x = gap
         btn(x, "終了", "quit")
-        x += bw + gap
-        btn(x, "◀", "prev")
-        x += bw + gap
-        n = len(self.pages)
-        last = self.cur == n - 1
-        label = "%d / %d" % (self.cur + 1, n)
-        lcd.setTextColor(BLACK, WHITE)
-        lw = bw + 30
-        lcd.drawCenterString(label, x + lw // 2, by + (bh - 24) // 2)
-        x += lw + gap
-        btn(x, "＋" if last else "▶", "next")
+        if not self.single:
+            x += bw + gap
+            btn(x, "◀", "prev")
+            x += bw + gap
+            n = len(self.pages)
+            last = self.cur == n - 1
+            label = "%d / %d" % (self.cur + 1, n)
+            lcd.setTextColor(BLACK, WHITE)
+            lw = bw + 30
+            lcd.drawCenterString(label, x + lw // 2, by + (bh - 24) // 2)
+            x += lw + gap
+            btn(x, "＋" if last else "▶", "next")
         right = [("操作" if self.sel else "≡", "menu", False), ("戻す", "undo", False),
                  ("削除", "delsel", False) if self.sel and not self.sel_locked() else ("消", "eraser", self.eraser),
                  (self.tool_label(), "tools", False)]
@@ -1372,6 +1390,8 @@ class Note:
             self.sel_clear()
         if key == "quit":
             raise SystemExit(0)
+        if self.single and key in ("prev", "next"):
+            return
         if key == "prev":
             if self.cur > 0:
                 self.open_page(self.cur - 1)
@@ -1418,6 +1438,8 @@ class Note:
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
                  ("help", "PC で見るには"),
                  ("close", "閉じる")]
+        if self.single:
+            items = [it for it in items if it[0] not in ("delete", "help")]
         x, w, ih = 60, self.W - 120, 84
         y0 = self.BAR + 20
         lcd.startWrite()
