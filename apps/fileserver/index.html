@@ -9,6 +9,7 @@
   body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #222; }
   header { background: #2d3e50; color: #fff; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   header h1 { font-size: 18px; margin: 0; flex: 1; }
+  header a { color: #fff; }
   #free { font-size: 13px; opacity: .85; }
   main { max-width: 960px; margin: 0 auto; padding: 12px; }
   #crumbs { margin: 4px 0 10px; font-size: 15px; word-break: break-all; }
@@ -55,6 +56,7 @@
 <body>
 <header>
   <h1>microSD ファイルサーバー</h1>
+  <a id="inkLink" href="/web/inkedit.html" hidden>手書きノートを開く</a>
   <span id="free"></span>
 </header>
 <main>
@@ -203,7 +205,12 @@ async function load() {
     const full = join(cwd, it.name);
     const tr = el("tr");
     const tdName = el("td", { class: "name" });
-    if (it.dir) {
+    if (it.dir && cwd === "/notes") {
+      // 手書きノートの文書は、PC で書き込める画面で開ける（アプリ同期で入った web/ の画面）
+      tdName.appendChild(el("a", { href: hashOf(full) }, "📁 " + it.name));
+      tdName.appendChild(document.createTextNode(" "));
+      tdName.appendChild(el("a", { class: "btn", href: "/web/inkedit.html?" + q({ doc: it.name }) }, "手書きで開く"));
+    } else if (it.dir) {
       tdName.appendChild(el("a", { href: hashOf(full) }, "📁 " + it.name));
     } else {
       tdName.appendChild(el("a", { href: "/dl?" + q({ path: full, inline: 1 }), target: "_blank" }, "📄 " + it.name));
@@ -782,6 +789,8 @@ function fromHash() {
 }
 window.addEventListener("hashchange", fromHash);
 fromHash();
+// Kindle なら、手書きノートの編集画面への入り口を出す
+fetch("/api/info").then((r) => r.json()).then((d) => { if (d.device === "kindle") $("inkLink").hidden = false; }).catch(() => {});
 </script>
 </body>
 </html>
