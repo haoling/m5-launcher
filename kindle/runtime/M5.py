@@ -560,13 +560,16 @@ def begin():
     # なめらかな字（noto-<大きさ>.vlw）は runtime/ の隣の fonts/ に置く（同期アプリが取ってくる）
     fdir = os.getenv("M5K_FONTS") or (__file__.rsplit("/", 2)[0] + "/fonts" if __file__.count("/") >= 2 else "../fonts")
     _lcd.set_font_dir(fdir)
-    # 縦書き用の字（noto-<大きさ>v.vlw）があれば、M5.Lcd.FONTS.VerticalJA12 / 16 / 24 として見せる（リーダーの縦書き）
+    # 縦書き用の字（noto-<大きさ>v.vlw）があれば、M5.Lcd.FONTS.VerticalJA12 / 16 / 24 として見せる（リーダーの縦書き）。
+    # ちょうどの大きさが無くても（Scribe は 24 ドットが 62 ドットになる）、配っている 42 ドットを伸び縮みさせて描ける
     for px in (12, 16, 24):
-        try:
-            os.stat("%s/noto-%dv.vlw" % (fdir, (px * out_h * 2 + 960) // 1920))
-            setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
-        except OSError:
-            pass
+        for size in ((px * out_h * 2 + 960) // 1920, 42):
+            try:
+                os.stat("%s/noto-%dv.vlw" % (fdir, size))
+                setattr(_Fonts, "VerticalJA%d" % px, 2000 + px)
+                break
+            except OSError:
+                pass
     # 明朝（serif-42）と太字（noto-42b・serif-42b）があれば、SerifJA24・BoldJA24・SerifBoldJA24 として見せる。
     # 縦書き用（ファイル名の最後が v）は Vertical～（マンガアプリの小説）
     for name, f, n in (("SerifJA24", "serif-42", 6024), ("VerticalSerifJA24", "serif-42v", 8024),
