@@ -50,7 +50,12 @@ int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
 int out_x = 0;  // 左の余白
 bool flip = false;  // Kindle をさかさまに持っている（画面に出すときに 180 度回す）
 int fb_w = 0, fb_h = 0;
+// 画面（fb）が横長の機種（Kindle Scribe は回転 0 で横向き）では、縦長の画面があるつもりで描き、出すときに 90 度回す。
+// 縦長のつもりの画面（vw x vh）の (u, v) は、fb の (x = v, y = fb_h - 1 - u)（縦に持つと、画面の上が持った手の上になる）
+bool rot90 = false;
+int vw = 0, vh = 0;
 uint8_t *outbuf = nullptr;
+uint8_t *rotbuf = nullptr;  // 90 度回した後の並び（rot90 のときだけ）
 int CB = 1;  // スプライトの 1 ドットのバイト数（1 = グレー、3 = RGB。カラーの画面だけ 3）
 
 // カラーの画面か（FBInk の has_color_panel。M5K_COLOR で上書き）
@@ -294,11 +299,15 @@ void fill_l(int x, int y, int w, int h, uint32_t c) {
 
 extern "C" {
 
-// init(fb_w, fb_h[, pw, ph]) -> (out_x, out_w, out_h): Kindle の画面の大きさから拡大率を決め、スプライトを作る。
-// pw, ph はアプリから見た画面の大きさ（論理座標、縦向き）。既定は 540x960
+// init(fb_w, fb_h[, pw, ph[, rot90]]) -> (out_x, out_w, out_h): Kindle の画面の大きさから拡大率を決め、スプライトを作る。
+// pw, ph はアプリから見た画面の大きさ（論理座標、縦向き）。既定は 540x960。
+// rot90 が真なら、横長の fb を縦に持って使う（縦長の fb_h x fb_w の画面として描き、出すときに回す）
 static mp_obj_t l_init(size_t n_args, const mp_obj_t *args) {
     fb_w = I(args[0]);
     fb_h = I(args[1]);
+    if (n_args > 4) rot90 = mp_obj_is_true(args[4]);
+    vw = rot90 ? fb_h : fb_w;
+    vh = rot90 ? fb_w : fb_h;
     if (n_args > 3) {
         int pw = I(args[2]), ph = I(args[3]);
         if (pw > 0 && ph > 0 && (pw != PW || ph != PH)) {
@@ -309,12 +318,12 @@ static mp_obj_t l_init(size_t n_args, const mp_obj_t *args) {
     }
     // 縦横比を保って画面に収める（Oasis 1264x1680 なら高さで決まり 945x1680、左右に 159 の余白）
     int ow, oh;
-    if ((long)fb_w * PH >= (long)fb_h * PW) {
-        oh = fb_h;
-        ow = (int)((long)PW * fb_h / PH);
+    if ((long)vw * PH >= (long)vh * PW) {
+        oh = vh;
+        ow = (int)((long)PW * vh / PH);
     } else {
-        ow = fb_w;
-        oh = (int)((long)PH * fb_w / PW);
+        ow = vw;
+        oh = (int)((long)PH * vw / PW);
     }
     int cb = want_color() ? 3 : 1;
     if (!sp || ow != SW || oh != SH || cb != CB) {
@@ -335,15 +344,17 @@ static mp_obj_t l_init(size_t n_args, const mp_obj_t *args) {
         sp->setTextWrap(false);
         apply_font();
     }
-    out_x = (fb_w - SW) / 2;
+    out_x = (vw - SW) / 2;
     delete[] outbuf;
     outbuf = new uint8_t[(size_t)SW * SH * CB];
+    delete[] rotbuf;
+    rotbuf = rot90 ? new uint8_t[(size_t)SW * SH * CB] : nullptr;
     clear_dirty();
     mark_all();
     mp_obj_t t[3] = {mp_obj_new_int(out_x), mp_obj_new_int(SW), mp_obj_new_int(SH)};
     return mp_obj_new_tuple(3, t);
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_init_obj, 2, 4, l_init);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_init_obj, 2, 5, l_init);
 
 // set_font_dir(path): なめらかな字（noto-<大きさ>.vlw）の置き場
 static mp_obj_t l_set_font_dir(mp_obj_t p) {
@@ -406,15 +417,34 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
         }
     }
     // 画面の上の位置（さかさまなら、画面全体で 180 度回した所）
-    int px = flip ? fb_w - (out_x + dx1) : out_x + dx0;
-    int py = flip ? fb_h - dy1 : dy0;
+    int px = flip ? vw - (out_x + dx1) : out_x + dx0;
+    int py = flip ? vh - dy1 : dy0;
+    const uint8_t *out = outbuf;
+    int bw = ow, bh = oh;
+    if (rot90) {
+        // 縦長のつもりの (px + i, py + j) → fb の (py + j, fb_h - 1 - px - i)。幅 oh・高さ ow の長方形になる
+        for (int i = 0; i < ow; i++) {
+            uint8_t *drow = rotbuf + (size_t)(ow - 1 - i) * oh * CB;
+            for (int j = 0; j < oh; j++) {
+                const uint8_t *sp8 = outbuf + ((size_t)j * ow + i) * CB;
+                uint8_t *d = drow + (size_t)j * CB;
+                for (int k = 0; k < CB; k++) d[k] = sp8[k];
+            }
+        }
+        out = rotbuf;
+        bw = oh;
+        bh = ow;
+        int nx = py, ny = fb_h - px - ow;
+        px = nx;
+        py = ny;
+    }
     if ((mode == 3 || mode == 4) && gray) {
         mode = 2;
     }
     FBInkConfig c = *kindle_fbcfg();
     c.no_refresh = true;
     c.ignore_alpha = true;
-    int rc = fbink_print_raw_data(fd, outbuf, ow, oh, (size_t)ow * oh * CB, (short)px, (short)py, &c);
+    int rc = fbink_print_raw_data(fd, out, bw, bh, (size_t)bw * bh * CB, (short)px, (short)py, &c);
     if (rc < 0) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_print_raw_data failed (%d)"), rc);
     }
@@ -426,7 +456,7 @@ static mp_obj_t l_flush(size_t n_args, const mp_obj_t *args) {
         c.wfm_mode = WFM_GCC16;
         c.is_flashing = true;
     }
-    rc = fbink_refresh(fd, (uint32_t)py, (uint32_t)px, (uint32_t)ow, (uint32_t)oh, &c);
+    rc = fbink_refresh(fd, (uint32_t)py, (uint32_t)px, (uint32_t)bw, (uint32_t)bh, &c);
     if (rc < 0) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("fbink_refresh failed (%d)"), rc);
     }
@@ -439,9 +469,15 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_flush_obj, 0, 1, l_flush);
 static mp_obj_t l_touch_xy(mp_obj_t fx_in, mp_obj_t fy_in) {
     need();
     int fx = I(fx_in), fy = I(fy_in);
+    if (rot90) {
+        // fb の (x, y) → 縦長のつもりの (u = fb_h - 1 - y, v = x)
+        int u = fb_h - 1 - fy;
+        fy = fx;
+        fx = u;
+    }
     if (flip) {
-        fx = fb_w - 1 - fx;
-        fy = fb_h - 1 - fy;
+        fx = vw - 1 - fx;
+        fy = vh - 1 - fy;
     }
     fx -= out_x;
     if (fx < 0 || fx >= SW || fy < 0 || fy >= SH) return mp_const_none;
