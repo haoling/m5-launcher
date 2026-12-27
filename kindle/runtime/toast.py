@@ -12,16 +12,6 @@ import kindle  # noqa: E402
 import M5  # noqa: E402
 
 
-def fb_geom():
-    w, h = kindle.fb_open()
-    try:
-        with open("/sys/class/graphics/fb0/stride") as f:
-            stride = int(f.read())
-    except (OSError, ValueError):
-        stride = w
-    return w, h, stride
-
-
 def main():
     text = sys.argv[1] if len(sys.argv) > 1 else ""
     secs = float(sys.argv[2]) if len(sys.argv) > 2 else 2.5
@@ -32,11 +22,8 @@ def main():
     saved = None
     if not M5.SIM:
         try:
-            w, h, stride = fb_geom()
-            y0 = max(0, int(h * (H - 90) / H) - 4)
-            with open("/dev/fb0", "rb") as f:
-                f.seek(y0 * stride)
-                saved = (y0, f.read((h - y0) * stride))
+            w, h = kindle.fb_open()
+            saved = M5.fb_save_bottom(max(0, int(h * (H - 90) / H) - 4))
         except OSError as e:
             print("toast: %s" % e)
     lcd.startWrite()
@@ -50,13 +37,7 @@ def main():
     kindle.fb_wait()
     if saved:
         time.sleep(secs)
-        y0, data = saved
-        w, h, stride = fb_geom()
-        with open("/dev/fb0", "r+b") as f:
-            f.seek(y0 * stride)
-            f.write(data)
-        kindle.fb_refresh(0, y0, w, h - y0, "gc16")
-        kindle.fb_wait()
+        M5.fb_restore_bottom(saved)
 
 
 main()

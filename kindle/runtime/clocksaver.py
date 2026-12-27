@@ -133,34 +133,14 @@ def clear_margins():
     kindle.fb_refresh(w - side, 0, side, h, "gc16")
 
 
-def _fb_geom():
-    w, h = kindle.fb_open()
-    try:
-        with _open("/sys/class/graphics/fb0/stride") as f:
-            stride = int(f.read())
-    except (OSError, ValueError):
-        stride = w
-    return w, h, stride
-
-
 def _save_rows(frac):
-    """画面（/dev/fb0）の、高さの frac から下の行をそのまま読んでおく。"""
-    w, h, stride = _fb_geom()
-    y0 = max(0, int(h * frac) - 4)
-    with _open("/dev/fb0", "rb") as f:
-        f.seek(y0 * stride)
-        data = f.read((h - y0) * stride)
-    return y0, data
+    """画面の、高さの frac から下をそのまま読んでおく（縦に持って使う Scribe も M5.fb_save_bottom が扱う）。"""
+    w, h = kindle.fb_open()
+    return M5.fb_save_bottom(max(0, int(h * frac) - 4))
 
 
 def _restore_rows(saved):
-    y0, data = saved
-    w, h, stride = _fb_geom()
-    with _open("/dev/fb0", "r+b") as f:
-        f.seek(y0 * stride)
-        f.write(data)
-    kindle.fb_refresh(0, y0, w, h - y0, "gc16")
-    kindle.fb_wait()
+    M5.fb_restore_bottom(saved)
 
 
 class Saver:
