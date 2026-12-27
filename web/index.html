@@ -69,7 +69,16 @@
           <li>Kindle を Wi-Fi につなぎ、本棚の「M5 ランチャーを入れる」を開く。実行環境とアプリが入り、本棚に「M5 ランチャー」が置かれる</li>
         </ol>
         <p class="muted">「M5 ランチャーを入れる」は消してかまいません。2 回目からはランチャーの「アプリの同期」で最新になります。SSH が使えるなら <code>curl -fsSL -o /tmp/install.sh https://haoling.github.io/m5-launcher/kindle/install.sh &amp;&amp; sh /tmp/install.sh</code> でも入れられます（<code>| sh</code> でパイプすると止まります）。</p>
-        <p class="muted">外から SSH で入る「リモート接続」は、トンネルのトークンを <code>remote.token</code>、公開鍵を <code>authorized_keys</code> という名前のファイルにして、受け取り箱アプリへ送ってからオンにします。</p>
+        <h4>外から SSH で入る（リモート接続）</h4>
+        <p>Kindle から Cloudflare Tunnel を張り、会社などの別の Wi-Fi からでも SSH で入れるようにします。トンネルのトークンと SSH の公開鍵を、どちらも受け取り箱で送ります。</p>
+        <ol>
+          <li>Kindle のランチャーで「受け取り箱」を開き、画面の QR コードか端末 ID で、<a href="send.html">端末へ送る</a>のページに Kindle を追加する</li>
+          <li>トークンのファイルを作る: Cloudflare の Zero Trust ダッシュボードの「Networks → Tunnels」で Kindle 用のトンネル（ingress は <code>ssh://127.0.0.1:22</code>）を開き、インストール用のコマンドに出ている <code>eyJ</code> で始まる長い文字列だけを、<code>remote.token</code> という名前のファイルに 1 行で書く</li>
+          <li>鍵のファイルを作る: SSH で入るときに使う鍵の公開鍵（たとえば <code>~/.ssh/id_ed25519.pub</code> の中身、<code>ssh-ed25519 AAAA…</code> の 1 行）を、<code>authorized_keys</code> という名前のファイルに書く。鍵がいくつかあれば 1 行に 1 つ</li>
+          <li><a href="send.html">端末へ送る</a>で、入れる先を「<code>/books/</code>」のまま（フォルダを付けずに）2 つのファイルを送り、Kindle の受け取り箱で受け取る</li>
+          <li>ランチャーの「リモート接続」を触ってオンにする。届いた 2 つのファイルはこのとき設定に移され、<code>/books/</code> からは消える（初回は cloudflared を落とすので数分かかる）</li>
+        </ol>
+        <p class="muted">ファイル名に <code>.txt</code> を付けないでください（Windows のメモ帳で保存するときは「ファイルの種類」を「すべてのファイル」に）。鍵だけで入れます（パスワードは使えません）。ユーザーは <code>root</code>、<code>scp</code> は <code>scp -O</code> で使えます。鍵を足したいときは、同じように <code>authorized_keys</code> を送ってオンにし直せば、まだ無い行だけ足されます。オンの間はスリープしません。3 時間たつと自分でオフになります。</p>
       </div>
     </details>
   </section>
