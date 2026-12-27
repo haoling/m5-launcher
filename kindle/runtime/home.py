@@ -17,8 +17,9 @@
 #
 # 画面は Oasis の比率に合わせて 720x960（1.75 倍で 1260x1680）。アプリは今までどおり 540x960 で動かす。
 # 並べるアプリは同期アプリが書く installed.json（名前・並び順・Kindle での扱い）から。
-# タイルを長押しすると「隠すものを選ぶ」画面になり、触ったタイルを隠す・出す（端末ごとに sd/config/home.json の hidden に
-# 覚える。同期しても残る）。もう一度長押しするか「おわる」で戻る。「アプリの同期」だけは隠せない。
+# 並び順と非表示は M5Paper のランチャーと同じ sd/config/apps.json（{"apps": [{"id", "name", "hidden"}, ...]}）。
+# タイルを長押しすると「隠すものを選ぶ」画面になり、触ったタイルを隠す・出す（apps.json の hidden を書き換える。
+# 同期しても残る）。もう一度長押しするか「おわる」で戻る。「アプリの同期」だけは隠せない（apps.json で隠しても出す）。
 # M5Paper のランチャーにある、起動を速くする・メモリを節約する仕掛け（タイルのキャッシュ、待ち時間の先読み、
 # 眠る nap など）は持たない（Kindle はメモリも速さも足りる）。
 import sys
@@ -80,7 +81,7 @@ LINE_GAP = 12
 RC = "/var/tmp/m5k-home.rc"  # run.sh に返す終了コード（75 = 読み直す）
 CHANGED = "/var/tmp/m5k-runtime-changed"  # 同期アプリが、実行環境を新しくしたときに置く
 SAVER_PID = "/var/tmp/m5k-clocksaver/pid"
-HOME_CONF = "/sd/config/home.json"  # {"hidden": [隠すタイルの key, ...]}（端末ごと。同期では消えない）
+LAYOUT_FILE = "/sd/config/apps.json"  # 並び順と非表示（M5Paper と同じ形。端末ごと。同期では消えない）
 LONG_MS = 800  # これだけ押し続けたら長押し
 PIC_PID = "/var/tmp/m5k-picsaver/pid"
 
@@ -110,10 +111,10 @@ def load_items():
     for aid, a in state.items():
         if not exists("%s/apps/%s/main.py" % (ROOT, aid)):
             continue
-        apps.append((a.get("order", 100), a.get("name") or aid, aid, a.get("kindle") or {}))
+        apps.append((a.get("order", 100), a.get("name") or aid, aid, a.get("kindle") or {}, a.get("hidden") is True))
     apps.sort()
     items = []
-    for _order, name, aid, k in apps:
+    for _order, name, aid, k, a_hidden in apps:
         icon = "%s/apps/%s/icon.png" % (ROOT, aid)
         if k.get("run") == "clocksaver":
             # 時計は 1 枚。開くとスリープ画面の時計（時計セイバー）の設定画面（Kindle では時計の main.py）で、
@@ -122,7 +123,7 @@ def load_items():
             # 画像セイバー（スリープ画面に画像をランダムに出す。時計セイバーと排他）は時計の隣に置く
             items.append({"kind": "picsaver", "name": "画像セイバー", "icon": None})
         else:
-            items.append({"kind": "app", "id": aid, "name": name, "icon": icon})
+            items.append({"kind": "app", "id": aid, "name": name, "icon": icon, "hidden": a_hidden})
     if not any(it["kind"] == "picsaver" for it in items):
         items.append({"kind": "picsaver", "name": "画像セイバー", "icon": None})
     items.append({"kind": "sync", "name": "アプリの同期", "icon": ROOT + "/runtime/sync/icon.png"})
@@ -131,35 +132,88 @@ def load_items():
 
 
 def item_key(it):
-    """隠す設定で覚える名前。アプリはアプリの id、ほかは種類（picsaver・remote）。同期は None（隠せない）。"""
-    if it["kind"] == "app":
-        return it["id"]
-    return None if it["kind"] == "sync" else it["kind"]
+    """apps.json での id。アプリはアプリの id、ほかは種類（picsaver・remote・sync）。"""
+    return it["id"] if it["kind"] == "app" else it["kind"]
 
 
-def load_conf():
+def can_hide(it):
+    return it["kind"] != "sync"  # 同期を隠すと、新しいアプリも入れられなくなる
+
+
+# M5Paper のランチャー（device/launcher/core.py）と同じ決まり:
+# - 配列の順に並べる。"hidden": true のものは出さない
+# - 配列に無いもの（新しく入ったアプリなど）は、今の並び（installed.json の order）の順で後ろに足し、ファイルを書き直す。
+#   app.json に "hidden": true があるアプリは、足すときに隠す
+# - 配列にあって今は無いものは、設定を残したまま飛ばす
+# - 要素は "sync" のような文字列だけでもよい。"name" は人が読むためのもの
+
+
+def load_layout():
     try:
-        with open(HOME_CONF) as f:
+        with open(LAYOUT_FILE) as f:
             conf = json.load(f)
-        return conf if isinstance(conf, dict) else {}
     except (OSError, ValueError):
-        return {}
+        return None
+    items = conf.get("apps") if isinstance(conf, dict) else conf
+    if not isinstance(items, list):
+        return None
+    result, seen = [], set()
+    for it in items:
+        if isinstance(it, str):
+            it = {"id": it}
+        if not isinstance(it, dict) or not isinstance(it.get("id"), str) or it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        result.append(it)
+    return result
 
 
-def load_hidden():
-    h = load_conf().get("hidden")
-    return set(h) if isinstance(h, list) else set()
+def entry_json(it):
+    # id・name・hidden の順に並べる（M5Paper と同じ書き方）
+    parts = ['"id": ' + json.dumps(it["id"])]
+    if "name" in it:
+        parts.append('"name": ' + json.dumps(it["name"]))
+    parts.append('"hidden": ' + ("true" if it.get("hidden") else "false"))
+    for k in sorted(it):
+        if k not in ("id", "name", "hidden"):
+            parts.append(json.dumps(k) + ": " + json.dumps(it[k]))
+    return "{" + ", ".join(parts) + "}"
 
 
-def save_hidden(hidden):
-    conf = load_conf()
-    conf["hidden"] = sorted(hidden)
+def save_layout(layout):
     try:
         os.mkdir("/sd/config")
     except OSError:
         pass
-    with open(HOME_CONF, "w") as f:
-        json.dump(conf, f)
+    text = '{\n  "apps": [\n    ' + ",\n    ".join(entry_json(it) for it in layout) + "\n  ]\n}\n"
+    try:
+        with open(LAYOUT_FILE, "w") as f:
+            f.write(text)
+    except OSError as e:
+        print("home: cannot write", LAYOUT_FILE, e)
+
+
+def apply_layout(items):
+    """items（installed.json の順）を apps.json の順に並べ替える。(並べたもの, apps.json の中身) を返す。
+    隠すものも含めて返す（隠すかは apps.json の hidden）。"""
+    layout = load_layout()
+    changed = layout is None
+    layout = layout or []
+    by_id = {item_key(it): it for it in items}
+    listed = set()
+    for e in layout:
+        listed.add(e["id"])
+        it = by_id.get(e["id"])
+        if it is not None and e.get("name") != it["name"]:
+            e["name"] = it["name"]  # 名前だけの違いでは書き直さない
+    for it in items:
+        if item_key(it) not in listed:
+            layout.append({"id": item_key(it), "name": it["name"], "hidden": it.get("hidden") is True})
+            changed = True
+    if changed:
+        save_layout(layout)
+    ordered = [by_id[e["id"]] for e in layout if e["id"] in by_id]
+    return ordered, layout
 
 
 def pid_alive(path):
@@ -230,8 +284,7 @@ def draw_net(x, y, fh, st):
 
 class Home:
     def __init__(self):
-        self.all = load_items()
-        self.hidden = load_hidden()
+        self.all, self.layout = apply_layout(load_items())
         self.edit = False  # 隠すものを選んでいる間は True（隠したものも全部並べる）
         self.page = 0
         self.refresh()
@@ -243,11 +296,18 @@ class Home:
         if self.edit:
             self.items = self.all
         else:
-            self.items = [it for it in self.all if item_key(it) not in self.hidden]
+            self.items = [it for it in self.all if not self.is_hidden(it)]
         self.page = min(self.page, self.pages() - 1)
 
+    def entry(self, it):
+        k = item_key(it)
+        for e in self.layout:
+            if e["id"] == k:
+                return e
+        return {}
+
     def is_hidden(self, it):
-        return item_key(it) in self.hidden
+        return can_hide(it) and bool(self.entry(it).get("hidden"))
 
     def set_edit(self, on):
         if self.edit == on:
@@ -268,14 +328,11 @@ class Home:
         self.page = min(self.page, self.pages() - 1)
 
     def toggle_hidden(self, it):
-        k = item_key(it)
-        if k is None:
+        e = self.entry(it)
+        if not can_hide(it) or not e:
             return False
-        if k in self.hidden:
-            self.hidden.discard(k)
-        else:
-            self.hidden.add(k)
-        save_hidden(self.hidden)
+        e["hidden"] = not e.get("hidden")
+        save_layout(self.layout)
         return True
 
     def pages(self):
@@ -365,7 +422,7 @@ class Home:
         if self.edit:
             # 隠すものを選んでいる間は、オン・オフの代わりに「隠す」（黒い札）・「表示」（白い札）を出す。同期は札なし
             hid = self.is_hidden(it)
-            state = None if item_key(it) is None else hid
+            state = hid if can_hide(it) else None
             badge = "隠す" if hid else "表示"
         else:
             state = item_state(it)

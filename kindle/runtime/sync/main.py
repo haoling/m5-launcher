@@ -381,9 +381,11 @@ def sync_apps(repo):
                     os.remove(base + "/" + p)
                 except OSError:
                     pass
-        # ランチャーが並べるのに使う（名前・並び順・Kindle での扱い）
+        # ランチャーが並べるのに使う（名前・並び順・Kindle での扱い・初めは隠すか）
         keep[aid] = {"version": a.get("version"), "files": paths, "name": a.get("name", aid),
                      "order": a.get("order", 100), "kindle": a.get("kindle") or {}}
+        if a.get("hidden") is True:
+            keep[aid]["hidden"] = True  # 初めてランチャーに並べるとき（apps.json に足すとき）に隠す
         if n or aid not in state or state[aid].get("name") is None:
             log.print(("入れました: " if aid not in state else "新しくしました: ") + a.get("name", aid))
         state[aid] = keep[aid]
