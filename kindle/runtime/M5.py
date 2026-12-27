@@ -80,6 +80,33 @@ def _find_inputs():
     return touch or "/dev/input/event9", keys
 
 
+ABS_PRESSURE = 24
+BTN_TOOL_PEN = 320
+
+
+def _find_accel():
+    """傾きセンサーの入力（Kindle Scribe の kx132）の /dev/input/eventN。無ければ None。
+    向きを EV_ABS の ABS_PRESSURE（15 縦・16 さかさま・17/18 横）で知らせてくる（KOReader の KindleGyroTransform と同じ）。
+    ペンやタッチも ABS_PRESSURE を持つことがあるので、それらは除く。"""
+    try:
+        with open("/proc/bus/input/devices") as f:
+            blocks = f.read().split("\n\n")
+    except OSError:
+        return None
+    for b in blocks:
+        info = {}
+        for line in b.split("\n"):
+            if len(line) > 3 and line[1] == ":":
+                k, _, v = line[3:].partition("=")
+                info[line[0] + k] = v.strip().strip('"')
+        ev = [h for h in info.get("HHandlers", "").split() if h.startswith("event")]
+        absb, keyb = info.get("BABS", ""), info.get("BKEY", "")
+        if ev and _bits_has(absb, ABS_PRESSURE) and not _bits_has(absb, ABS_MT_POSITION_X) and \
+                not _bits_has(keyb, BTN_TOOL_PEN) and not _bits_has(keyb, BTN_TOUCH):
+            return "/dev/input/" + ev[0]
+    return None
+
+
 def _find_power():
     """電源ボタン（KEY_POWER）を持つ本物の入力の /dev/input/eventN をすべて。
     Oasis は snvs-powerkey（event0）と max77796-key（event1）の 2 つあり、押して来るのは片方だけなので両方読む。
@@ -587,6 +614,7 @@ def begin():
     except OSError:
         _scale = (0, w, 0, h, w, h)
     _touch_tf = _touch_transform(_scale)
+    _open_accel()
     print("M5: screen %dx%d, touch range %r, transform %r" % (w, h, _scale[:4], _touch_tf))
 
 
@@ -609,11 +637,11 @@ def screen_size():
 
 
 def end():
-    global _touch_fd, _keys_fd
-    for fd in [_touch_fd, _keys_fd] + _power_fds:
+    global _touch_fd, _keys_fd, _accel_fd
+    for fd in [_touch_fd, _keys_fd, _accel_fd] + _power_fds:
         if fd is not None:
             kindle.ev_close(fd)
-    _touch_fd = _keys_fd = None
+    _touch_fd = _keys_fd = _accel_fd = None
     del _power_fds[:]
     if not SIM:
         kindle.fb_close()
@@ -663,8 +691,42 @@ def _set_touch():
 # 向き: 傾きセンサー（bma2x2）の値を sysfs から読み、さかさまに持ったら画面を 180 度回して、
 # ページ送りボタンも入れ替える（上にあるボタンが「前」）。awesome を止めているので Kindle 本体の向きは使えない。
 ACCEL = "/sys/class/input/input7/value"  # "x y z"（mg）。立てると y が +1000、さかさまで -1000 くらい
+# Kindle Scribe は傾きセンサーが入力（_find_accel）で、向きが変わったときだけ ABS_PRESSURE が来る。
+# 15 = 縦（太い縁が左）、16 = さかさま。17・18（横）のときは向きを変えない
+ACCEL_UP, ACCEL_DOWN = 15, 16
+_accel_fd = None
 _flip = False
 _accel_t = 0
+
+
+def _open_accel():
+    global _accel_fd, _flip
+    dev = os.getenv("M5K_ACCEL") or _find_accel()
+    if not dev or dev == "none":
+        return
+    try:
+        _accel_fd = kindle.ev_open(dev, False)
+    except OSError:
+        return
+    try:
+        v = kindle.ev_absvalue(_accel_fd, ABS_PRESSURE)
+    except (OSError, AttributeError):
+        v = 0
+    print("M5: accel %s (now %d)" % (dev, v))
+    if v in (ACCEL_UP, ACCEL_DOWN):
+        _flip = v == ACCEL_DOWN
+        _lcd.set_flip(_flip)
+
+
+def _read_accel():
+    """傾きセンサー（入力）の向き。来ていなければ今の向きのまま。"""
+    flip = _flip
+    while True:
+        ev = kindle.ev_read(_accel_fd, 0)
+        if ev is None:
+            return flip
+        if ev[0] == EV_ABS and ev[1] == ABS_PRESSURE and ev[2] in (ACCEL_UP, ACCEL_DOWN):
+            flip = ev[2] == ACCEL_DOWN
 
 
 # スリープ（スクリーンセーバー）から戻ったら、画面全体を出し直す。Kindle の絵（スクリーンセーバーや時計セイバー）が
@@ -750,16 +812,19 @@ def _check_orientation():
         # スリープ中（時計セイバーが 10 分ごとに起こすときもこちらが少し動く）は向きを変えない。変えると
         # 画面全体を描き直して時計の上にランチャーが出てしまう。起きたら向きを見直して出し直す
         return
-    try:
-        with open(ACCEL) as f:
-            y = int(f.read().split()[1])
-    except (OSError, ValueError, IndexError):
-        return
-    flip = _flip
-    if y < -600:
-        flip = True
-    elif y > 600:
-        flip = False
+    if _accel_fd is not None:
+        flip = _read_accel()
+    else:
+        try:
+            with open(ACCEL) as f:
+                y = int(f.read().split()[1])
+        except (OSError, ValueError, IndexError):
+            return
+        flip = _flip
+        if y < -600:
+            flip = True
+        elif y > 600:
+            flip = False
     if flip != _flip:
         _flip = flip
         _lcd.set_flip(flip)
