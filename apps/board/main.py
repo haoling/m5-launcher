@@ -23,10 +23,13 @@
 # - [付箋] を押してから板を触ると、そこに付箋を貼る。[つなぐ] を押してから付箋を 2 つ順に触ると、コネクタでつなぐ
 # - [全体] で板の全体を見る（そこで触った所に寄る。付箋を引きずって並べ替えもできる）
 # - コネクタは、付箋どうしの位置から、横か縦に折れる線を毎回引き直す（付箋を動かすと自動で付いてくる）
-# - 板は /sd/notes/board/001/ に、board.json（付箋とコネクタ）と ink.bin（線）で持つ。全体を見たときと終わるときに、
-#   /sd/notes/board/001.jpg（全体の画像）も書くので、ファイルサーバーアプリで PC から見られる
+# - 板は /sd/boards/001/ に、board.json（付箋とコネクタ）と ink.bin（板に直接書いた線）で持つ。付箋の中身は
+#   notes/<id>.ink で、手書きノートのページと同じ形式（付箋は手書きノートのページと同じ縦横比で、付箋の幅 = ページの幅）。
+#   全体を見たときと終わるときに /sd/boards/001.jpg（全体の画像）も書くので、ファイルサーバーアプリで PC から見られる
+# - 手書きノートと共通のクリップボード（/sd/config/inkclip.ink・inkclip.json）: 付箋のメニューから、中身をコピー・
+#   クリップボードから貼り付けができる
 #
-# 座標: 板の上は 0.1 mm を 1 とする（機種の細かさによらない）。線の太さ（半径）は 0.01 mm を 1。
+# 座標: 板の上は 0.1 mm を 1 とする（機種の細かさによらない）。板の線の太さ（半径）は 0.01 mm を 1。
 # 画面に出すときに、スプライトのドット（手書きノートと同じく画面の細かさのまま）に直して _lcd.ink で描く。
 import os
 import time
@@ -39,12 +42,15 @@ from pen import Pen, find_pen, fit_affine, load_json, save_json, sd_path
 BLACK = 0x000000
 WHITE = 0xFFFFFF
 SIM = os.getenv("M5K_SIM") == "1"
-DIR = "/sd/notes/board/001"
+DIR = "/sd/boards/001"
+NOTE_DIR = DIR + "/notes"  # 付箋の中身: <id>.ink（手書きノートのページと同じ形式）
 CONF = "/sd/config/board.json"
 
 WIDTHS = (("細", 12), ("中", 22), ("太", 40))  # 線の太さの名前と半径（0.01 mm）
 ERASER_R = 120  # 消しゴムの半径（0.01 mm）
-NOTE_SIZES = (("小", 380), ("中", 520), ("大", 760))  # 付箋の一辺（0.1 mm）
+NOTE_SIZES = (("小", 380), ("中", 520), ("大", 760))  # 付箋の幅（0.1 mm）。高さは手書きノートのページの縦横比で決める
+CLIP = "/sd/config/inkclip.ink"  # 手書きノートと共通のクリップボード（INK1 形式）
+CLIP_META = "/sd/config/inkclip.json"
 ARROWS = ("→", "↔", "なし")  # コネクタの矢印（0: 先だけ、1: 両端、2: なし）
 LINK_R = 35  # コネクタの太さ（半径、0.01 mm）
 DOT_STEP = 100  # 板の点の間隔（0.1 mm）
@@ -157,7 +163,7 @@ class Board:
         self.note_bg = 0xFFF2A8 if self.color else WHITE
         self.conf = load_json(CONF)
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
-        mkdirs(DIR)
+        mkdirs(NOTE_DIR)
         self.load()
         path = find_pen()
         self.pen = None
@@ -210,6 +216,35 @@ class Board:
                 if len(pts) != n * 3:
                     break
                 self.strokes.append((owner, col, pts))
+        for n in self.notes:
+            self.load_note_page(n.id)
+
+    def note_path(self, nid):
+        return "%s/%d.ink" % (NOTE_DIR, nid)
+
+    def load_note_page(self, nid):
+        """付箋の中身（手書きノートのページと同じ INK1 形式。点はページのスプライトのドット）を読む。"""
+        try:
+            with open(self.note_path(nid), "rb") as f:
+                data = f.read()
+        except OSError:
+            return
+        if data[:4] != b"INK1" or len(data) < 8:
+            return
+        head = array("h", data[4:8])
+        fw, fh = head[0] or self.SW, head[1] or self.SH
+        a = array("h", data[8:])
+        sx, sy = self.SW / fw, self.SH / fh
+        i = 0
+        while i + 2 <= len(a):
+            col, n = a[i], a[i + 1]
+            pts = a[i + 2:i + 2 + n * 3]
+            i += 2 + n * 3
+            if len(pts) != n * 3:
+                break
+            if fw != self.SW or fh != self.SH:
+                pts = array("h", [int(pts[k] * (sx if k % 3 != 1 else sy)) for k in range(len(pts))])
+            self.strokes.append((nid, col, pts))
 
     def save(self):
         d = {"v": 1, "w": self.bw, "h": self.bh, "next": self.next_id, "board_ink": self.board_ink,
@@ -220,29 +255,62 @@ class Board:
 
     @staticmethod
     def _rec(st):
+        """板の線の記録（持ち主・色・点の数・点）。"""
         owner, col, pts = st
         return bytes(array("h", [owner, col, len(pts) // 3])) + bytes(pts)
 
+    @staticmethod
+    def _page_rec(st):
+        """付箋の線の記録（手書きノートのページと同じ: 色・点の数・点）。"""
+        _owner, col, pts = st
+        return bytes(array("h", [col, len(pts) // 3])) + bytes(pts)
+
+    def _page_header(self):
+        return b"INK1" + bytes(array("h", [self.SW, self.SH]))
+
     def append_stroke(self, st):
         self.strokes.append(st)
+        owner = st[0]
+        path = DIR + "/ink.bin" if owner == 0 else self.note_path(owner)
         new = True
         try:
-            os.stat(sd_path(DIR + "/ink.bin"))
+            os.stat(sd_path(path))
             new = False
         except OSError:
             pass
-        with open(DIR + "/ink.bin", "ab") as f:
+        with open(path, "ab") as f:
             if new:
-                f.write(b"BRD1")
-            f.write(self._rec(st))
+                f.write(b"BRD1" if owner == 0 else self._page_header())
+            f.write(self._rec(st) if owner == 0 else self._page_rec(st))
         self.dirty_jpg = True
 
-    def rewrite_strokes(self):
-        with open(DIR + "/ink.bin.new", "wb") as f:
-            f.write(b"BRD1")
-            for st in self.strokes:
-                f.write(self._rec(st))
-        os.rename(sd_path(DIR + "/ink.bin.new"), sd_path(DIR + "/ink.bin"))
+    def rewrite_strokes(self, owners=None):
+        """線を書き直す。owners は書き直す持ち主（0 = 板、ほか = 付箋の id）の集まり。None なら全部。"""
+        if owners is None:
+            owners = {0} | {n.id for n in self.notes}
+            try:
+                for f in os.listdir(sd_path(NOTE_DIR)):
+                    if f.endswith(".ink") and f[:-4].isdigit():
+                        owners.add(int(f[:-4]))
+            except OSError:
+                pass
+        for owner in owners:
+            mine = [st for st in self.strokes if st[0] == owner]
+            if owner == 0:
+                path, head, rec = DIR + "/ink.bin", b"BRD1", self._rec
+            else:
+                path, head, rec = self.note_path(owner), self._page_header(), self._page_rec
+            if not mine and owner != 0:
+                try:
+                    os.remove(sd_path(path))
+                except OSError:
+                    pass
+                continue
+            with open(path + ".new", "wb") as f:
+                f.write(head)
+                for st in mine:
+                    f.write(rec(st))
+            os.rename(sd_path(path + ".new"), sd_path(path))
         self.dirty_jpg = True
 
     def note(self, nid):
@@ -322,10 +390,17 @@ class Board:
         self.box(x0 + sh, y0 + sh, x1 + sh, y1 + sh, BLACK, mode)
         self.box(x0, y0, x1, y1, BLACK, mode)
         self.box(x0 + bd, y0 + bd, x1 - bd, y1 - bd, self.note_bg, mode)
+        f = (x1 - x0) / self.SW  # 付箋の中身（ページのドット）→ 画面のドット
+        top = self.top
         for i, (owner, col, pts) in enumerate(self.strokes):
             if owner == n.id:
-                sp = self.scr_pts(pts, n.x, n.y)
-                _lcd.ink(sp, BLACK, mode)
+                sp = array("h", pts)
+                for j in range(0, len(pts), 3):
+                    sp[j] = int(x0 + pts[j] * f)
+                    sp[j + 1] = int(y0 + (pts[j + 1] - top) * f)
+                    r = int(pts[j + 2] * f)
+                    sp[j + 2] = r if r > 2 else 2
+                _lcd.ink(sp, WHITE if col & 1 else BLACK, mode)
                 self.vis.append((owner, i, sp))
 
     def link_pts(self, l):
@@ -535,7 +610,10 @@ class Board:
             x1, y1 = self.to_scr(n.x + n.w, n.y + n.h)
             m = max(2, int(8 * self.k()))
             clip = (x0 + m, y0 + m, x1 - m, y1 - m)
-        return {"er": False, "owner": n.id if n else 0, "clip": clip, "pts": array("h"), "scr": array("h")}
+            nr = (x0, y0, (x1 - x0) / self.SW)
+        else:
+            nr = None
+        return {"er": False, "owner": n.id if n else 0, "clip": clip, "nr": nr, "pts": array("h"), "scr": array("h")}
 
     def add_point(self, st, sx, sy, pressure):
         if sy < self.top:
@@ -560,12 +638,13 @@ class Board:
         else:
             _lcd.ink(array("h", [sx, sy, r4]), BLACK, 4)
         scr.extend((sx, sy, r4))
-        bx, by = self.to_board(sx, sy)
         if st["owner"]:
-            nt = self.note(st["owner"])
-            bx -= nt.x
-            by -= nt.y
-        st["pts"].extend((int(bx), int(by), int(r / max(0.2, self.zoom()))))
+            # 付箋の中身は、手書きノートのページのドットで持つ（付箋の幅 = ページの幅）
+            x0, y0, f = st["nr"]
+            st["pts"].extend((int((sx - x0) / f), int(self.top + (sy - y0) / f), max(2, int(r4 / f))))
+        else:
+            bx, by = self.to_board(sx, sy)
+            st["pts"].extend((int(bx), int(by), int(r / max(0.2, self.zoom()))))
 
     def end_stroke(self, st):
         if st["er"]:
@@ -609,7 +688,7 @@ class Board:
         removed = [(i, self.strokes[i]) for i in idx]
         for i in reversed(idx):
             del self.strokes[i]
-        self.rewrite_strokes()
+        self.rewrite_strokes({st[0] for _i, st in removed})
         self.undo.append(("erase", removed))
         self.draw_view()
 
@@ -619,14 +698,19 @@ class Board:
         # 既定の大きさ: 画面の幅が 13 cm より狭い機種（Oasis・Colorsoft）は小、Scribe は中
         dflt = 0 if self.SW / self.dpmm < 130 else 1
         size = NOTE_SIZES[int(self.conf.get("note_size", dflt)) % len(NOTE_SIZES)][1]
+        h = self.note_h(size)
         x = int(max(0, min(self.bw - size, bx - size // 2)))
-        y = int(max(0, min(self.bh - size, by - size // 2)))
-        n = Note(self.next_id, x, y, size, size)
+        y = int(max(0, min(self.bh - h, by - h // 2)))
+        n = Note(self.next_id, x, y, size, self.note_h(size))
         self.next_id += 1
         self.notes.append(n)
         self.undo.append(("note+", n.id))
         self.save()
         self.dirty_jpg = True
+
+    def note_h(self, w):
+        """付箋の高さ。手書きノートのページ（紙の所）と同じ縦横比にする（大きく開いたとき、そのまま 1 ページになる）。"""
+        return int(w * (self.SH - self.top) / self.SW)
 
     def delete_note(self, n):
         i = self.notes.index(n)
@@ -639,7 +723,7 @@ class Board:
         del self.notes[i]
         self.undo.append(("note-", i, n, strokes, links))
         if strokes:
-            self.rewrite_strokes()
+            self.rewrite_strokes({n.id})
         self.save()
         self.dirty_jpg = True
 
@@ -675,11 +759,11 @@ class Board:
                 if self.strokes[j] is op[1]:
                     del self.strokes[j]
                     break
-            self.rewrite_strokes()
+            self.rewrite_strokes({op[1][0]})
         elif kind == "erase":
             for i, st in op[1]:
                 self.strokes.insert(i, st)
-            self.rewrite_strokes()
+            self.rewrite_strokes({st[0] for _i, st in op[1]})
         elif kind == "note+":
             n = self.note(op[1])
             if n:
@@ -693,7 +777,7 @@ class Board:
             for j, l in links:
                 self.links.insert(j, l)
             if strokes:
-                self.rewrite_strokes()
+                self.rewrite_strokes({n.id})
         elif kind == "move":
             n = self.note(op[1])
             if n:
@@ -703,6 +787,13 @@ class Board:
         elif kind == "link+":
             if self.links:
                 self.links.pop()
+        elif kind == "paste":
+            for st in op[1]:
+                for j in range(len(self.strokes) - 1, -1, -1):
+                    if self.strokes[j] is st:
+                        del self.strokes[j]
+                        break
+            self.rewrite_strokes({op[1][0][0]})
         elif kind == "flip":
             l = self.links[op[1]]
             l[0], l[1] = l[1], l[0]
@@ -758,6 +849,8 @@ class Board:
             if abs(s - n.w) < abs(NOTE_SIZES[size_i][1] - n.w):
                 size_i = i
         key = self.choose("付箋", [("link", "ほかの付箋とつなぐ"),
+                                   ("copy", "中身をクリップボードにコピー"),
+                                   ("paste", "クリップボードから貼り付け"),
                                    ("size", "大きさ: %s（押すと変わる）" % NOTE_SIZES[size_i][0]),
                                    ("del", "この付箋を消す"), ("close", "閉じる")])
         if key == "link":
@@ -765,7 +858,7 @@ class Board:
         elif key == "size":
             ns = NOTE_SIZES[(size_i + 1) % len(NOTE_SIZES)][1]
             self.undo.append(("size", n.id, (n.w, n.h)))
-            n.w = n.h = ns
+            n.w, n.h = ns, self.note_h(ns)
             n.x = int(max(0, min(self.bw - n.w, n.x)))
             n.y = int(max(0, min(self.bh - n.h, n.y)))
             self.conf["note_size"] = (size_i + 1) % len(NOTE_SIZES)
@@ -776,7 +869,72 @@ class Board:
             return self.note_menu(n)
         elif key == "del":
             self.delete_note(n)
+        elif key == "copy":
+            k = self.copy_note(n)
+            self.message("付箋の中身（%d 本の線）をクリップボードにコピーしました。手書きノートや、ほかの付箋に貼り付けられます。" % k
+                         if k else "この付箋には、まだ何も書いてありません。")
+        elif key == "paste":
+            k = self.paste_note(n)
+            if not k:
+                self.message("クリップボードが空です。手書きノートで線を選んでコピーするか、付箋の中身をコピーしてください。")
         self.draw_view()
+
+    # ---------------------------------------------------------------- クリップボード（手書きノートと共通）
+
+    def copy_note(self, n):
+        mine = [st for st in self.strokes if st[0] == n.id]
+        if not mine:
+            return 0
+        with open(CLIP + ".new", "wb") as f:
+            f.write(self._page_header())
+            for st in mine:
+                f.write(self._page_rec((0, st[1] & ~2, st[2])))  # ロックは外して写す
+        os.rename(sd_path(CLIP + ".new"), sd_path(CLIP))
+        save_json(CLIP_META, {"src": "board:%s/%d" % (DIR, n.id), "n": len(mine)})
+        return len(mine)
+
+    def paste_note(self, n):
+        """クリップボードの線を、付箋の中身の同じ位置に足す（ページの大きさが違えば伸び縮みさせる）。"""
+        try:
+            with open(CLIP, "rb") as f:
+                data = f.read()
+        except OSError:
+            return 0
+        if data[:4] != b"INK1" or len(data) < 8:
+            return 0
+        head = array("h", data[4:8])
+        fw, fh = head[0] or self.SW, head[1] or self.SH
+        sx, sy = self.SW / fw, self.SH / fh
+        a = array("h", data[8:])
+        # グループの番号は、この付箋で使っていない番号に付け直す
+        used = 0
+        for st in self.strokes:
+            if st[0] == n.id:
+                used = max(used, st[1] >> 4)
+        remap = {}
+        added = []
+        i = 0
+        while i + 2 <= len(a):
+            col, k = a[i], a[i + 1]
+            pts = a[i + 2:i + 2 + k * 3]
+            i += 2 + k * 3
+            if len(pts) != k * 3:
+                break
+            if fw != self.SW or fh != self.SH:
+                pts = array("h", [int(pts[j] * (sx if j % 3 != 1 else sy)) for j in range(len(pts))])
+            g = col >> 4
+            if g:
+                if g not in remap:
+                    used += 1
+                    remap[g] = used
+                g = remap[g]
+            st = (n.id, (col & 1) | (g << 4), pts)
+            self.strokes.append(st)
+            added.append(st)
+        if added:
+            self.rewrite_strokes({n.id})
+            self.undo.append(("paste", added))
+        return len(added)
 
     def link_menu(self, i):
         l = self.links[i]
@@ -816,12 +974,12 @@ class Board:
         if key == "calib":
             self.calibrate()
         elif key == "help":
-            self.message("板の全体の画像が microSD の notes/board/001.jpg にできます（[全体] を見たときと、終わるとき）。"
+            self.message("板の全体の画像が microSD の boards/001.jpg にできます（[全体] を見たときと、終わるとき）。"
                          "ファイルサーバーアプリを起動して、PC のブラウザから取り出せます。")
         elif key == "clear":
             if self.choose("板の付箋・線・コネクタを全部消します", [("yes", "消す（戻せません）"), ("no", "やめる")]) == "yes":
                 self.notes, self.links, self.strokes, self.undo = [], [], [], []
-                self.rewrite_strokes()
+                self.rewrite_strokes()  # 付箋の中身のファイルも消える
                 self.save()
         self.draw_view()
 
