@@ -1,0 +1,886 @@
+# 手書きノート（Kindle。Kindle Scribe のペンで書く。ペンの無い Kindle では指で書く）
+#
+#   ┌───────────────────────────────────────┐
+#   │[終了][◀] 3 / 12 [▶][細][消][戻す][≡]  │ ← 上の帯（指でもペンでも押せる）
+#   ├───────────────────────────────────────┤
+#   │                                       │
+#   │  （罫線・方眼・点・無地の紙に、ペンで書く） │ ← ペン先で書く。筆圧で太さが変わる
+#   │                                       │    ペンのお尻（消しゴム）かサイドボタンを押しながらで、触れた線を消す
+#   │                                       │    ペンがあるときは、紙の上の指（手のひら）は無視する
+#   └───────────────────────────────────────┘
+#
+# - [細] は線の太さ（細 → 中 → 太）。[消] はペン先を消しゴムにする（もう一度押すと戻る）。[戻す] は書いた・消したを 1 つ戻す
+# - [▶] で最後のページから進むと、新しいページを足す（いまのページが白紙なら足さない）
+# - [≡] のメニュー: 紙の種類、ページを消す、ペンの向き合わせ、PC で見るには
+# - ページは /sd/notes/note/NNN.ink（線の点の並び）に、書くたびに足していく。ページを離れるとき・終わるときに
+#   /sd/notes/note/NNN.jpg（画像）も書くので、ファイルサーバーアプリで PC から見られる
+# - ペンの座標と画面の向きは機種で違うので、初めてペンで使うときに「向き合わせ」で 2 か所を触ってもらい、
+#   /sd/config/inknote.json に残す
+#
+# 線は画面の細かさのまま（論理座標に縮めずに）_lcd.ink でスプライトに描き、白と黒だけなので A2（速い書き換え）で出す。
+import json
+import os
+import time
+from array import array
+
+import M5
+import _lcd
+import kindle
+
+BLACK = 0x000000
+WHITE = 0xFFFFFF
+NOTE_DIR = "/sd/notes/note"
+CONF = "/sd/config/inknote.json"
+SIM = os.getenv("M5K_SIM") == "1"
+
+EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+ABS_X, ABS_Y, ABS_PRESSURE = 0, 1, 24
+BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2 = 320, 321, 330, 331, 332
+
+WIDTHS = (("細", 1.2), ("中", 2.2), ("太", 4.0))  # 線の太さの名前と、半径（mm の 1/10 くらい。300dpi で 1 = 約 3 ドット）
+ERASER_R = 12.0  # 消しゴムの半径（同じ単位）
+PAPERS = (("lines", "罫線"), ("grid", "方眼"), ("dots", "点"), ("plain", "無地"))
+
+
+# ---------------------------------------------------------------- 設定
+
+
+def load_conf():
+    try:
+        with open(CONF) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_conf(c):
+    try:
+        with open(CONF + ".new", "w") as f:
+            json.dump(c, f)
+        os.rename(os.sd_map(CONF + ".new"), os.sd_map(CONF))
+    except (OSError, AttributeError):
+        with open(CONF, "w") as f:
+            json.dump(c, f)
+
+
+def sd_path(p):
+    return os.sd_map(p) if hasattr(os, "sd_map") else p
+
+
+def mkdirs(p):
+    cur = ""
+    for part in p.strip("/").split("/"):
+        cur += "/" + part
+        try:
+            os.mkdir(sd_path(cur))
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- ペン
+
+
+def _bits_has(words, bit):
+    try:
+        vals = [int(w, 16) for w in words.split()]
+    except ValueError:
+        return False
+    vals.reverse()
+    width = 64 if any(len(w) > 8 for w in words.split()) else 32
+    i = bit // width
+    return i < len(vals) and (vals[i] >> (bit % width)) & 1 == 1
+
+
+def find_pen():
+    """ペン（Wacom）の /dev/input/eventN。無ければ None。仮想の写し（Scribe の stylus-custom）は取らない。"""
+    if os.getenv("INKNOTE_PEN"):
+        return os.getenv("INKNOTE_PEN")
+    try:
+        with open("/proc/bus/input/devices") as f:
+            blocks = f.read().split("\n\n")
+    except OSError:
+        return None
+    for b in blocks:
+        info = {}
+        for line in b.split("\n"):
+            if len(line) > 3 and line[1] == ":":
+                k, _, v = line[3:].partition("=")
+                info[line[0] + k] = v.strip().strip('"')
+        ev = [h for h in info.get("HHandlers", "").split() if h.startswith("event")]
+        if ev and "virtual" not in info.get("SSysfs", "") and _bits_has(info.get("BKEY", ""), BTN_TOOL_PEN) \
+                and _bits_has(info.get("BABS", ""), ABS_X):
+            return "/dev/input/" + ev[0]
+    return None
+
+
+TRANSFORMS = ((), ("invx",), ("invy",), ("invx", "invy"),
+              ("swap",), ("swap", "invx"), ("swap", "invy"), ("swap", "invx", "invy"))
+
+
+class Pen:
+    """ペンの入力を読み、画面（fb）のドットにする。"""
+
+    def __init__(self, path, conf):
+        self.fd = kindle.ev_open(path, True)  # 専有する（Kindle 本体に渡さない）
+        self.xr = kindle.ev_absinfo(self.fd, ABS_X)
+        self.yr = kindle.ev_absinfo(self.fd, ABS_Y)
+        try:
+            self.pr = kindle.ev_absinfo(self.fd, ABS_PRESSURE)
+        except OSError:
+            self.pr = (0, 0)
+        kindle.fb_open()
+        self.fbw, self.fbh = kindle.fb_native()
+        p = conf.get("pen") or {}
+        self.tf = tuple(p.get("tf") or ())
+        self.lin = p.get("lin") or [1.0, 0.0, 1.0, 0.0]
+        self.calibrated = "tf" in p
+        self.rx = self.ry = self.p = 0
+        self.touch = False
+        self.rubber = False
+        self.side = False
+        self.near = False
+        print("inknote: pen %s x%r y%r p%r tf=%r" % (path, self.xr, self.yr, self.pr, self.tf))
+
+    def close(self):
+        kindle.ev_close(self.fd)
+
+    def norm(self):
+        nx = (self.rx - self.xr[0]) / max(1, self.xr[1] - self.xr[0])
+        ny = (self.ry - self.yr[0]) / max(1, self.yr[1] - self.yr[0])
+        return nx, ny
+
+    def fb_of(self, nx, ny, tf):
+        if "swap" in tf:
+            nx, ny = ny, nx
+        if "invx" in tf:
+            nx = 1 - nx
+        if "invy" in tf:
+            ny = 1 - ny
+        return nx * self.fbw, ny * self.fbh
+
+    def fb(self):
+        fx, fy = self.fb_of(*self.norm(), self.tf)
+        a, b, c, d = self.lin
+        return int(fx * a + b), int(fy * c + d)
+
+    def pressure(self):
+        lo, hi = self.pr
+        if hi <= lo:
+            return 1.0
+        return min(1.0, max(0.0, (self.p - lo) / (hi - lo)))
+
+    def read(self, timeout):
+        """入力を 1 件読み、EV_SYN（1 回分そろった）なら True。無ければ None。"""
+        ev = kindle.ev_read(self.fd, timeout)
+        if ev is None:
+            return None
+        t, c, v = ev
+        if t == EV_ABS:
+            if c == ABS_X:
+                self.rx = v
+            elif c == ABS_Y:
+                self.ry = v
+            elif c == ABS_PRESSURE:
+                self.p = v
+        elif t == EV_KEY:
+            if c == BTN_TOUCH:
+                self.touch = v != 0
+            elif c == BTN_TOOL_RUBBER:
+                self.rubber = v != 0
+                self.near = v != 0 or self.near
+            elif c == BTN_TOOL_PEN:
+                self.near = v != 0
+            elif c in (BTN_STYLUS, BTN_STYLUS2):
+                self.side = v != 0
+        return t == EV_SYN
+
+
+# ---------------------------------------------------------------- ページ
+
+
+class Page:
+    """1 ページの線。線は (色, array('h') の x, y, r4 の並び)。座標はスプライトのドット（geom の SW, SH）。"""
+
+    def __init__(self, path, sw, sh):
+        self.path = path
+        self.sw, self.sh = sw, sh
+        self.strokes = []
+        self.dirty_jpg = False
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return
+        if data[:4] != b"INK1" or len(data) < 8:
+            return
+        head = array("h", data[4:8])
+        fw, fh = head[0], head[1]
+        a = array("h", data[8:])
+        i = 0
+        sx = self.sw / fw if fw else 1.0
+        sy = self.sh / fh if fh else 1.0
+        while i + 2 <= len(a):
+            col, n = a[i], a[i + 1]
+            pts = a[i + 2:i + 2 + n * 3]
+            i += 2 + n * 3
+            if len(pts) != n * 3:
+                break
+            if fw != self.sw or fh != self.sh:
+                pts = array("h", [int(pts[k] * (sx if k % 3 == 0 else sy)) for k in range(len(pts))])
+            self.strokes.append((col, pts))
+
+    def _header(self):
+        return b"INK1" + bytes(array("h", [self.sw, self.sh]))
+
+    @staticmethod
+    def _rec(st):
+        col, pts = st
+        return bytes(array("h", [col, len(pts) // 3])) + bytes(pts)
+
+    def append(self, st):
+        self.strokes.append(st)
+        new = True
+        try:
+            os.stat(sd_path(self.path))
+            new = False
+        except OSError:
+            pass
+        with open(self.path, "ab") as f:
+            if new:
+                f.write(self._header())
+            f.write(self._rec(st))
+        self.dirty_jpg = True
+
+    def rewrite(self):
+        if not self.strokes:
+            for p in (self.path, self.jpg()):
+                try:
+                    os.remove(sd_path(p))
+                except OSError:
+                    pass
+            self.dirty_jpg = False
+            return
+        with open(self.path + ".new", "wb") as f:
+            f.write(self._header())
+            for st in self.strokes:
+                f.write(self._rec(st))
+        os.rename(sd_path(self.path + ".new"), sd_path(self.path))
+        self.dirty_jpg = True
+
+    def jpg(self):
+        return self.path[:-4] + ".jpg"
+
+
+_bb = {}
+
+
+def bbox(pts):
+    """線の囲み (x0, y0, x1, y1)。線の点は書き終えたら変えないので、覚えておく。"""
+    k = id(pts)
+    b = _bb.get(k)
+    if b is not None and b[0] is pts:
+        return b[1]
+    x0 = y0 = 1 << 20
+    x1 = y1 = r = -1
+    for i in range(0, len(pts), 3):
+        x, y = pts[i], pts[i + 1]
+        if x < x0:
+            x0 = x
+        if x > x1:
+            x1 = x
+        if y < y0:
+            y0 = y
+        if y > y1:
+            y1 = y
+        if pts[i + 2] > r:
+            r = pts[i + 2]
+    r = r // 4 + 2
+    b = (x0 - r, y0 - r, x1 + r, y1 + r)
+    _bb[k] = (pts, b)
+    return b
+
+
+# ---------------------------------------------------------------- ノート
+
+
+class Note:
+    def __init__(self):
+        M5.Lcd.setRotation(0)
+        sw_, sh_, _dpi = M5.screen_size()
+        # 画面の縦横比に合わせた論理座標（Scribe・Oasis は 720x960）。左右に余白を作らない
+        self.W, self.H = max(540, (960 * sw_ // sh_) // 4 * 4), 960
+        M5.set_logical(self.W, self.H)
+        self.SW, self.SH, _pw, _ph = _lcd.geom()
+        self.S = self.SH / self.H  # 論理座標 1 = スプライトの何ドットか
+        self.dpmm = _dpi / 25.4 * (self.SW / sw_)  # スプライトの 1 mm のドット数
+        self.BAR = 64  # 上の帯の高さ（論理座標）
+        self.top = int(self.BAR * self.S) + 2  # 紙の上端（スプライトのドット）
+        self.conf = load_conf()
+        self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
+        self.paper = self.conf.get("paper", "lines")
+        self.eraser = False
+        mkdirs(NOTE_DIR)
+        self.pages = self.list_pages()
+        self.cur = min(int(self.conf.get("page", 0)), max(0, len(self.pages) - 1))
+        if not self.pages:
+            self.pages = [1]
+        self.page = None
+        self.undo = []
+        path = find_pen()
+        self.pen = None
+        if path and not SIM:
+            try:
+                self.pen = Pen(path, self.conf)
+            except OSError as e:
+                print("inknote: pen open failed", e)
+        self.buttons = []
+
+    # --- ページの出し入れ
+
+    def list_pages(self):
+        nums = []
+        try:
+            for n in os.listdir(sd_path(NOTE_DIR)):
+                if n.endswith(".ink") and n[:-4].isdigit():
+                    nums.append(int(n[:-4]))
+        except OSError:
+            pass
+        nums.sort()
+        return nums
+
+    def page_path(self, i):
+        return "%s/%03d.ink" % (NOTE_DIR, self.pages[i])
+
+    def open_page(self, i):
+        self.leave_page()
+        self.cur = i
+        self.page = Page(self.page_path(i), self.SW, self.SH)
+        self.undo = []
+        self.conf["page"] = i
+        save_conf(self.conf)
+        self.draw_all(flash=True)
+
+    def leave_page(self):
+        p = self.page
+        if p is not None and p.dirty_jpg and p.strokes:
+            try:
+                _lcd.save_jpg(sd_path(p.jpg()), 0, self.top, self.SW, self.SH - self.top, 85)
+            except (OSError, AttributeError) as e:
+                print("inknote: jpg", e)
+            p.dirty_jpg = False
+
+    # --- 描く
+
+    def paper_lines(self, x0, y0, x1, y1):
+        """紙の模様を (x0, y0)-(x1, y1) の範囲だけ描く（スプライトのドット）。白黒だけ（A2 で出せる）。"""
+        step = int(self.dpmm * (5 if self.paper in ("grid", "dots") else 8))
+        if self.paper == "plain" or step < 4:
+            return
+        top = self.top + step
+        y_first = top + max(0, (y0 - top + step - 1) // step) * step
+        if self.paper == "dots":
+            x_first = step + max(0, (x0 - step + step - 1) // step) * step
+            y = y_first
+            while y <= y1:
+                x = x_first
+                while x <= x1:
+                    _lcd.ink(array("h", [x, y, 5]), BLACK, 3)
+                    x += step
+                y += step
+            return
+        # 罫線・方眼: 細い点線（1 ドットの点を 3 ドットおき）。点を _lcd.ink_fill で 1 本ずつ塗ると遅いので、
+        # 横線は短い塗りの繰り返し、縦線（方眼）も同じ
+        y = y_first
+        while y <= y1:
+            x = x0 - x0 % 4
+            while x <= x1:
+                _lcd.ink_fill(x, y, 1, 1, BLACK, 3)
+                x += 4
+            y += step
+        if self.paper == "grid":
+            x = step + max(0, (x0 - step + step - 1) // step) * step
+            while x <= x1:
+                y = max(self.top, y0)
+                y -= y % 4
+                while y <= y1:
+                    if y >= self.top:
+                        _lcd.ink_fill(x, y, 1, 1, BLACK, 3)
+                    y += 4
+                x += step
+
+    def repaint(self, x0, y0, x1, y1, mode=3):
+        """紙の (x0, y0)-(x1, y1) を描き直す（線を消した・戻したとき）。"""
+        x0, y0 = max(0, x0), max(self.top, y0)
+        x1, y1 = min(self.SW - 1, x1), min(self.SH - 1, y1)
+        if x0 > x1 or y0 > y1:
+            return
+        _lcd.ink_fill(x0, y0, x1 - x0 + 1, y1 - y0 + 1, WHITE, mode)
+        self.paper_lines(x0, y0, x1, y1)
+        for col, pts in self.page.strokes:
+            bx0, by0, bx1, by1 = bbox(pts)
+            if bx1 >= x0 and bx0 <= x1 and by1 >= y0 and by0 <= y1:
+                _lcd.ink(pts, BLACK if col == 0 else WHITE, mode)
+        # 線は紙の外（上の帯）へもはみ出して描くので、帯を描き直す
+        if y0 < self.top + 40:
+            self.draw_bar()
+
+    def draw_bar(self):
+        lcd = M5.Lcd
+        W = self.W
+        lcd.fillRect(0, 0, W, self.BAR, WHITE)
+        lcd.fillRect(0, self.BAR - 2, W, 2, BLACK)
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setTextSize(1)
+        lcd.setTextColor(BLACK, WHITE)
+        bw, gap, by, bh = 76, 6, 8, self.BAR - 18
+        self.buttons = []
+
+        def btn(x, label, key, on=False):
+            fg, bg = (WHITE, BLACK) if on else (BLACK, WHITE)
+            lcd.fillRect(x, by, bw, bh, BLACK)
+            if not on:
+                lcd.fillRect(x + 2, by + 2, bw - 4, bh - 4, WHITE)
+            lcd.setTextColor(fg, bg)
+            lcd.drawCenterString(label, x + bw // 2, by + (bh - 24) // 2)
+            self.buttons.append((x, by, bw, bh, key))
+
+        x = gap
+        btn(x, "終了", "quit")
+        x += bw + gap
+        btn(x, "◀", "prev")
+        x += bw + gap
+        n = len(self.pages)
+        last = self.cur == n - 1
+        label = "%d / %d" % (self.cur + 1, n)
+        lcd.setTextColor(BLACK, WHITE)
+        lw = bw + 30
+        lcd.drawCenterString(label, x + lw // 2, by + (bh - 24) // 2)
+        x += lw + gap
+        btn(x, "＋" if last else "▶", "next")
+        right = [("≡", "menu", False), ("戻す", "undo", False), ("消", "eraser", self.eraser),
+                 (WIDTHS[self.width_i][0], "width", False)]
+        x = W - gap
+        for label, key, on in right:
+            x -= bw
+            if x < 4 * (bw + gap) + 30:
+                break
+            btn(x, label, key, on)
+            x -= gap
+        lcd.setTextColor(BLACK, WHITE)
+
+    def draw_all(self, flash=False):
+        lcd = M5.Lcd
+        lcd.startWrite()
+        try:
+            lcd.fillScreen(WHITE)
+            self.paper_lines(0, self.top, self.SW - 1, self.SH - 1)
+            for col, pts in self.page.strokes:
+                _lcd.ink(pts, BLACK if col == 0 else WHITE, 1)
+            self.draw_bar()
+        finally:
+            lcd._depth -= 1
+            lcd._show(flash)
+
+    # --- 線
+
+    def radius4(self, pressure, eraser):
+        """半径（0.25 ドット単位）。"""
+        if eraser:
+            r = ERASER_R / 10 * self.dpmm
+        else:
+            base = WIDTHS[self.width_i][1] / 10 * self.dpmm
+            r = base * (0.45 + 0.75 * pressure) if pressure is not None else base
+        return max(2, int(r * 4))
+
+    def erase_at(self, x, y, r4, hits):
+        """(x, y) に触れた線を、白で塗って消す（離したときに消した所を描き直す）。"""
+        rr = r4 // 4
+        for i, (col, pts) in enumerate(self.page.strokes):
+            if i in hits:
+                continue
+            bx0, by0, bx1, by1 = bbox(pts)
+            if x < bx0 - rr or x > bx1 + rr or y < by0 - rr or y > by1 + rr:
+                continue
+            for k in range(0, len(pts), 3):
+                d = rr + pts[k + 2] // 4
+                dx, dy = pts[k] - x, pts[k + 1] - y
+                if dx * dx + dy * dy <= d * d:
+                    hits[i] = True
+                    big = array("h", pts)
+                    for j in range(2, len(big), 3):
+                        big[j] += 8
+                    _lcd.ink(big, WHITE, 4)
+                    break
+
+    def finish_erase(self, hits):
+        if not hits:
+            return
+        idx = sorted(hits)
+        removed = [(i, self.page.strokes[i]) for i in idx]
+        for i in reversed(idx):
+            del self.page.strokes[i]
+        self.page.rewrite()
+        self.undo.append(("del", removed))
+        self.repaint_strokes([s for _i, s in removed])
+
+    def repaint_strokes(self, strokes):
+        x0 = y0 = 1 << 20
+        x1 = y1 = -1
+        for _col, pts in strokes:
+            a, b, c, d = bbox(pts)
+            x0, y0, x1, y1 = min(x0, a), min(y0, b), max(x1, c), max(y1, d)
+        if x1 >= 0:
+            self.repaint(x0 - 4, y0 - 4, x1 + 4, y1 + 4, 2)
+            self.flush()
+
+    def do_undo(self):
+        if not self.undo:
+            return
+        kind, data = self.undo.pop()
+        if kind == "add":
+            st = self.page.strokes.pop()
+            self.page.rewrite()
+            self.repaint_strokes([st])
+        else:
+            for i, st in data:
+                self.page.strokes.insert(i, st)
+            self.page.rewrite()
+            self.repaint_strokes([s for _i, s in data])
+
+    # --- ボタン
+
+    def hit(self, x, y):
+        for bx, by, bw, bh, key in self.buttons:
+            if bx - 4 <= x < bx + bw + 4 and by - 6 <= y < by + bh + 6:
+                return key
+        return None
+
+    def press(self, key):
+        if key == "quit":
+            raise SystemExit(0)
+        if key == "prev":
+            if self.cur > 0:
+                self.open_page(self.cur - 1)
+        elif key == "next":
+            if self.cur < len(self.pages) - 1:
+                self.open_page(self.cur + 1)
+            elif self.page.strokes:
+                self.pages.append(self.pages[-1] + 1)
+                self.open_page(len(self.pages) - 1)
+        elif key == "width":
+            self.width_i = (self.width_i + 1) % len(WIDTHS)
+            self.conf["width"] = self.width_i
+            save_conf(self.conf)
+            self.eraser = False
+            self.bar_now()
+        elif key == "eraser":
+            self.eraser = not self.eraser
+            self.bar_now()
+        elif key == "undo":
+            self.do_undo()
+        elif key == "menu":
+            self.menu()
+
+    def flush(self):
+        if SIM:
+            _lcd.clear_dirty()
+        else:
+            _lcd.flush()
+
+    def bar_now(self):
+        lcd = M5.Lcd
+        lcd.startWrite()
+        self.draw_bar()
+        lcd.endWrite()
+
+    # --- メニュー
+
+    def menu(self):
+        lcd = M5.Lcd
+        paper_name = dict(PAPERS).get(self.paper, "罫線")
+        items = [("paper", "紙: %s（押すと変わる）" % paper_name),
+                 ("delete", "このページを消す"),
+                 ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
+                 ("help", "PC で見るには"),
+                 ("close", "閉じる")]
+        x, w, ih = 60, self.W - 120, 84
+        y0 = self.BAR + 20
+        lcd.startWrite()
+        lcd.fillRect(x - 4, y0 - 4, w + 8, ih * len(items) + 8, BLACK)
+        lcd.fillRect(x, y0, w, ih * len(items), WHITE)
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setTextColor(BLACK, WHITE)
+        for i, (_k, label) in enumerate(items):
+            yy = y0 + i * ih
+            if i:
+                lcd.fillRect(x + 12, yy, w - 24, 2, BLACK)
+            lcd.drawString(label, x + 24, yy + (ih - 24) // 2)
+        lcd.endWrite()
+        while True:
+            t = self.wait_tap()
+            if t is None:
+                continue
+            tx, ty = t
+            if not (x <= tx < x + w and y0 <= ty < y0 + ih * len(items)):
+                break
+            key = items[(ty - y0) // ih][0]
+            if key == "paper":
+                keys = [k for k, _n in PAPERS]
+                self.paper = keys[(keys.index(self.paper) + 1) % len(keys)] if self.paper in keys else "lines"
+                self.conf["paper"] = self.paper
+                save_conf(self.conf)
+                self.page.dirty_jpg = bool(self.page.strokes)
+                self.draw_all()
+                return self.menu()
+            if key == "delete":
+                self.delete_page()
+                return
+            if key == "calib" and self.pen:
+                self.calibrate()
+                break
+            if key == "help":
+                self.message("ページは microSD の notes/note/ に、001.jpg のような画像でも残ります。"
+                             "ファイルサーバーアプリを起動して、PC のブラウザから取り出せます。")
+                break
+            break
+        self.draw_all()
+
+    def message(self, text):
+        from launcher import gfx
+
+        gfx.modal(text)
+        self.wait_tap()
+
+    def delete_page(self):
+        p = self.page
+        p.strokes = []
+        p.rewrite()
+        if len(self.pages) > 1:
+            del self.pages[self.cur]
+            self.page = None
+            self.open_page(min(self.cur, len(self.pages) - 1))
+        else:
+            self.undo = []
+            self.draw_all(flash=True)
+
+    def wait_tap(self):
+        """指（かペン）で触って離すのを待ち、触った所（論理座標）を返す。"""
+        while True:
+            M5.update()
+            if M5.Touch.getCount() > 0:
+                x, y = M5.Touch.getX(), M5.Touch.getY()
+                while M5.Touch.getCount() > 0:
+                    M5.update()
+                    time.sleep_ms(20)
+                return x, y
+            if self.pen:
+                while True:
+                    r = self.pen.read(20)
+                    if r is None:
+                        break
+                    if r and self.pen.touch:
+                        p = _lcd.view_xy(*self.pen.fb())
+                        while self.pen.touch:
+                            self.pen.read(50)
+                        if p is not None:
+                            return int(p[0] / self.S), int(p[1] / self.S)
+            else:
+                time.sleep_ms(20)
+
+    # --- ペンの向き合わせ
+
+    def calibrate(self):
+        """的を 2 か所に出してペンで触ってもらい、ペンの座標の向き（入れ替え・反転）と、ずれを決める。"""
+        pen = self.pen
+        targets = [(int(self.SW * 0.15), int(self.SH * 0.28)), (int(self.SW * 0.85), int(self.SH * 0.80))]
+        got = []
+        lcd = M5.Lcd
+        for i, (tx, ty) in enumerate(targets):
+            lcd.startWrite()
+            lcd.fillScreen(WHITE)
+            lcd.setFont(lcd.FONTS.EFontJA24)
+            lcd.setTextColor(BLACK, WHITE)
+            lcd.drawCenterString("ペンの向き合わせ（%d / 2）" % (i + 1), self.W // 2, 120)
+            lcd.drawCenterString("＋ の真ん中をペン先で触ってください", self.W // 2, 170)
+            lcd._depth -= 1
+            lcd._show(True)
+            r = int(self.dpmm * 6)
+            th = max(2, int(self.dpmm * 0.4))
+            _lcd.ink_fill(tx - r, ty - th // 2, 2 * r, th, BLACK, 1)
+            _lcd.ink_fill(tx - th // 2, ty - r, th, 2 * r, BLACK, 1)
+            _lcd.flush()
+            while True:
+                rd = pen.read(50)
+                if rd and pen.touch:
+                    break
+                if rd is None:
+                    M5.update()
+            nx, ny = pen.norm()
+            got.append((nx, ny))
+            while pen.touch:
+                pen.read(50)
+            time.sleep_ms(200)
+        want = [_lcd.fb_xy(tx, ty) for tx, ty in targets]
+        best, best_err = (), None
+        for tf in TRANSFORMS:
+            err = 0
+            for (nx, ny), (wx, wy) in zip(got, want):
+                fx, fy = pen.fb_of(nx, ny, tf)
+                err += (fx - wx) ** 2 + (fy - wy) ** 2
+            if best_err is None or err < best_err:
+                best, best_err = tf, err
+        lin = [1.0, 0.0, 1.0, 0.0]
+        (ax, ay), (bx, by) = [pen.fb_of(nx, ny, best) for nx, ny in got]
+        (wax, way), (wbx, wby) = want
+        if abs(bx - ax) > 50 and abs(by - ay) > 50:
+            sx, sy = (wbx - wax) / (bx - ax), (wby - way) / (by - ay)
+            if 0.9 < sx < 1.1 and 0.9 < sy < 1.1:
+                lin = [sx, wax - sx * ax, sy, way - sy * ay]
+        pen.tf, pen.lin, pen.calibrated = best, lin, True
+        self.conf["pen"] = {"tf": list(best), "lin": lin}
+        save_conf(self.conf)
+        print("inknote: calibrated tf=%r lin=%r err=%r" % (best, lin, best_err))
+
+    # --- 回す
+
+    def run(self):
+        if self.pen and not self.pen.calibrated:
+            self.calibrate()
+        self.open_page(self.cur)
+        if os.getenv("INKNOTE_DEMO"):
+            self.demo()
+        pen = self.pen
+        stroke = None  # 書いている線: [色, array, 消しゴムか, 消した線]
+        last_touch = False
+        while True:
+            if pen:
+                got = False
+                r = pen.read(15 if stroke is None else 30)
+                while r is not None:
+                    if r:
+                        stroke = self.pen_step(stroke)
+                        got = True
+                    r = pen.read(0)
+                if got:
+                    self.flush()
+                if stroke is not None:
+                    continue
+            M5.update()
+            # ペンを近づけている間は、紙に触れた手のひらを押したことにしない
+            down = M5.Touch.getCount() > 0 and not (pen and pen.near)
+            if down and not last_touch:
+                x, y = M5.Touch.getX(), M5.Touch.getY()
+                if y < self.BAR:
+                    key = self.hit(x, y)
+                    if key:
+                        while M5.Touch.getCount() > 0:
+                            M5.update()
+                            time.sleep_ms(20)
+                        down = False
+                        self.press(key)
+                elif not pen:
+                    stroke = self.finger_draw(x, y)
+            last_touch = down
+            if not pen:
+                time.sleep_ms(10)
+
+    def pen_step(self, stroke):
+        pen = self.pen
+        if not pen.touch:
+            if stroke is not None:
+                self.end_stroke(stroke)
+            return None
+        p = _lcd.view_xy(*pen.fb())
+        if p is None:
+            return stroke
+        x, y = p
+        if stroke is None:
+            if y < self.top:
+                key = self.hit(int(x / self.S), int(y / self.S))
+                if key:
+                    while pen.touch:
+                        pen.read(50)
+                    self.press(key)
+                return None
+            er = self.eraser or pen.rubber or pen.side
+            stroke = [1 if er else 0, array("h"), er, {}]
+        if y < self.top:
+            y = self.top
+        self.add_point(stroke, x, y, pen.pressure())
+        return stroke
+
+    def add_point(self, stroke, x, y, pressure):
+        pts = stroke[1]
+        r4 = self.radius4(pressure, stroke[2])
+        if stroke[2]:
+            self.erase_at(x, y, r4, stroke[3])
+            pts.extend((x, y, r4))
+            return
+        n = len(pts)
+        if n:
+            dx, dy = x - pts[n - 3], y - pts[n - 2]
+            if dx * dx + dy * dy < 4:  # 1 ドット程度しか動いていなければ足さない（点が増えすぎないように）
+                return
+            _lcd.ink(array("h", [pts[n - 3], pts[n - 2], pts[n - 1], x, y, r4]), BLACK, 4)
+        else:
+            _lcd.ink(array("h", [x, y, r4]), BLACK, 4)
+        pts.extend((x, y, r4))
+
+    def end_stroke(self, stroke):
+        if stroke[2]:
+            self.finish_erase(stroke[3])
+            return
+        if len(stroke[1]) >= 3:
+            st = (0, stroke[1])
+            self.page.append(st)
+            self.undo.append(("add", st))
+
+    def finger_draw(self, x, y):
+        """ペンの無い Kindle: 指で書く（論理座標を画面のドットにする）。"""
+        stroke = [1 if self.eraser else 0, array("h"), self.eraser, {}]
+        while M5.Touch.getCount() > 0:
+            x, y = M5.Touch.getX(), M5.Touch.getY()
+            sx, sy = int(x * self.S), max(self.top, int(y * self.S))
+            self.add_point(stroke, sx, sy, None)
+            self.flush()
+            M5.update()
+        self.end_stroke(stroke)
+        return None
+
+    def demo(self):
+        """試験用: 線をいくつか書いてみる（INKNOTE_DEMO=1）。"""
+        import math
+
+        for k in range(5):
+            stroke = [0, array("h"), False, {}]
+            for i in range(120):
+                t = i / 119
+                x = int(self.SW * (0.1 + 0.8 * t))
+                y = int(self.top + self.SH * (0.08 + 0.12 * k) + 40 * math.sin(t * 12 + k))
+                self.add_point(stroke, x, y, 0.5 + 0.5 * math.sin(t * 3.14))
+            self.end_stroke(stroke)
+        er = [1, array("h"), True, {}]
+        for i in range(30):
+            self.add_point(er, int(self.SW * 0.5), int(self.top + self.SH * (0.30 + 0.004 * i)), 1.0)
+        self.end_stroke(er)
+        self.do_undo()
+        self.do_undo()
+        self.flush()
+
+
+def main():
+    note = Note()
+    try:
+        note.run()
+    finally:
+        try:
+            note.leave_page()
+        finally:
+            if note.pen:
+                note.pen.close()
+
+
+main()
