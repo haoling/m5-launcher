@@ -39,7 +39,7 @@ import time
 import M5
 import launcher
 from launcher import gfx
-from launcher.console import Console
+from launcher.console import Console, line_height
 
 DEFAULT_SERVER = "https://m5-inbox.poko.be/"
 DEFAULT_PAGES = "https://haoling.github.io/m5-launcher/"
@@ -56,7 +56,7 @@ if getattr(M5, "KINDLE", False):
     # Kindle（Oasis）は画面が細かく、24 ドットの字だと大きすぎて 1 行に少ししか入らないので、ログは 16 ドットの字にする
     # （見出しと端末 ID はそのまま）
     con.font = gfx.font(16)
-    con.line_h = gfx.font_h(con.font) + 2
+    con.line_h = line_height(con.font)
     con.rows = max(1, (con.h - con.top) // con.line_h)
 
 

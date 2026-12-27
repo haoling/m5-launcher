@@ -9,6 +9,13 @@ import time
 from . import gfx
 
 
+def line_height(font):
+    """1 行の高さ。Kindle はなめらかな字（Noto）が fontHeight（元の点の字の高さ）より 4 割ほど背が高いので、
+    そのぶん空ける（2 ドットだと下の行の背景が上の行の下半分を消していた）。"""
+    h = gfx.font_h(font)
+    return h + (h * 5 // 8 if getattr(M5, "KINDLE", False) else 2)
+
+
 class Console:
     def __init__(self, title=None):
         lcd = M5.Lcd
@@ -19,7 +26,7 @@ class Console:
         self.bg = 0xFFFFFF if self.paper else 0x000000
         # 本文は標準の字、タイトルは見出しの字（Core2 は 12 / 16 ドット、Paper は 24 ドット）
         self.font = gfx.font()
-        self.line_h = gfx.font_h(self.font) + 2
+        self.line_h = line_height(self.font)
         self.margin = 16 if self.paper else 4
         self.title_font = gfx.font(gfx.LARGE)
         title_h = gfx.font_h(self.title_font) + 6
