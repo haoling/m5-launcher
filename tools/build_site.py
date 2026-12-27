@@ -20,6 +20,7 @@
                             install.sh（初回用）
   kpm/manifest.json         KPM（Kindle Package Manager）の配布元。manifest.v2.json も同じ中身（kindle/kpm/）
   kpm/packages/...          そのパッケージ（.kpkg）
+  pcpen/M5PcPen.exe         PC に書く の Windows 側（--pcpen-exe があれば）
 
 使い方:
   python3 tools/build_site.py --firmware-dir build/firmware --fonts-dir build/shared-fonts --out _site
@@ -376,6 +377,7 @@ def main():
     ap.add_argument("--kindle-bin", help="kindle/build.sh で作った micropython（Kindle 用）")
     ap.add_argument("--kindle-dropbear", help="kindle/build-dropbear.sh で作った dropbearmulti（Kindle 用）")
     ap.add_argument("--kindle-fonts", help="tools/make_kindle_fonts.py の出力（Kindle 用の字体）")
+    ap.add_argument("--pcpen-exe", help="windows/pcpen を dotnet build した M5PcPen.exe（PC に書く の Windows 側）")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--mpy-cross", default="mpy-cross", help="mpy-cross のコマンド")
     ap.add_argument("--no-mpy", action="store_true", help=".mpy を作らず .py だけを配る")
@@ -398,6 +400,10 @@ def main():
                  Path(args.kindle_fonts) if args.kindle_fonts else None,
                  Path(args.kindle_dropbear) if args.kindle_dropbear else None)
     build_kpm(out)
+    if args.pcpen_exe:
+        (out / "pcpen").mkdir(exist_ok=True)
+        shutil.copy2(args.pcpen_exe, out / "pcpen" / "M5PcPen.exe")
+        print("pcpen: M5PcPen.exe")
 
 
 if __name__ == "__main__":

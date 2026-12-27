@@ -1,0 +1,9 @@
+{
+  "name": "PC に書く",
+  "description": "Scribe のペンで、Windows PC の画面に直接書き込む",
+  "version": 1,
+  "devices": [
+    "kindle"
+  ],
+  "order": 26
+}

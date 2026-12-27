@@ -203,9 +203,20 @@ jobs:
           name: kindle-micropython
           path: build/kindle
 
+      # PC に書く の Windows 側（.NET Framework 4.8 の .exe。ランナーに入っている dotnet で作れる）
+      - name: Build M5PcPen.exe
+        run: dotnet build -c Release -nologo windows/pcpen/PcPen.csproj
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m5pcpen-exe
+          path: windows/pcpen/bin/Release/net48/M5PcPen.exe
+          if-no-files-found: error
+
       - name: Build site
         run: |
           python3 tools/build_site.py \
+            --pcpen-exe windows/pcpen/bin/Release/net48/M5PcPen.exe \
             --firmware-dir build/firmware \
             --fonts-dir build/shared-fonts \
             --kindle-bin build/kindle/micropython \
