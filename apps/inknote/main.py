@@ -31,6 +31,10 @@ BLACK = 0x000000
 WHITE = 0xFFFFFF
 NOTE_DIR = "/sd/notes/note"
 CONF = "/sd/config/inknote.json"
+# クリップボード（アプリを閉じても残る。付箋ボードなど、ほかのアプリとも共有する）。形式は .ink と同じ
+# （"INK1"、int16 のスプライトの幅・高さ、線の並び）。inkclip.json に {"src": 切り取った・写したページ, "n": 線の数}
+CLIP = "/sd/config/inkclip.ink"
+CLIP_META = "/sd/config/inkclip.json"
 SIM = os.getenv("M5K_SIM") == "1"
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
@@ -487,6 +491,7 @@ class Note:
         return "%s/%03d.ink" % (NOTE_DIR, self.pages[i])
 
     def open_page(self, i):
+        self.paste_n = 0
         self.sel = None
         self.drag = None
         _lcd.snap_free()
@@ -682,16 +687,6 @@ class Note:
             for i, col in data:
                 self.page.strokes[i] = (col, self.page.strokes[i][1])
             self.page.rewrite()
-            return
-        if kind == "moved":
-            removed, path, n = data
-            other = Page(path, self.SW, self.SH)
-            del other.strokes[-n:]
-            other.rewrite()
-            for i, st in removed:
-                self.page.strokes.insert(i, st)
-            self.page.rewrite()
-            self.repaint_strokes([st for _i, st in removed])
             return
         if kind == "edit":
             old = []
@@ -1120,7 +1115,11 @@ class Note:
         if not sel or self.sel_locked():
             return
         self.sel_clear()
-        idx = sorted(sel["idx"])
+        self.sel_delete_now(sel["idx"])
+
+    def sel_delete_now(self, idx):
+        self.sel = None
+        idx = sorted(idx)
         removed = [(i, self.page.strokes[i]) for i in idx]
         for i in reversed(idx):
             del self.page.strokes[i]
@@ -1164,13 +1163,9 @@ class Note:
         if len(idx) > 1 or grouped:
             items.append(("ungroup", "グループを解く") if grouped else ("group", "グループにする"))
         items.append(("unlock", "ロックを解く") if locked else ("lock", "ロックする（選ぶだけにする）"))
-        items.append(("dup", "複製する"))
+        items.append(("copy", "コピー"))
         if not locked:
-            if self.cur > 0:
-                items.append(("to_prev", "前のページへ移す"))
-            if self.cur < len(self.pages) - 1:
-                items.append(("to_next", "次のページへ移す"))
-            items.append(("to_new", "新しいページへ移す"))
+            items.append(("cut", "切り取り"))
         items.append(("close", "閉じる"))
         key = self.pick_menu(items)
         _lcd.snap_free()
@@ -1192,13 +1187,14 @@ class Note:
         elif key == "unlock":
             self.sel = {"idx": idx}
             self.set_cols(lambda c: c & ~C_LOCK)
-        elif key == "dup":
-            self.sel = None
-            self.duplicate(idx)
+        elif key == "copy":
+            self.clip_put(idx)
+            self.sel_show(idx)
             return
-        elif key in ("to_prev", "to_next", "to_new"):
-            self.sel = None
-            self.move_to_page(idx, key)
+        elif key == "cut":
+            self.clip_put(idx)
+            self.sel = {"idx": idx, "drawn": None}
+            self.sel_delete_now(idx)
             return
         self.sel = None
         self.sel_show(idx)
@@ -1227,21 +1223,48 @@ class Note:
             return None
         return items[(ty - y0) // ih][0]
 
-    def duplicate(self, idx):
-        """選んだ線を 5 mm ずらして写し、写した方を選ぶ。グループは新しい番号にし、ロックは外す。"""
-        self.sel_clear()
-        off = int(5 * self.dpmm)
+    # --- クリップボード
+
+    def clip_put(self, idx):
+        """選んだ線をクリップボードに書く（前の中身は消える）。ロックは外し、グループはそのまま。"""
+        sts = [(self.page.strokes[i][0] & ~C_LOCK, self.page.strokes[i][1]) for i in idx]
+        with open(CLIP + ".new", "wb") as f:
+            f.write(b"INK1" + bytes(array("h", [self.SW, self.SH])))
+            for st in sts:
+                f.write(Page._rec(st))
+        os.rename(sd_path(CLIP + ".new"), sd_path(CLIP))
+        with open(CLIP_META, "w") as f:
+            json.dump({"src": self.page.path, "n": len(sts)}, f)
+        self.paste_n = 0
+
+    def clip_has(self):
+        try:
+            return os.stat(sd_path(CLIP))[6] > 8
+        except OSError:
+            return False
+
+    def clip_paste(self):
+        """クリップボードの線をこのページに足して、足した線を選ぶ。写したのと同じページなら、貼るたびに 5 mm ずつずらす。
+        グループの番号は、このページで使っていない番号に付け直す。"""
+        clip = Page(CLIP, self.SW, self.SH)
+        if not clip.strokes:
+            return
+        try:
+            with open(CLIP_META) as f:
+                src = json.load(f).get("src")
+        except (OSError, ValueError):
+            src = None
+        self.paste_n = getattr(self, "paste_n", 0) + (1 if src == self.page.path else 0)
+        off = int(5 * self.dpmm) * self.paste_n
         base = max([grp(c) for c, _p in self.page.strokes] + [0])
         remap = {}
         sts = []
-        for i in idx:
-            col, pts = self.page.strokes[i]
+        for col, pts in clip.strokes:
             g = grp(col)
             if g:
-                if g not in remap:
-                    remap[g] = base + 1 + len(remap)
+                remap.setdefault(g, base + 1 + len(remap))
                 g = remap[g]
-            new = self.xform_pts(pts, (0, 0, 1.0, 0.0, off, off))
+            new = self.xform_pts(pts, (0, 0, 1.0, 0.0, off, off)) if off else pts
             st = ((col & C_WHITE) | (g << 4), new)
             self.page.append(st)
             sts.append(st)
@@ -1249,26 +1272,10 @@ class Note:
         self.undo.append(("add", sts))
         self.flush()
         n = len(self.page.strokes)
+        self.tool = "select"
+        self.conf["tool"] = "select"
+        save_conf(self.conf)
         self.sel_show(list(range(n - len(sts), n)))
-
-    def move_to_page(self, idx, where):
-        if where == "to_new":
-            self.pages.append(self.pages[-1] + 1)
-            target = len(self.pages) - 1
-        else:
-            target = self.cur + (-1 if where == "to_prev" else 1)
-        other = Page(self.page_path(target), self.SW, self.SH)
-        removed = [(i, self.page.strokes[i]) for i in sorted(idx)]
-        for _i, st in removed:
-            other.append(st)
-        for i, _st in reversed(removed):
-            del self.page.strokes[i]
-        self.page.rewrite()
-        self.undo.append(("moved", (removed, other.path, len(removed))))
-        self.repaint_strokes([st for _i, st in removed])
-        self.bar_now()
-        self.message("%d ページへ移しました。" % (target + 1))
-        self.draw_all()
 
     # --- 道具のパレット
 
@@ -1406,7 +1413,7 @@ class Note:
     def menu(self):
         lcd = M5.Lcd
         paper_name = dict(PAPERS).get(self.paper, "罫線")
-        items = [("paper", "紙: %s（押すと変わる）" % paper_name),
+        items = ([("paste", "貼り付け")] if self.clip_has() else []) + [("paper", "紙: %s（押すと変わる）" % paper_name),
                  ("delete", "このページを消す"),
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
                  ("help", "PC で見るには"),
@@ -1442,6 +1449,10 @@ class Note:
                 return self.menu()
             if key == "delete":
                 self.delete_page()
+                return
+            if key == "paste":
+                self.draw_all()
+                self.clip_paste()
                 return
             if key == "calib" and self.pen:
                 self.calibrate()
@@ -1806,13 +1817,17 @@ def _demo_select(self):
         self.erase_at(int(star[0]), int(star[1]), 40, {}) 
         self.sel_clear()
         self.sel_show(sel)
-        self.duplicate(sel)
-        shot()
-        dup = self.sel["idx"]
+        self.clip_put(sel)  # コピー
         self.sel_clear()
-        self.move_to_page(dup, "to_new")
+        self.clip_paste()  # 同じページに貼る（5 mm ずれる）
         shot()
-        self.do_undo()
+        pasted = self.sel["idx"]
+        self.clip_put(pasted)  # 切り取り
+        self.sel_delete_now(pasted)
+        self.press("next")  # 新しいページ
+        self.clip_paste()
+        shot()
+        self.press("prev")
         shot()
         print("demo: pages", self.pages, "strokes", len(self.page.strokes))
         return
