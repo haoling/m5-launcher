@@ -59,6 +59,19 @@
         <p class="muted">2 回目からは、ランチャーで「アプリ同期」を起動すると、ランチャーとアプリが最新になります。アプリは手で <code>/apps/&lt;アプリID&gt;/</code> に置いても動きます（<code>app.json</code> と <code>main.py</code> が必要）。</p>
       </li>
     </ol>
+    <details style="margin-top:16px">
+      <summary>Kindle に入れる <span class="muted">脱獄した Kindle（Oasis・Colorsoft など）向け</span></summary>
+      <div class="body">
+        <p>一部のアプリは脱獄した Kindle でも動きます。初めて入れるときは、USB でスクリプトを 1 つ置くだけです（jobman や SSH は要りません）。</p>
+        <ol>
+          <li><a href="kindle/m5k_install.sh" download>m5k_install.sh</a> を保存する</li>
+          <li>Kindle を USB でパソコンにつなぎ、<code>documents</code> フォルダにコピーする</li>
+          <li>Kindle を Wi-Fi につなぎ、本棚の「M5 ランチャーを入れる」を開く。実行環境とアプリが入り、本棚に「M5 ランチャー」が置かれる</li>
+        </ol>
+        <p class="muted">「M5 ランチャーを入れる」は消してかまいません。2 回目からはランチャーの「アプリの同期」で最新になります。SSH が使えるなら <code>curl -fsSL -o /tmp/install.sh https://haoling.github.io/m5-launcher/kindle/install.sh &amp;&amp; sh /tmp/install.sh</code> でも入れられます（<code>| sh</code> でパイプすると止まります）。</p>
+        <p class="muted">外から SSH で入る「リモート接続」は、トンネルのトークンを <code>remote.token</code>、公開鍵を <code>authorized_keys</code> という名前のファイルにして、受け取り箱アプリへ送ってからオンにします。</p>
+      </div>
+    </details>
   </section>
 
   <section>
