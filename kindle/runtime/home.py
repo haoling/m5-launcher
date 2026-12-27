@@ -17,6 +17,9 @@
 #
 # 画面は Oasis の比率に合わせて 720x960（1.75 倍で 1260x1680）。アプリは今までどおり 540x960 で動かす。
 # 並べるアプリは同期アプリが書く installed.json（名前・並び順・Kindle での扱い）から。
+# 並び順と非表示は M5Paper のランチャーと同じ sd/config/apps.json（{"apps": [{"id", "name", "hidden"}, ...]}）。
+# タイルを長押しすると「隠すものを選ぶ」画面になり、触ったタイルを隠す・出す（apps.json の hidden を書き換える。
+# 同期しても残る）。もう一度長押しするか「おわる」で戻る。「アプリの同期」だけは隠せない（apps.json で隠しても出す）。
 # M5Paper のランチャーにある、起動を速くする・メモリを節約する仕掛け（タイルのキャッシュ、待ち時間の先読み、
 # 眠る nap など）は持たない（Kindle はメモリも速さも足りる）。
 import sys
@@ -78,6 +81,8 @@ LINE_GAP = 12
 RC = "/var/tmp/m5k-home.rc"  # run.sh に返す終了コード（75 = 読み直す）
 CHANGED = "/var/tmp/m5k-runtime-changed"  # 同期アプリが、実行環境を新しくしたときに置く
 SAVER_PID = "/var/tmp/m5k-clocksaver/pid"
+LAYOUT_FILE = "/sd/config/apps.json"  # 並び順と非表示（M5Paper と同じ形。端末ごと。同期では消えない）
+LONG_MS = 800  # これだけ押し続けたら長押し
 PIC_PID = "/var/tmp/m5k-picsaver/pid"
 
 
@@ -106,10 +111,10 @@ def load_items():
     for aid, a in state.items():
         if not exists("%s/apps/%s/main.py" % (ROOT, aid)):
             continue
-        apps.append((a.get("order", 100), a.get("name") or aid, aid, a.get("kindle") or {}))
+        apps.append((a.get("order", 100), a.get("name") or aid, aid, a.get("kindle") or {}, a.get("hidden") is True))
     apps.sort()
     items = []
-    for _order, name, aid, k in apps:
+    for _order, name, aid, k, a_hidden in apps:
         icon = "%s/apps/%s/icon.png" % (ROOT, aid)
         if k.get("run") == "clocksaver":
             # 時計は 1 枚。開くとスリープ画面の時計（時計セイバー）の設定画面（Kindle では時計の main.py）で、
@@ -118,12 +123,97 @@ def load_items():
             # 画像セイバー（スリープ画面に画像をランダムに出す。時計セイバーと排他）は時計の隣に置く
             items.append({"kind": "picsaver", "name": "画像セイバー", "icon": None})
         else:
-            items.append({"kind": "app", "id": aid, "name": name, "icon": icon})
+            items.append({"kind": "app", "id": aid, "name": name, "icon": icon, "hidden": a_hidden})
     if not any(it["kind"] == "picsaver" for it in items):
         items.append({"kind": "picsaver", "name": "画像セイバー", "icon": None})
     items.append({"kind": "sync", "name": "アプリの同期", "icon": ROOT + "/runtime/sync/icon.png"})
     items.append({"kind": "remote", "name": "リモート接続", "icon": None})
     return items
+
+
+def item_key(it):
+    """apps.json での id。アプリはアプリの id、ほかは種類（picsaver・remote・sync）。"""
+    return it["id"] if it["kind"] == "app" else it["kind"]
+
+
+def can_hide(it):
+    return it["kind"] != "sync"  # 同期を隠すと、新しいアプリも入れられなくなる
+
+
+# M5Paper のランチャー（device/launcher/core.py）と同じ決まり:
+# - 配列の順に並べる。"hidden": true のものは出さない
+# - 配列に無いもの（新しく入ったアプリなど）は、今の並び（installed.json の order）の順で後ろに足し、ファイルを書き直す。
+#   app.json に "hidden": true があるアプリは、足すときに隠す
+# - 配列にあって今は無いものは、設定を残したまま飛ばす
+# - 要素は "sync" のような文字列だけでもよい。"name" は人が読むためのもの
+
+
+def load_layout():
+    try:
+        with open(LAYOUT_FILE) as f:
+            conf = json.load(f)
+    except (OSError, ValueError):
+        return None
+    items = conf.get("apps") if isinstance(conf, dict) else conf
+    if not isinstance(items, list):
+        return None
+    result, seen = [], set()
+    for it in items:
+        if isinstance(it, str):
+            it = {"id": it}
+        if not isinstance(it, dict) or not isinstance(it.get("id"), str) or it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        result.append(it)
+    return result
+
+
+def entry_json(it):
+    # id・name・hidden の順に並べる（M5Paper と同じ書き方）
+    parts = ['"id": ' + json.dumps(it["id"])]
+    if "name" in it:
+        parts.append('"name": ' + json.dumps(it["name"]))
+    parts.append('"hidden": ' + ("true" if it.get("hidden") else "false"))
+    for k in sorted(it):
+        if k not in ("id", "name", "hidden"):
+            parts.append(json.dumps(k) + ": " + json.dumps(it[k]))
+    return "{" + ", ".join(parts) + "}"
+
+
+def save_layout(layout):
+    try:
+        os.mkdir("/sd/config")
+    except OSError:
+        pass
+    text = '{\n  "apps": [\n    ' + ",\n    ".join(entry_json(it) for it in layout) + "\n  ]\n}\n"
+    try:
+        with open(LAYOUT_FILE, "w") as f:
+            f.write(text)
+    except OSError as e:
+        print("home: cannot write", LAYOUT_FILE, e)
+
+
+def apply_layout(items):
+    """items（installed.json の順）を apps.json の順に並べ替える。(並べたもの, apps.json の中身) を返す。
+    隠すものも含めて返す（隠すかは apps.json の hidden）。"""
+    layout = load_layout()
+    changed = layout is None
+    layout = layout or []
+    by_id = {item_key(it): it for it in items}
+    listed = set()
+    for e in layout:
+        listed.add(e["id"])
+        it = by_id.get(e["id"])
+        if it is not None and e.get("name") != it["name"]:
+            e["name"] = it["name"]  # 名前だけの違いでは書き直さない
+    for it in items:
+        if item_key(it) not in listed:
+            layout.append({"id": item_key(it), "name": it["name"], "hidden": it.get("hidden") is True})
+            changed = True
+    if changed:
+        save_layout(layout)
+    ordered = [by_id[e["id"]] for e in layout if e["id"] in by_id]
+    return ordered, layout
 
 
 def pid_alive(path):
@@ -194,10 +284,56 @@ def draw_net(x, y, fh, st):
 
 class Home:
     def __init__(self):
-        self.items = load_items()
+        self.all, self.layout = apply_layout(load_items())
+        self.edit = False  # 隠すものを選んでいる間は True（隠したものも全部並べる）
         self.page = 0
+        self.refresh()
         self.icons = {}  # パス → 中身（何度も読まない）
         self.minute = None  # ヘッダーに出している時刻の「分」（変わったら描き直す）
+
+    def refresh(self):
+        """並べるタイルを決め直す（ページが減ったら最後のページへ）。"""
+        if self.edit:
+            self.items = self.all
+        else:
+            self.items = [it for it in self.all if not self.is_hidden(it)]
+        self.page = min(self.page, self.pages() - 1)
+
+    def entry(self, it):
+        k = item_key(it)
+        for e in self.layout:
+            if e["id"] == k:
+                return e
+        return {}
+
+    def is_hidden(self, it):
+        return can_hide(it) and bool(self.entry(it).get("hidden"))
+
+    def set_edit(self, on):
+        if self.edit == on:
+            return
+        # 今のページの先頭のタイルが、切り替えた後もなるべく同じページに来るようにする
+        first = self.items[self.page * PER_PAGE] if self.page * PER_PAGE < len(self.items) else None
+        self.edit = on
+        self.page = 0
+        self.refresh()
+        if first in self.items:
+            self.page = self.items.index(first) // PER_PAGE
+        elif not on:
+            # 隠したもの（今は出さない）なら、その後ろで最初に出ているもののページへ
+            for it in self.all[self.all.index(first) + 1:] if first in self.all else []:
+                if it in self.items:
+                    self.page = self.items.index(it) // PER_PAGE
+                    break
+        self.page = min(self.page, self.pages() - 1)
+
+    def toggle_hidden(self, it):
+        e = self.entry(it)
+        if not can_hide(it) or not e:
+            return False
+        e["hidden"] = not e.get("hidden")
+        save_layout(self.layout)
+        return True
 
     def pages(self):
         return max(1, (len(self.items) + PER_PAGE - 1) // PER_PAGE)
@@ -223,7 +359,8 @@ class Home:
         return self.icons[path]
 
     def draw_header(self, pressed=False):
-        """ヘッダー: 左から時刻・通信（Wi-Fi / LTE とアンテナ）・電池、右端に「Kindle に戻る」。"""
+        """ヘッダー: 左から時刻・通信（Wi-Fi / LTE とアンテナ）・電池、右端に「Kindle に戻る」。
+        隠すものを選んでいる間は、左に説明、右端に「おわる」。"""
         lcd = M5.Lcd
         lcd.fillRect(0, 0, W, HEADER_H - 3, WHITE)
         f = gfx.font(gfx.LARGE)
@@ -233,6 +370,12 @@ class Home:
         y = (HEADER_H - 3 - fh) // 2
         t = now_local()
         self.minute = t[4]
+        if self.edit:
+            bx = self.back_rect()[0]
+            lcd.drawString(gfx.fit("触ると隠す・出す", bx - 40), 20, y)
+            self.draw_back(pressed)
+            lcd.fillRect(0, HEADER_H - 3, W, 3, BLACK)
+            return
         lcd.drawString("%d:%02d" % (t[3], t[4]), 20, y)
         x = 20 + lcd.textWidth("00:00") + 28
         x = draw_net(x, y, fh, netstat.status_cached())
@@ -254,7 +397,7 @@ class Home:
         f = gfx.font(gfx.LARGE)
         lcd.setFont(f)
         lcd.setTextColor(fg, bg)
-        lcd.drawCenterString("Kindle に戻る", bx + bw // 2, by + (bh - gfx.font_h(f)) // 2)
+        lcd.drawCenterString("おわる" if self.edit else "Kindle に戻る", bx + bw // 2, by + (bh - gfx.font_h(f)) // 2)
 
     def redraw_header(self, pressed=False):
         lcd = M5.Lcd
@@ -276,17 +419,36 @@ class Home:
         lcd.setFont(f)
         fh = gfx.font_h(f)
         lh = fh + LINE_GAP * NAME_FONT // 24
-        state = item_state(it)
+        if self.edit:
+            # 隠すものを選んでいる間は、オン・オフの代わりに「隠す」（黒い札）・「表示」（白い札）を出す。同期は札なし
+            hid = self.is_hidden(it)
+            state = hid if can_hide(it) else None
+            badge = "隠す" if hid else "表示"
+        else:
+            state = item_state(it)
+            badge = "オン" if state else "オフ"
         lines = gfx.wrap(it["name"], w - 12)
         if state is not None:
-            lines = lines[:1] + ["オン" if state else "オフ"]
+            lines = lines[:1] + [badge]
         elif len(lines) > 2:
             lines = [lines[0], gfx.fit("".join(lines[1:]), w - 12)]
         top = y + (h - ICON - 8 - 2 * lh) // 2  # 名前が 1 行でも 2 行でも、アイコンの高さをそろえる
         ix = x + (w - ICON) // 2
         data = self.icon(it["icon"]) if it["icon"] else None
         drawn = False
-        if data and not inverted:
+        faded = self.edit and self.is_hidden(it)
+        if faded:
+            # 隠すものは、アイコンを描かずに点線の枠だけにする（電子ペーパーでは灰色より見分けやすい）
+            for d in range(0, ICON, 12):
+                for px, py, pw, ph in ((ix + d, top, 6, 3), (ix + d, top + ICON - 3, 6, 3),
+                                       (ix, top + d, 3, 6), (ix + ICON - 3, top + d, 3, 6)):
+                    lcd.fillRect(px, py, pw, ph, fg)
+            lcd.setTextColor(fg, bg)
+            lcd.setTextSize(2)
+            lcd.drawCenterString(it["name"][:1], ix + ICON // 2, top + ICON // 2 - fh)
+            lcd.setTextSize(1)
+            drawn = True
+        if data and not inverted and not drawn:
             try:
                 lcd.drawImage(data, ix, top, 0, 0, 0, 0, ICON / 128)
                 drawn = True
@@ -365,7 +527,7 @@ class Home:
     def hit(self, x, y):
         bx, by, bw, bh = self.back_rect()
         if y < HEADER_H and x >= bx - 20:
-            return ("back", None)
+            return ("done" if self.edit else "back", None)
         if self.pages() > 1 and y >= H - FOOTER_H:
             return ("page", -1 if x < W // 2 else 1)
         if HEADER_H <= y < HEADER_H + self.grid_h():
@@ -459,6 +621,17 @@ def toggle_picsaver(it):
         notice("画像セイバー: %s" % ("オン（%d 枚）" % n if now else "オフ"))
 
 
+def held(ms):
+    """指を ms 離さずにいたら True（離したら、その時点で False）。"""
+    t0 = time.ticks_ms()
+    while M5.Touch.getCount():
+        if time.ticks_diff(time.ticks_ms(), t0) >= ms:
+            return True
+        M5.update()
+        M5.wait_input(30)
+    return False
+
+
 def wait_release():
     while M5.Touch.getCount():
         M5.update()
@@ -519,8 +692,18 @@ def main():
                 home.redraw_header()  # 1 分ごとに時刻・通信・電池を描き直す（スリープの間は描かない）
             continue
         kind, arg = home.hit(M5.Touch.getX(), M5.Touch.getY())
+        if kind == "tile" and held(LONG_MS):
+            # 長押し: 隠すものを選ぶ画面に入る・出る（指を離す前に描き替えて、長押しが効いたと分かるようにする）
+            home.set_edit(not home.edit)
+            home.draw(True)
+            wait_release()
+            continue
         wait_release()
-        if kind == "back":
+        if kind == "done":
+            home.redraw_header(True)
+            home.set_edit(False)
+            home.draw(True)
+        elif kind == "back":
             # 押したことが分かるようボタンを反転し、Kindle のホームが出るまで知らせを出しておく
             # （run.sh が裏方を戻してホームを出すまで数秒かかる）
             home.redraw_header(True)
@@ -530,6 +713,10 @@ def main():
             home.turn(arg)
         elif kind == "tile":
             it = home.items[home.page * PER_PAGE + arg]
+            if home.edit:
+                if home.toggle_hidden(it):
+                    home.redraw_tile(arg)
+                continue
             home.redraw_tile(arg, True)  # 押したことが分かるよう反転する
             if it["kind"] == "remote":
                 toggle(it)
@@ -549,7 +736,9 @@ def main():
                     # ランチャー自身が新しくなったかもしれないので、読み直す（run.sh がもう一度起動する）
                     os.remove(CHANGED)
                     finish(75)
+                page = home.page
                 home = Home()  # アプリが増えた・減った
+                home.page = min(page, home.pages() - 1)
             else:
                 failed = run("%s/apps/%s" % (ROOT, it["id"]), it["name"])
                 wait_awake()
