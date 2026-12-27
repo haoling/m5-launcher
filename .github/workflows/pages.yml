@@ -116,10 +116,31 @@ jobs:
           sudo apt-get install -y gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
           kindle/build.sh
 
+      # リモート接続の SSH サーバー（dropbear、musl の静的リンク。zig で作る）。build-dropbear.sh が変わったときだけ作り直す
+      - name: Cache dropbear
+        id: dropbear-cache
+        uses: actions/cache@v4
+        with:
+          path: kindle/.build/out/dropbearmulti
+          key: kindle-dropbear-${{ hashFiles('kindle/build-dropbear.sh') }}
+
+      - uses: actions/setup-python@v6
+        if: steps.dropbear-cache.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.11"
+
+      - name: Build dropbear
+        if: steps.dropbear-cache.outputs.cache-hit != 'true'
+        run: |
+          pip install "ziglang==0.17.1"
+          kindle/build-dropbear.sh
+
       - uses: actions/upload-artifact@v4
         with:
           name: kindle-micropython
-          path: kindle/.build/out/micropython
+          path: |
+            kindle/.build/out/micropython
+            kindle/.build/out/dropbearmulti
           if-no-files-found: error
 
   site:
@@ -188,6 +209,7 @@ jobs:
             --firmware-dir build/firmware \
             --fonts-dir build/shared-fonts \
             --kindle-bin build/kindle/micropython \
+            --kindle-dropbear build/kindle/dropbearmulti \
             --kindle-fonts build/kindle-fonts \
             --version "uiflow-$(cat firmware/uiflow-version.txt)+$(git rev-parse --short HEAD)" \
             --out _site

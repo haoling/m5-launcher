@@ -12,9 +12,13 @@
 # - オンの間はスクリーンセーバーに入らないようにする（眠ると Wi-Fi が切れて外から届かない）
 # - REMOTE_HOURS 時間（既定 3、sd/config/remote.hours で変えられる）たつと自分でオフにする
 # - 会社などの Wi-Fi が QUIC（UDP）を通さなくてもつながるように、http2（TCP 443）で張る
-# - SSH の受け口（22 番）が開いていなければ、USBNetLite などの dropbear を 127.0.0.1:22 だけで起動する
-#   （会社などの Wi-Fi には開けない）。オフにすると、自分で起動した dropbear だけ止める。
-#   起動の仕方を変えたいときは sd/config/remote.sshd に 1 行でコマンドを書く
+# - SSH の受け口（22 番）が開いていなければ、同梱の dropbear（<ROOT>/bin/dropbearmulti、kindle/build-dropbear.sh）を
+#   127.0.0.1:22 だけで起動する（会社などの Wi-Fi には開けない）。jobman や USBNetLite は要らない。
+#   オフにすると、自分で起動した dropbear だけ止める。起動の仕方を変えたいときは sd/config/remote.sshd に 1 行でコマンドを書く
+# - 鍵は <ROOT>/sd/config/ssh/（authorized_keys と dropbear_*_host_key）。無ければ初めてオンにしたときに jobman・USBNetLite の
+#   ものを写す（同じ鍵で入れて、指紋も変わらない）。どちらにも無ければホスト鍵は作る。authorized_keys は
+#   「authorized_keys」という名前のファイルを受け取り箱で送れば（sd/books/ に届く）、オンにしたときに足す
+# - パスワードでは入れない（鍵だけ）。scp は scp -O で使える（SFTP は無い）
 # - システムのファイルは書き換えない。再起動すれば止まる
 ROOT=$(cd "$(dirname "$0")" && pwd)
 LOG=$ROOT/remote.log
@@ -23,6 +27,10 @@ TOKEN=$ROOT/sd/config/remote.token
 HOURS_FILE=$ROOT/sd/config/remote.hours
 SSHD_FILE=$ROOT/sd/config/remote.sshd
 KEYDIR=$ROOT/sd/config/dropbear
+SSH_DIR=$ROOT/sd/config/ssh
+DROPBEAR=$ROOT/bin/dropbearmulti
+INBOX_KEYS=$ROOT/sd/books/authorized_keys
+SCP_DIR=/var/tmp/m5k-ssh/bin   # dropbear の PATH に入っている（build-dropbear.sh）
 SSHD_PID=/var/tmp/m5k-remote-sshd.pid
 RUN=/var/tmp/m5k-remote
 PID=$RUN/pid
@@ -112,12 +120,72 @@ log_to_book() {
   tail -n 60 "$LOG" >"$ROOT/sd/books/remote-log.txt" 2>/dev/null
 }
 
+# 鍵を sd/config/ssh/ にそろえる。前に使っていた jobman・USBNetLite の鍵があれば写す（一度だけ。jobman を消しても入れる）
+prepare_keys() {
+  mkdir -p "$SSH_DIR"
+  if [ ! -s "$SSH_DIR/authorized_keys" ]; then
+    for f in /mnt/us/jobman/ssh/etc/dropbear/authorized_keys /mnt/us/usbnetlite/etc/dropbear/authorized_keys \
+      /mnt/us/usbnet/etc/authorized_keys; do
+      if [ -s "$f" ]; then
+        cp "$f" "$SSH_DIR/authorized_keys" && log "sshd: authorized_keys copied from $f"
+        break
+      fi
+    done
+  fi
+  if [ -s "$INBOX_KEYS" ]; then
+    # 受け取り箱から: まだ無い行だけ足す（Windows の改行も直す）
+    tr -d '\r' <"$INBOX_KEYS" | while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      grep -qxF "$line" "$SSH_DIR/authorized_keys" 2>/dev/null || echo "$line" >>"$SSH_DIR/authorized_keys"
+    done
+    rm -f "$INBOX_KEYS"
+    log "sshd: authorized_keys added from sd/books"
+  fi
+  if ! ls "$SSH_DIR"/dropbear_*_host_key >/dev/null 2>&1; then
+    for d in /mnt/us/jobman/ssh/etc/dropbear /mnt/us/usbnetlite/etc/dropbear /mnt/us/usbnet/etc; do
+      for k in "$d"/dropbear_*_host_key; do
+        [ -f "$k" ] && cp "$k" "$SSH_DIR/" && log "sshd: host key copied from $k"
+      done
+      ls "$SSH_DIR"/dropbear_*_host_key >/dev/null 2>&1 && break
+    done
+  fi
+  if ! ls "$SSH_DIR"/dropbear_*_host_key >/dev/null 2>&1; then
+    $DROPBEAR dropbearkey -t ed25519 -f "$SSH_DIR/dropbear_ed25519_host_key" >>"$LOG" 2>&1
+  fi
+}
+
+# 同梱の dropbear で起動する
+start_own_sshd() {
+  chmod 755 "$DROPBEAR" 2>/dev/null
+  prepare_keys
+  if [ ! -s "$SSH_DIR/authorized_keys" ]; then
+    log "sshd: no authorized_keys"
+    SSHD_WHY="鍵がありません（authorized_keys を受け取り箱で送ってください）"
+    return 1
+  fi
+  # scp -O で届く scp（dropbearmulti の scp）を PATH の場所に置く
+  mkdir -p "$SCP_DIR"
+  printf '#!/bin/sh\nexec %s scp "$@"\n' "$DROPBEAR" >"$SCP_DIR/scp"
+  chmod 755 "$SCP_DIR/scp"
+  keys=
+  for k in "$SSH_DIR"/dropbear_*_host_key; do
+    [ -f "$k" ] && keys="$keys -r $k"
+  done
+  log "sshd: own dropbear$keys"
+  # -s: パスワードでは入れない、-E: ログを remote.log へ
+  # shellcheck disable=SC2086
+  $DROPBEAR dropbear -E -s -p 127.0.0.1:22 -P "$SSHD_PID" -D "$SSH_DIR" $keys >>"$LOG" 2>&1
+}
+
 start_sshd() {
   sshd_up && return 0
   if [ -s "$SSHD_FILE" ]; then
     log "sshd: $(cat "$SSHD_FILE")"
     sh -c "$(cat "$SSHD_FILE")" >>"$LOG" 2>&1
+  elif [ -f "$DROPBEAR" ]; then
+    start_own_sshd || return 1
   elif [ -x /mnt/us/jobman/bin/dropbearmulti ]; then
+    # （同梱の dropbear がまだ届いていない古い配信物のときだけ）
     # jobman（KPM）の「Enable Wifi SSH」と同じ起動の仕方（鍵の置き場・authorized_keys は jobman の dropbear に
     # 組み込み済み: /mnt/us/jobman/ssh/etc/dropbear/）。設定は /mnt/us/jobman/ssh/etc/config.toml。
     # 違いは 127.0.0.1:22 だけで待つこと（Wi-Fi 側の防火壁は開けない）

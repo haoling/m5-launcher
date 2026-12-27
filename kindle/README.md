@@ -189,4 +189,8 @@ Kindle を家以外の Wi-Fi（会社など）につないだまま、外から 
 - トンネルのトークンは `m5kindle/sd/config/remote.token`（配信物には入れない）。SSH が無いときは、トークンだけを書いた `remote.token` というファイルを受け取り箱で送れば（`sd/books/` に届く）、オンにしたときにそこへ移す
 - Cloudflare 側: トンネルの ingress は `ssh://localhost:22`。Access の SSH アプリで守り、無人の踏み台からは Service Token で `cloudflared access ssh` する
 - ファイルサーバーは `ssh -L 8080:localhost:80` で通す
+- SSH サーバーは同梱の dropbear（`bin/dropbearmulti`、`kindle/build-dropbear.sh` で musl の静的リンクで作る）を `127.0.0.1:22` だけで起動する。jobman・USBNetLite は要らない
+  （22 番がもう開いていれば自分では起動しない）。鍵だけで入れる（パスワード不可）。scp は `scp -O`（SFTP は無い）
+- 鍵は `m5kindle/sd/config/ssh/`（`authorized_keys`・`dropbear_*_host_key`）。無ければ初めてオンにしたときに jobman（`/mnt/us/jobman/ssh/etc/dropbear/`）や USBNetLite の鍵を写すので、
+  同じ鍵で入れて指紋も変わらない。鍵を足すときは公開鍵を書いた `authorized_keys` というファイルを受け取り箱で送る（オンにしたときに足す）
 - ログは `m5kindle/remote.log`。再起動すれば止まる
