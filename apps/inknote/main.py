@@ -41,7 +41,7 @@ WIDTHS = (("細", 1.2), ("中", 2.2), ("太", 4.0))  # 線の太さの名前と�
 ERASER_R = 12.0  # 消しゴムの半径（同じ単位）
 PAPERS = (("lines", "罫線"), ("grid", "方眼"), ("dots", "点"), ("plain", "無地"))
 # 道具（上の帯の「道具」ボタンで選ぶ）。帯に出す短い名前と、パレットの名前
-TOOLS = (("pen", "ペン", "ペン"), ("line", "直線", "直線"), ("rect", "四角", "四角"), ("circle", "円", "円"),
+TOOLS = (("select", "選択", "選択"), ("pen", "ペン", "ペン"), ("line", "直線", "直線"), ("rect", "四角", "四角"), ("circle", "円", "円"),
          ("ellipse", "楕円", "楕円"), ("poly", "多角", "多角形"), ("stamp", "印", "スタンプ"))
 STAMP_MM = 7.0  # スタンプの大きさ（半分の幅、mm）
 
@@ -211,6 +211,8 @@ class Pen:
         self.rubber = False
         self.side = False
         self.near = False
+        self.near_tip = self.near_rubber = False
+        self.last = 0
         print("inknote: pen %s x%r y%r p%r aff=%r" % (path, self.xr, self.yr, self.pr, self.aff))
 
     def close(self):
@@ -236,7 +238,11 @@ class Pen:
         """入力を 1 件読み、EV_SYN（1 回分そろった）なら True。無ければ None。"""
         ev = kindle.ev_read(self.fd, timeout)
         if ev is None:
+            # 離れた知らせを取りこぼしても、2 秒何も来なければ離れたことにする（近いままだと指が効かない）
+            if self.near and time.ticks_diff(time.ticks_ms(), self.last) > 2000:
+                self.near = self.near_tip = self.near_rubber = False
             return None
+        self.last = time.ticks_ms()
         t, c, v = ev
         if t == EV_ABS:
             if c == ABS_X:
@@ -249,10 +255,13 @@ class Pen:
             if c == BTN_TOUCH:
                 self.touch = v != 0
             elif c == BTN_TOOL_RUBBER:
+                # ペンのお尻を近づけた・離した。ペン先とお尻の「近い」は別々に持つ（お尻を離したのに近いままだと、指が効かなくなった）
                 self.rubber = v != 0
-                self.near = v != 0 or self.near
+                self.near_rubber = v != 0
+                self.near = self.near_tip or self.near_rubber
             elif c == BTN_TOOL_PEN:
-                self.near = v != 0
+                self.near_tip = v != 0
+                self.near = self.near_tip or self.near_rubber
             elif c in (BTN_STYLUS, BTN_STYLUS2):
                 self.side = v != 0
         return t == EV_SYN
@@ -340,6 +349,42 @@ class Page:
 _bb = {}
 
 
+def point_in_poly(x, y, poly):
+    """(x, y) が折れ線 poly（閉じているとみなす）の中か（偶奇の規則）。"""
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def stroke_hit(pts, x, y, rr):
+    """(x, y) から半径 rr の丸が、線（折れ線。点と点の間の線分も）に触れるか。直線・図形は点が少ないので、点だけでなく線分で見る。"""
+    n = len(pts) // 3
+    if n == 1:
+        d = rr + pts[2] // 4
+        return (pts[0] - x) ** 2 + (pts[1] - y) ** 2 <= d * d
+    for k in range(n - 1):
+        ax, ay, ar = pts[k * 3], pts[k * 3 + 1], pts[k * 3 + 2]
+        bx, by = pts[k * 3 + 3], pts[k * 3 + 4]
+        d = rr + ar // 4
+        if x < min(ax, bx) - d or x > max(ax, bx) + d or y < min(ay, by) - d or y > max(ay, by) + d:
+            continue
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        t = ((x - ax) * dx + (y - ay) * dy) / l2 if l2 else 0
+        t = 0 if t < 0 else 1 if t > 1 else t
+        ex, ey = ax + t * dx - x, ay + t * dy - y
+        if ex * ex + ey * ey <= d * d:
+            return True
+    return False
+
+
 def bbox(pts):
     """線の囲み (x0, y0, x1, y1)。線の点は書き終えたら変えないので、覚えておく。"""
     k = id(pts)
@@ -392,6 +437,8 @@ class Note:
         self.shape = None  # 図形を描いている途中: {"tool", "x0", "y0", "x1", "y1", "box"（下書きの範囲）}
         self.poly = []  # 多角形の頂点（確定する前）
         self.poly_box = None
+        self.sel = None  # 選んでいる線: {"idx": [番号], "box": (x0, y0, x1, y1), "drawn": 枠の下書きの範囲}
+        self.drag = None
         mkdirs(NOTE_DIR)
         self.pages = self.list_pages()
         self.cur = min(int(self.conf.get("page", 0)), max(0, len(self.pages) - 1))
@@ -425,6 +472,9 @@ class Note:
         return "%s/%03d.ink" % (NOTE_DIR, self.pages[i])
 
     def open_page(self, i):
+        self.sel = None
+        self.drag = None
+        _lcd.snap_free()
         self.poly = []
         self.poly_box = None
         self.leave_page()
@@ -532,7 +582,7 @@ class Note:
         lcd.drawCenterString(label, x + lw // 2, by + (bh - 24) // 2)
         x += lw + gap
         btn(x, "＋" if last else "▶", "next")
-        right = [("≡", "menu", False), ("戻す", "undo", False), ("消", "eraser", self.eraser),
+        right = [("≡", "menu", False), ("戻す", "undo", False), ("削除", "delsel", False) if self.sel else ("消", "eraser", self.eraser),
                  (self.tool_label(), "tools", False)]
         x = W - gap
         for label, key, on in right:
@@ -576,16 +626,12 @@ class Note:
             bx0, by0, bx1, by1 = bbox(pts)
             if x < bx0 - rr or x > bx1 + rr or y < by0 - rr or y > by1 + rr:
                 continue
-            for k in range(0, len(pts), 3):
-                d = rr + pts[k + 2] // 4
-                dx, dy = pts[k] - x, pts[k + 1] - y
-                if dx * dx + dy * dy <= d * d:
-                    hits[i] = True
-                    big = array("h", pts)
-                    for j in range(2, len(big), 3):
-                        big[j] += 8
-                    _lcd.ink(big, WHITE, 4)
-                    break
+            if stroke_hit(pts, x, y, rr):
+                hits[i] = True
+                big = array("h", pts)
+                for j in range(2, len(big), 3):
+                    big[j] += 8
+                _lcd.ink(big, WHITE, 4)
 
     def finish_erase(self, hits):
         if not hits:
@@ -612,9 +658,18 @@ class Note:
         if self.poly:
             self.poly_cancel()
             return
+        self.sel_clear()
         if not self.undo:
             return
         kind, data = self.undo.pop()
+        if kind == "edit":
+            old = []
+            for i, pts in data:
+                old.append(self.page.strokes[i])
+                self.page.strokes[i] = (self.page.strokes[i][0], pts)
+            self.page.rewrite()
+            self.repaint_strokes(old + [self.page.strokes[i] for i, _p in data])
+            return
         if kind == "add":
             n = len(data) if isinstance(data, list) else 1
             sts = self.page.strokes[-n:]
@@ -697,6 +752,10 @@ class Note:
             _lcd.snap_restore(box[0], box[1], box[2], box[3], 4)
 
     def shape_begin(self, x, y):
+        if self.tool == "select":
+            self.sel_begin(x, y)
+            self.shape = {"tool": "select"}
+            return
         if self.tool == "poly":
             self.poly_tap(x, y)
             self.shape = {"tool": "poly"}
@@ -708,6 +767,9 @@ class Note:
 
     def shape_move(self, x, y):
         sh = self.shape
+        if sh is not None and sh["tool"] == "select":
+            self.sel_move(x, y)
+            return
         if sh is None or sh["tool"] == "poly":
             return
         sh["x1"], sh["y1"] = x, y
@@ -725,6 +787,9 @@ class Note:
 
     def shape_end(self):
         sh, self.shape = self.shape, None
+        if sh is not None and sh["tool"] == "select":
+            self.sel_end()
+            return
         if sh is None or sh["tool"] == "poly":
             return
         self.undo_preview(sh["box"])
@@ -791,6 +856,233 @@ class Note:
         self.poly_box = None
         _lcd.snap_free()
         self.flush()
+
+    # --- 選択（線や図形を選んで、動かす・拡大縮小・回転・削除）
+    #
+    # 選択の道具で、線を触るとその線を、何も無い所から囲むようになぞると、囲んだ線（点の 6 割以上が中）を選ぶ。
+    # 選ぶと点線の枠と、右下に拡大縮小の四角、上に回転の丸を出す。枠の中をなぞると移動、四角で拡大縮小、丸で回転。
+    # 枠の外を触ると選ぶのをやめる。上の帯の「消」が「削除」になる。
+    # 動かしている間は、選んだ線を除いて描き直した画面を控え（snap slot 0）にして、下書きを A2 で出す。
+
+    def sel_handles(self, box):
+        x0, y0, x1, y1 = box
+        hr = 4 * self.dpmm
+        return {"scale": (x1, y1), "rotate": ((x0 + x1) / 2, max(self.top + hr, y0 - 9 * self.dpmm))}, hr
+
+    def sel_bbox(self, idx):
+        x0 = y0 = 1 << 20
+        x1 = y1 = -1
+        for i in idx:
+            a, b, c, d = bbox(self.page.strokes[i][1])
+            x0, y0, x1, y1 = min(x0, a), min(y0, b), max(x1, c), max(y1, d)
+        m = int(2 * self.dpmm)
+        return (x0 - m, y0 - m, x1 + m, y1 + m)
+
+    def sel_draw_frame(self, box):
+        """点線の枠と取っ手を描く（A2）。描いた範囲を返す。"""
+        x0, y0, x1, y1 = [int(v) for v in box]
+        th = max(2, int(self.dpmm * 0.3))
+        dash = int(2 * self.dpmm)
+        x = x0
+        while x < x1:
+            _lcd.ink_fill(x, y0, min(dash, x1 - x), th, BLACK, 4)
+            _lcd.ink_fill(x, y1 - th, min(dash, x1 - x), th, BLACK, 4)
+            x += dash * 2
+        y = y0
+        while y < y1:
+            _lcd.ink_fill(x0, y, th, min(dash, y1 - y), BLACK, 4)
+            _lcd.ink_fill(x1 - th, y, th, min(dash, y1 - y), BLACK, 4)
+            y += dash * 2
+        hs, hr = self.sel_handles(box)
+        sx, sy = hs["scale"]
+        _lcd.ink_fill(int(sx - hr), int(sy - hr), int(2 * hr), int(2 * hr), BLACK, 4)
+        _lcd.ink_fill(int(sx - hr + th * 2), int(sy - hr + th * 2), int(2 * hr - th * 4), int(2 * hr - th * 4), WHITE, 4)
+        rx, ry = hs["rotate"]
+        ring = self.lines_to_arrays([_circle_pts(rx, ry, hr * 0.8, hr * 0.8, 24)])
+        for a in ring:
+            _lcd.ink(a, BLACK, 4)
+        _lcd.ink(array("h", [int(rx), int(ry), int(hr * 0.8 * 4), int(rx), int(y0), 4]), BLACK, 4)
+        _lcd.ink(array("h", [int(rx), int(ry), int(hr * 0.5 * 4)]), BLACK, 4)
+        pad = int(hr + th * 2)
+        top = min(y0, int(ry - hr)) - pad
+        return (x0 - pad, top, x1 - x0 + 2 * pad + int(hr), y1 + int(hr) + 2 * pad - top)
+
+    def sel_show(self, idx):
+        """idx の線を選んだ状態にする（枠を出す）。"""
+        if not idx:
+            self.sel = None
+            return
+        _lcd.snap_save()
+        box = self.sel_bbox(idx)
+        self.sel = {"idx": idx, "box": box, "drawn": self.sel_draw_frame(box)}
+        self.bar_now()
+        self.flush()
+
+    def sel_clear(self):
+        if not self.sel:
+            return
+        d = self.sel["drawn"]
+        self.sel = None
+        if d:
+            _lcd.snap_restore(d[0], d[1], d[2], d[3], 2)
+        _lcd.snap_free()
+        self.bar_now()
+        self.flush()
+
+    def sel_pick(self, x, y):
+        """(x, y) にある線の番号（上に描いたものから）。無ければ None。"""
+        rr = int(2.5 * self.dpmm)
+        for i in range(len(self.page.strokes) - 1, -1, -1):
+            pts = self.page.strokes[i][1]
+            bx0, by0, bx1, by1 = bbox(pts)
+            if bx0 - rr <= x <= bx1 + rr and by0 - rr <= y <= by1 + rr and stroke_hit(pts, x, y, rr):
+                return i
+        return None
+
+    def sel_begin(self, x, y):
+        sel = self.sel
+        self.drag = None
+        if sel:
+            hs, hr = self.sel_handles(sel["box"])
+            mode = None
+            for k, (hx, hy) in hs.items():
+                if (x - hx) ** 2 + (y - hy) ** 2 <= (hr * 1.6) ** 2:
+                    mode = k
+            x0, y0, x1, y1 = sel["box"]
+            if mode is None and x0 <= x <= x1 and y0 <= y <= y1:
+                mode = "move"
+            if mode:
+                # 選んだ線を消した画面を控えにする
+                _lcd.snap_restore(*sel["drawn"], 4)
+                old = [self.page.strokes[i] for i in sel["idx"]]
+                keep = self.page.strokes
+                self.page.strokes = [st for j, st in enumerate(keep) if j not in sel["idx"]]
+                bx = self.sel_bbox_of(old)
+                self.repaint(bx[0], bx[1], bx[2], bx[3], 4)
+                self.page.strokes = keep
+                _lcd.snap_save()
+                self.drag = {"mode": mode, "x0": x, "y0": y, "x": x, "y": y, "t": 0, "box": None, "old": old}
+                return
+            self.sel_clear()
+        i = self.sel_pick(x, y)
+        if i is not None:
+            self.sel_show([i])
+            self.drag = {"mode": "picked"}
+            return
+        # 何も無い所: 囲んで選ぶ
+        _lcd.snap_save()
+        self.drag = {"mode": "lasso", "pts": [(x, y)], "box": None, "t": 0}
+
+    def sel_bbox_of(self, sts):
+        x0 = y0 = 1 << 20
+        x1 = y1 = -1
+        for _c, pts in sts:
+            a, b, c, d = bbox(pts)
+            x0, y0, x1, y1 = min(x0, a), min(y0, b), max(x1, c), max(y1, d)
+        return x0 - 4, y0 - 4, x1 + 4, y1 + 4
+
+    def sel_xform(self, d):
+        """ドラッグ d での変換。(cx, cy, 拡大率, 回転（ラジアン）, dx, dy)。"""
+        import math
+
+        x0, y0, x1, y1 = self.sel["box"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if d["mode"] == "move":
+            return cx, cy, 1.0, 0.0, d["x"] - d["x0"], d["y"] - d["y0"]
+        if d["mode"] == "scale":
+            a = math.sqrt((d["x0"] - cx) ** 2 + (d["y0"] - cy) ** 2)
+            b = math.sqrt((d["x"] - cx) ** 2 + (d["y"] - cy) ** 2)
+            return cx, cy, max(0.1, min(10.0, b / a if a else 1.0)), 0.0, 0, 0
+        ang = math.atan2(d["y"] - cy, d["x"] - cx) - math.atan2(d["y0"] - cy, d["x0"] - cx)
+        step = math.pi / 2
+        snap = round(ang / step) * step
+        if abs(ang - snap) < math.radians(3):  # 0・90・180 度の近くはぴったりに
+            ang = snap
+        return cx, cy, 1.0, ang, 0, 0
+
+    def xform_pts(self, pts, xf):
+        import math
+
+        cx, cy, sc, ang, dx, dy = xf
+        ca, sa = math.cos(ang), math.sin(ang)
+        out = array("h", pts)
+        top, bot = self.top, self.SH - 1
+        for k in range(0, len(pts), 3):
+            px, py = (pts[k] - cx) * sc, (pts[k + 1] - cy) * sc
+            out[k] = int(cx + px * ca - py * sa + dx)
+            out[k + 1] = int(min(bot, max(top, cy + px * sa + py * ca + dy)))
+            if sc != 1.0:
+                out[k + 2] = max(2, min(32000, int(pts[k + 2] * sc)))
+        return out
+
+    def sel_move(self, x, y):
+        d = self.drag
+        if not d or d["mode"] == "picked":
+            return
+        now = time.ticks_ms()
+        if d["mode"] == "lasso":
+            d["pts"].append((x, y))
+            if time.ticks_diff(now, d["t"]) < 70:
+                return
+            d["t"] = now
+            self.undo_preview(d["box"])
+            d["box"] = self.draw_preview(self.lines_to_arrays([d["pts"]]))
+            self.flush()
+            return
+        d["x"], d["y"] = x, y
+        if time.ticks_diff(now, d["t"]) < 100:
+            return
+        d["t"] = now
+        xf = self.sel_xform(d)
+        self.undo_preview(d["box"])
+        d["box"] = self.draw_preview([self.xform_pts(pts, xf) for _c, pts in d["old"]])
+        self.flush()
+
+    def sel_end(self):
+        d, self.drag = self.drag, None
+        if not d or d["mode"] == "picked":
+            return
+        if d["mode"] == "lasso":
+            self.undo_preview(d["box"])
+            _lcd.snap_free()
+            poly = d["pts"]
+            idx = []
+            if len(poly) >= 3:
+                for i, (_c, pts) in enumerate(self.page.strokes):
+                    n = len(pts) // 3
+                    inside = sum(1 for k in range(n) if point_in_poly(pts[k * 3], pts[k * 3 + 1], poly))
+                    if n and inside * 10 >= n * 6:
+                        idx.append(i)
+            self.flush()
+            self.sel_show(idx)
+            return
+        xf = self.sel_xform(d)
+        self.undo_preview(d["box"])
+        _lcd.snap_free()
+        changed = []
+        for i, (col, pts) in zip(self.sel["idx"], d["old"]):
+            new = self.xform_pts(pts, xf)
+            changed.append((i, pts))
+            self.page.strokes[i] = (col, new)
+            _lcd.ink(new, BLACK if col == 0 else WHITE, 3)
+        if xf[2:] != (1.0, 0.0, 0, 0):
+            self.page.rewrite()
+            self.undo.append(("edit", changed))
+        self.flush()
+        self.sel_show(self.sel["idx"])
+
+    def sel_delete(self):
+        sel = self.sel
+        if not sel:
+            return
+        self.sel_clear()
+        idx = sorted(sel["idx"])
+        removed = [(i, self.page.strokes[i]) for i in idx]
+        for i in reversed(idx):
+            del self.page.strokes[i]
+        self.page.rewrite()
+        self.undo.append(("del", removed))
+        self.repaint_strokes([st for _i, st in removed])
 
     # --- 道具のパレット
 
@@ -883,6 +1175,8 @@ class Note:
     def press(self, key):
         if key != "undo":
             self.poly_commit()
+        if key not in ("delsel", "undo"):
+            self.sel_clear()
         if key == "quit":
             raise SystemExit(0)
         if key == "prev":
@@ -899,6 +1193,8 @@ class Note:
         elif key == "eraser":
             self.eraser = not self.eraser
             self.bar_now()
+        elif key == "delsel":
+            self.sel_delete()
         elif key == "undo":
             self.do_undo()
         elif key == "menu":
@@ -1075,6 +1371,9 @@ class Note:
         self.open_page(self.cur)
         if os.getenv("INKNOTE_DEMO") == "shapes":
             self.demo_shapes()
+        elif os.getenv("INKNOTE_DEMO") == "select":
+            self.demo_shapes()
+            self.demo_select()
         elif os.getenv("INKNOTE_DEMO"):
             self.demo()
         pen = self.pen
@@ -1131,6 +1430,8 @@ class Note:
                     self.press(key)
                 return None
             er = self.eraser or pen.rubber or pen.side
+            if er:
+                self.sel_clear()
             if not er and self.tool != "pen":
                 stroke = ["shape"]
                 self.shape_begin(x, max(y, self.top))
@@ -1176,6 +1477,8 @@ class Note:
     def finger_draw(self, x, y):
         """ペンの無い Kindle: 指で書く（論理座標を画面のドットにする）。"""
         stroke = [1 if self.eraser else 0, array("h"), self.eraser, {}]
+        if self.eraser:
+            self.sel_clear()
         if not self.eraser and self.tool != "pen":
             stroke = ["shape"]
             self.shape_begin(int(x * self.S), max(self.top, int(y * self.S)))
@@ -1239,6 +1542,65 @@ def _demo_shapes(self):
 
 
 Note.demo_shapes = _demo_shapes
+
+
+def _demo_select(self):
+    """試験用: 選択して動かす・回す・大きくする・囲んで選んで消す（INKNOTE_DEMO=select）。"""
+    W, H, t = self.SW, self.SH, self.top
+
+    def drag(a, b, steps=6):
+        self.shape_begin(int(a[0]), int(a[1]))
+        for i in range(1, steps + 1):
+            f = i / steps
+            self.shape_move(int(a[0] + (b[0] - a[0]) * f), int(a[1] + (b[1] - a[1]) * f))
+            time.sleep_ms(110)
+        self.shape_end()
+
+    shots = os.getenv("M5K_SHOTS")
+    n = [0]
+
+    def shot():
+        if shots:
+            n[0] += 1
+            M5.snapshot("%s/demo%02d.pgm" % (shots, n[0]))
+
+    self.tool = "select"
+    # 直線の真ん中を触って選び、下へ動かす
+    p = (W * 0.27, t + H * 0.065)
+    drag(p, p, 1)
+    shot()
+    drag(p, (W * 0.27, t + H * 0.45))
+    # 四角を選んで回す
+    q = (W * 0.55, t + H * 0.10)
+    drag(q, q, 1)
+    shot()
+    x0, y0, x1, y1 = self.sel["box"]
+    hs, _hr = self.sel_handles(self.sel["box"])
+    drag(hs["rotate"], (x1 + 100, (y0 + y1) / 2))
+    # 楕円を選んで大きくする
+    e = (W * 0.55, t + H * 0.32)
+    drag((W * 0.10, t + H * 0.95), (W * 0.10, t + H * 0.95), 1)  # 何も無い所を触って選ぶのをやめる
+    drag(e, e, 1)
+    shot()
+    hs, _hr = self.sel_handles(self.sel["box"])
+    drag(hs["scale"], (hs["scale"][0] + 60, hs["scale"][1] + 60))
+    # スタンプの列を囲んで選び、削除
+    drag((W * 0.95, t + H * 0.98), (W * 0.95, t + H * 0.98), 1)
+    lasso = [(W * 0.05, t + H * 0.76), (W * 0.95, t + H * 0.76), (W * 0.95, t + H * 0.86), (W * 0.05, t + H * 0.86),
+             (W * 0.05, t + H * 0.765)]
+    self.shape_begin(int(lasso[0][0]), int(lasso[0][1]))
+    for x, y in lasso[1:]:
+        self.shape_move(int(x), int(y))
+        time.sleep_ms(80)
+    self.shape_end()
+    shot()
+    print("demo: lasso selected", self.sel and len(self.sel["idx"]))
+    self.sel_delete()
+    self.flush()
+    shot()
+
+
+Note.demo_select = _demo_select
 
 
 def main():
