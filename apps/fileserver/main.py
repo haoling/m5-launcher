@@ -25,6 +25,7 @@
 #   GET  /api/info                 端末の種類（{"device": "kindle" / "paper" / "core2"}。時計の配置の画面が画面の大きさに使う）
 #   GET  /web/<名前>               時計の配置を作る画面（Pages の clock-layout.html と同じもの。アプリ同期で web/ に入る）
 #        /web/clock-layout.html?path=/config/clock_layouts.json で開くと、そのファイルを読んで、保存で書き戻す
+#        /web/inkedit.html は手書きノート（apps/inknote）の文書を見る・書き込む・画像や PDF から作る画面
 
 import gc
 import json
@@ -404,7 +405,8 @@ def device_kind():
     return "core2"
 
 
-WEB_FILES = ("clock-layout.html", "clock-layout.js", "style.css", "clock-layouts-builtin.json")
+WEB_FILES = ("clock-layout.html", "clock-layout.js", "style.css", "clock-layouts-builtin.json",
+             "inkedit.html", "inkedit.js", "inkpages.js")
 
 
 def do_web(cl, path):
