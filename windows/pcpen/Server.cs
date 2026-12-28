@@ -23,6 +23,7 @@ namespace M5PcPen
         public volatile string Peer; // つながっている Scribe の名前（無ければ null）
         public volatile int ScreenW = 1920, ScreenH = 1080;
         public string Name = Environment.MachineName;
+        public volatile Capture Capture; // 画面を撮る係（書く画面が決まったら App が入れる）
 
         readonly TcpListener _listener = new TcpListener(IPAddress.Any, TcpPort);
         readonly object _lock = new object();
@@ -45,17 +46,40 @@ namespace M5PcPen
             Send($"S {ScreenW} {ScreenH} {Name}");
         }
 
-        public void Send(string line)
+        public void Send(string line) => SendRaw(Encoding.UTF8.GetBytes(line + "\n"), null);
+
+        // 行（と、続けて送る中身）を送る。UI のスレッドと読むスレッドの両方から呼ぶので、混ざらないよう 1 つずつ
+        void SendRaw(byte[] head, byte[] body)
         {
             TcpClient c;
             lock (_lock) c = _client;
             if (c == null) return;
-            try
+            lock (_sendLock)
             {
-                var b = Encoding.UTF8.GetBytes(line + "\n");
-                c.GetStream().Write(b, 0, b.Length);
+                try
+                {
+                    var st = c.GetStream();
+                    st.Write(head, 0, head.Length);
+                    if (body != null) st.Write(body, 0, body.Length);
+                }
+                catch (Exception) { /* 切れていれば読む側が気づく */ }
             }
-            catch (Exception) { /* 切れていれば読む側が気づく */ }
+        }
+
+        readonly object _sendLock = new object();
+
+        // G <幅> <高さ> [1]: 画面を撮って、前に送ったときから変わっていれば（1 なら必ず）「I <バイト数>」と JPEG を送る
+        void SendFrame(string[] a)
+        {
+            var cap = Capture;
+            if (cap == null || a.Length < 3) return;
+            int w = int.Parse(a[1]), h = int.Parse(a[2]);
+            bool force = a.Length > 3 && a[3] == "1";
+            byte[] jpg;
+            try { jpg = cap.Grab(w, h, force); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine("capture: " + ex.Message); return; }
+            if (jpg == null) return;
+            SendRaw(Encoding.ASCII.GetBytes("I " + jpg.Length + "\n"), jpg);
         }
 
         void AcceptLoop()
@@ -90,6 +114,8 @@ namespace M5PcPen
                             Peer = line.Substring(2).Trim();
                             Lines.Enqueue("!connected");
                         }
+                        else if (line.StartsWith("G "))
+                            SendFrame(line.Split(' '));
                         else if (line.Length > 0 && line != "N")
                             Lines.Enqueue(line);
                     }

@@ -92,6 +92,7 @@ namespace M5PcPen
         {
             _screenName = s.DeviceName;
             _canvas.SetBounds(s.Bounds);
+            _server.Capture = new Capture(s.Bounds);
             _server.ScreenW = s.Bounds.Width;
             _server.ScreenH = s.Bounds.Height;
             _server.SendScreen();

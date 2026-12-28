@@ -15,6 +15,27 @@ import time
 BEACON_PORT, TCP_PORT = 47330, 47331
 
 
+def fake_screen(w, h, n):
+    """PC の画面の代わりの絵（窓と字と色の帯）を JPEG にする。"""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (w, h), (40, 90, 160))
+    d = ImageDraw.Draw(im)
+    d.rectangle((w * 0.1, h * 0.1, w * 0.7, h * 0.8), fill="white", outline="black", width=max(1, w // 400))
+    d.rectangle((w * 0.1, h * 0.1, w * 0.7, h * 0.16), fill=(200, 200, 200))
+    for i in range(12):
+        y = h * (0.2 + i * 0.045)
+        d.rectangle((w * 0.13, y, w * (0.3 + 0.03 * ((i * 7 + n) % 10)), y + h * 0.02), fill=(30, 30, 30))
+    for i in range(8):
+        d.rectangle((w * 0.75, h * (0.1 + i * 0.1), w * 0.95, h * (0.18 + i * 0.1)), fill=(i * 32, 255 - i * 32, 128))
+    d.rectangle((0, h * 0.95, w, h), fill=(20, 20, 20))
+    b = io.BytesIO()
+    im.convert("L").save(b, "JPEG", quality=85)
+    return b.getvalue()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--to", default="255.255.255.255", help="名乗りを送る先（qemu の試験なら 127.0.0.1）")
@@ -43,6 +64,7 @@ def main():
     strokes, order, cur = {}, [], None
     t_end = time.time() + args.seconds if args.seconds else None
     lines_seen = []
+    n_g = 0
     try:
         while not (t_end and time.time() > t_end):
             try:
@@ -74,6 +96,13 @@ def main():
                         print("<", line)
                     a = line.split()
                     if not a:
+                        continue
+                    if a[0] == "G":  # 画面の絵: 1（必ず）か、4 回に 1 回は「変わった」ことにして送る
+                        n_g += 1
+                        if (len(a) > 3 and a[3] == "1") or n_g % 4 == 0:
+                            jpg = fake_screen(int(a[1]), int(a[2]), n_g)
+                            c.sendall(f"I {len(jpg)}\n".encode() + jpg)
+                            print("> frame", a[1], a[2], len(jpg))
                         continue
                     if a[0] == "Z":
                         strokes.clear()

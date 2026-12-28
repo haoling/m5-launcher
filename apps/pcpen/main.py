@@ -1,7 +1,7 @@
 # PC に書く（Kindle。Kindle Scribe のペンで、同じ Wi-Fi の Windows PC の画面に直接書き込む）
 #
 #   ┌──────────────────────────────────────────────────┐
-#   │[終了][黒][細][消][戻す][全消][隠す][向き]          │ ← 上の帯（指でもペンでも押せる）
+#   │[終了][黒][細][消][戻す][全消][隠す][映す][向き]    │ ← 上の帯（指でもペンでも押せる）
 #   │ PC: DESKTOP-ABC（1920×1080）                      │ ← つながっている PC。押すと PC を選び直す
 #   │ ┌──────────────────────────────────────────────┐ │
 #   │ │                                              │ │ ← PC の画面と同じ形の枠。ここに書いたものが、
@@ -15,13 +15,16 @@
 #   前につないだ PC が見つかれば、自動でつなぐ
 # - ペンを浮かせている間は、PC の画面にペンの位置の印が出る（どこに書くか分かるように）
 # - 線は Scribe が持ち、PC にはそのつど送る（つなぎ直したら全部送り直す）。消す・戻すも Scribe で決めて PC に送る
+# - [映す] がオンなら、PC の画面を白黒にして枠に映し、その上に書ける。書いている間と離してから 1.5 秒は映し直さない。
+#   それ以外は 1 秒ごとに「G <幅> <高さ>」で聞き、PC は前に送ったときから画面が変わっていれば絵（「I <バイト数>」＋JPEG）を返す
 # - Scribe は横に持つと、枠も横長になる（傾きセンサーで自動。[向き] で手で回すこともできる）
 # - ペンの向き合わせは手書きノートのもの（/sd/config/inknote.json）を使う。ペンの無い Kindle（Colorsoft など）は指で書く
 #
 # 送る行（UTF-8、1 行 1 命令。座標は枠の左上 0・右下 10000）:
 #   H <名前>  Z（全部消す。続けて送り直す）  B <番号> <色> <太さ>  P <x> <y> <筆圧 0〜10000> ...  E
 #   X <番号>...（隠す）  R <番号>...（また見せる）  O <x> <y> <0 消す|1 ペン|2 消しゴム> <色>  V <0|1>  N（生きている）
-# 受け取る行: S <幅> <高さ> <PC の名前>（画面の大きさ）  C（PC のメニューで「線を全部消す」）
+#   G <幅> <高さ> [1]（画面の絵が欲しい。1 なら変わっていなくても）
+# 受け取る行: S <幅> <高さ> <PC の名前>（画面の大きさ）  C（PC のメニューで「線を全部消す」）  I <バイト数>（続けて画面の JPEG）
 import json
 import os
 import socket
@@ -49,6 +52,9 @@ WIDTHS = (("細", 1.2), ("中", 2.2), ("太", 4.0))  # Scribe に出す線の半
 MARKER_R = 9.0
 ERASER_R = 14  # 消しゴムの半径（論理座標）
 BAR, STATUS, MARGIN = 64, 34, 10
+FRAME_KEY = 7301  # 映した PC の画面の絵（_lcd.jpg_load の呼び名）
+QUIET_MS = 1500  # ペンを離してから、これだけたつまでは PC の画面を映し直さない
+POLL_MS = 1000  # PC の画面が変わったかを聞く間隔
 
 
 # ---------------------------------------------------------------- 設定
@@ -193,6 +199,7 @@ class Link:
         self.peer = None  # つないでいる（つなぎたい）PC の名前
         self.screen = (1920, 1080)
         self.buf = b""
+        self.need = 0
         self.out = []
         self.last_try = 0
         self.last_sent = 0
@@ -264,6 +271,7 @@ class Link:
         self.sock = s
         self.screen = (w, h)
         self.buf = b""
+        self.need = 0
         self.send("H " + hello)
         print("pcpen: connected", name, ip, w, h)
         return True
@@ -307,26 +315,42 @@ class Link:
         return True
 
     def recv(self):
-        """PC から来た行の並び。切れたら None。"""
+        """PC から来たものの並び（行は str、画面の絵は bytes）。切れたら None。"""
         if not self.sock:
             return []
-        try:
-            d = self.sock.recv(1024)
-        except OSError:
-            return []
-        if not d:
-            print("pcpen: closed by pc")
-            self.drop()
-            return None
-        self.buf += d
-        lines = []
-        while b"\n" in self.buf:
-            line, self.buf = self.buf.split(b"\n", 1)
+        while True:
             try:
-                lines.append(line.decode().strip())
+                d = self.sock.recv(65536)
+            except OSError:
+                break
+            if not d:
+                print("pcpen: closed by pc")
+                self.drop()
+                return None
+            self.buf += d
+        items = []
+        while True:
+            if self.need:  # 「I <バイト数>」の後の JPEG を待っている
+                if len(self.buf) < self.need:
+                    break
+                items.append(bytes(self.buf[:self.need]))
+                self.buf = self.buf[self.need:]
+                self.need = 0
+                continue
+            i = self.buf.find(b"\n")
+            if i < 0:
+                break
+            line = bytes(self.buf[:i])
+            self.buf = self.buf[i + 1:]
+            try:
+                line = line.decode().strip()
             except UnicodeError:
-                pass
-        return lines
+                continue
+            if line.startswith("I "):
+                self.need = int(line[2:])
+                continue
+            items.append(line)
+        return items
 
 
 # ---------------------------------------------------------------- 本体
@@ -357,6 +381,11 @@ class App:
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
         self.eraser = False
         self.shown = True
+        self.mirror = bool(self.conf.get("mirror", True))  # PC の画面を枠に映す
+        self.frame = None  # 映している絵の (幅, 高さ)
+        self.pending = None  # 書いている間に届いた絵（離してから出す）
+        self.force = True  # 次は変わっていなくても送ってもらう
+        self.req_t = self.last_ink = time.ticks_ms()
         self.strokes = []
         self.by_id = {}
         self.next_id = 1
@@ -415,6 +444,7 @@ class App:
         else:
             w, h = aw, aw * ph // pw
         self.pad = ((self.W - w) // 2, top + (ah - h) // 2, w, h)
+        self.force = True  # 枠の大きさが変わったかもしれないので、絵を送り直してもらう
         self.draw_all(True)
 
     def s2l(self, sx, sy):
@@ -449,6 +479,16 @@ class App:
             a.extend((x, y, self.r4(s, pts[i + 2])))
         return a
 
+    def ink(self, a, mode):
+        """線を描く。PC の画面を映しているときは、暗い所でも見えるよう白い縁を付ける。"""
+        if self.mirror and self.frame and not self.picking:
+            h = array("h", a)
+            grow = max(4, int(self.dpmm * 0.4 * 4))
+            for j in range(2, len(h), 3):
+                h[j] += grow
+            _lcd.ink(h, WHITE, mode)
+        _lcd.ink(a, BLACK, mode)
+
     def draw_all(self, flash=False):
         lcd = M5.Lcd
         lcd.startWrite()
@@ -465,22 +505,28 @@ class App:
             lcd._depth -= 1
             lcd._show(flash)
         if not self.picking:
-            for s in self.strokes:
-                if not s.hidden:
-                    _lcd.ink(self.ink_of(s), BLACK, 2)
-            self.flush()
+            self.repaint_pad()
 
     def repaint_pad(self):
-        """枠の中を描き直す（消した・戻したとき）。"""
+        """枠の中を描き直す（消した・戻した・PC の画面が届いたとき）。"""
         px, py, pw, ph = self.pad
         x0, y0 = self.l2s(px, py)
         x1, y1 = self.l2s(px + pw, py + ph)
         x0, x1 = min(x0, x1), max(x0, x1)
         y0, y1 = min(y0, y1), max(y0, y1)
         _lcd.ink_fill(x0, y0, x1 - x0, y1 - y0, WHITE, 2)
+        if self.mirror and self.frame and not self.picking:
+            # 映す絵は灰色なので、白と黒だけにする（灰色が残ると、ペンの線を速い書き換えで出せない）
+            k = self.SW / self.W0  # 論理座標 1 = 回した向きのスプライトの何ドットか
+            fw, fh = self.frame
+            try:
+                _lcd.jpg_draw(FRAME_KEY, 0, 0, fw, fh, int(px * k), int(py * k), int(pw * k), int(ph * k))
+                _lcd.dither()
+            except (OSError, ValueError) as e:
+                print("pcpen: frame draw", e)
         for s in self.strokes:
             if not s.hidden:
-                _lcd.ink(self.ink_of(s), BLACK, 2)
+                self.ink(self.ink_of(s), 2)
         self.flush()
 
     def flush(self):
@@ -498,7 +544,8 @@ class App:
         items = [("終了", "quit", False), (COLORS[self.color], "color", False),
                  (WIDTHS[self.width_i][0], "width", False), ("消", "eraser", self.eraser),
                  ("戻す", "undo", False), ("全消", "clear", False),
-                 ("見せる" if not self.shown else "隠す", "show", not self.shown), ("向き", "rot", False)]
+                 ("出す" if not self.shown else "隠す", "show", not self.shown), ("映す", "mirror", self.mirror),
+                 ("向き", "rot", False)]
         gap = 6
         bw = min(100, (self.W - gap) // len(items) - gap)
         by, bh = 8, BAR - 18
@@ -606,9 +653,10 @@ class App:
                 return
         pts.extend((u, v, p))
         self.link.send("P %d %d %d" % (u, v, p))
-        _lcd.ink(self.ink_of(s, n - 3 if n else 0), BLACK, 4)
+        self.ink(self.ink_of(s, n - 3 if n else 0), 4)
 
     def end_stroke(self, s):
+        self.last_ink = time.ticks_ms()
         if s.eraser:
             if self.hits:
                 ids = [h.id for h in self.hits]
@@ -748,6 +796,15 @@ class App:
         elif key == "show":
             self.shown = not self.shown
             self.link.send("V %d" % (1 if self.shown else 0))
+        elif key == "mirror":
+            self.mirror = not self.mirror
+            self.conf["mirror"] = self.mirror
+            save_conf(self.conf)
+            self.force = True
+            self.req_t = time.ticks_ms() - POLL_MS
+            self.draw_bar_now()
+            self.repaint_pad()
+            return
         elif key == "rot":
             self.rot = {0: 1, 1: 3, 3: 0}.get(self.rot, 0)
             self.conf["rot"] = self.rot
@@ -758,6 +815,9 @@ class App:
             self.show_pick(True)
             return
         save_conf(self.conf)
+        self.draw_bar_now()
+
+    def draw_bar_now(self):
         M5.Lcd.startWrite()
         self.draw_bar()
         M5.Lcd.endWrite()
@@ -771,6 +831,7 @@ class App:
     def try_connect(self, name):
         L = self.link
         old = L.screen
+        self.force = True
         if L.connect(name, self.name):
             if L.screen != old:
                 self.layout()
@@ -802,6 +863,9 @@ class App:
             self.status_now()
             return
         for line in lines:
+            if isinstance(line, bytes):
+                self.got_frame(line)
+                continue
             f = line.split(" ", 3)
             if f[0] == "S" and len(f) >= 3:
                 scr = (int(f[1]), int(f[2]))
@@ -810,6 +874,38 @@ class App:
                     self.layout()
             elif f[0] == "C":
                 self.clear()
+
+    def ask_frame(self):
+        """PC の画面が変わっていたら送ってもらう（書いている間とその直後は聞かない）。"""
+        if not (self.mirror and self.link.connected()) or self.picking or self.cur:
+            return
+        now = time.ticks_ms()
+        if time.ticks_diff(now, self.last_ink) < QUIET_MS or time.ticks_diff(now, self.req_t) < POLL_MS:
+            return
+        if self.pending is not None:
+            self.got_frame(self.pending)
+            return
+        self.req_t = now
+        _px, _py, pw, ph = self.pad
+        k = self.SW / self.W0
+        self.link.send("G %d %d%s" % (int(pw * k), int(ph * k), " 1" if self.force else ""))
+        self.force = False
+
+    def got_frame(self, data):
+        if self.cur or (self.pen and self.pen.touch):
+            self.pending = data
+            return
+        self.pending = None
+        if not self.mirror:
+            return
+        try:
+            w, h, _ow, _oh = _lcd.jpg_load(FRAME_KEY, data, 0, 0)
+        except (OSError, MemoryError) as e:
+            print("pcpen: frame", e)
+            return
+        self.frame = (w, h)
+        if not self.picking:
+            self.repaint_pad()
 
     def check_tilt(self):
         t = self._tilt()
@@ -899,6 +995,7 @@ class App:
             if time.ticks_diff(now, last_net) > 100:
                 last_net = now
                 self.poll_net()
+                self.ask_frame()
                 self.link.flush()
                 if pen:
                     self.check_tilt()
