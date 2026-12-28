@@ -1029,6 +1029,8 @@ def _check_power():
     if not _read_power():
         return
     if _powerd_owns and not _power_grab:
+        if not _power_asleep and not remote_on():
+            _unstick_sleep()
         return
     if _power_asleep or (not _power_grab and _woke_recently(2)):
         print("M5: power: wake press, powerd owns the button")
@@ -1036,6 +1038,7 @@ def _check_power():
         return
     if not remote_on():
         print("M5: power: remote is off")
+        _unstick_sleep()
         return
     if _power_grab:
         print("M5: power: lock (grabbed)")
@@ -1053,6 +1056,23 @@ def _check_power():
         return
     print("M5: power: lock")
     lock()
+
+
+def _unstick_sleep():
+    """リモート接続がオフなのに電源ボタンで眠らないとき、preventScreenSaver が 1 のまま残っていたら下ろして眠らせる。
+    （前のリモート接続のタイマーが残って 1 に戻し続けていた。Colorsoft 12-28。remote.sh 側も直したが、念のため）"""
+    for _ in range(20):  # powerd が自分で眠るなら任せる（Colorsoft は 1 秒ほどかかることがある）
+        time.sleep_ms(100)
+        if in_saver() or _woke_recently(2):
+            return
+    st, keep = _lipc("state"), _lipc("preventScreenSaver")
+    if (st or "active") != "active" or keep != "1":
+        print("M5: power: powerd did not sleep (state %s, preventScreenSaver %s)" % (st, keep))  # 原因を last.log で見る
+        return
+    print("M5: power: preventScreenSaver was left on; clear it and sleep")
+    os.system("pkill -f 'm5k-remote/timer' >/dev/null 2>&1")
+    _lipc("preventScreenSaver", 0)
+    _lipc("powerButton", 1)
 
 
 def _drain():
