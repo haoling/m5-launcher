@@ -23,7 +23,7 @@
 <main>
   <div class="page-head">
     <h1>PC に書く</h1>
-    <p>Kindle Scribe のペンで、Windows PC の画面に直接書き込みます。PC の画面の上に透明な層を出してそこに描くので、下のアプリはマウスでそのまま使えます。</p>
+    <p>Kindle Scribe のペンで、Windows PC や Mac の画面に直接書き込みます。PC の画面の上に透明な層を出してそこに描くので、下のアプリはマウスでそのまま使えます。</p>
   </div>
 
   <section>
@@ -34,6 +34,17 @@
       <li>初めてのときに「Windows セキュリティの重要な警告」が出たら、<b>プライベート ネットワーク</b>にチェックを入れて「アクセスを許可する」</li>
       <li>画面右下の通知領域にペンの印が出ます。右クリックで、書く画面（モニター）の選択・線を全部消す・線を隠す・終わる</li>
     </ol>
+  </section>
+
+  <section>
+    <h2>PC の準備（Mac）</h2>
+    <p><a class="btn sub" href="pcpen/M5PcPen.swift" download>M5PcPen.swift をダウンロード</a></p>
+    <ol>
+      <li>ターミナルで <code>swift ~/Downloads/M5PcPen.swift</code> を実行します（初めてのときは Xcode のコマンドラインツールを入れるよう聞かれます。<code>xcode-select --install</code>）</li>
+      <li>メニューバーに ✎ が出ます。書く画面の選択・線を全部消す・線を隠す・終わる</li>
+      <li>Kindle の［映す］を使うときは、システム設定 → プライバシーとセキュリティ → 画面収録 で、ターミナルを許可してください</li>
+    </ol>
+    <p class="muted">毎回の起動を速くするなら、<code>swiftc -O M5PcPen.swift -o M5PcPen</code> で作ってから <code>./M5PcPen</code>。</p>
   </section>
 
   <section>
