@@ -75,6 +75,10 @@
     <div class="drop" id="drop"><strong>ここにファイルを落とすか、押して選んでください</strong>複数可・1 ファイル 25 MiB まで（縮むものは圧縮して送るので、圧縮したあとの大きさで）
       <input type="file" id="file" multiple hidden>
     </div>
+    <label class="check" style="display:flex;margin-top:10px"><input type="checkbox" id="inkMode">
+      手書きノートで書き込む（画像・PDF をページの画像にして、Kindle Scribe などの手書きノートに新しい文書として入れます）</label>
+    <p class="muted" id="inkHelp" hidden>入れる先の欄は使いません（取り込み先の <code>inknote/</code> に <code>&lt;名前&gt;.inkdoc</code> として届き、手書きノートを起動したときに取り込まれます）。
+      Kindle で書き込んだものは、ファイルサーバーアプリの「手書きノートを開く」から PC で見たり直したりできます。</p>
     <details style="margin-top:12px">
       <summary>テキストを送る <span class="muted">.txt にして送ります</span></summary>
       <div class="body">
@@ -117,6 +121,7 @@
     loadDevices, rememberDevice, forgetDevice, parsePairing, formatId,
     deviceInfo, renameDevice, listFiles, cancelFile, sendFile, dropOlder, isPart, DEFAULT_SERVER,
   } from "./inbox.js";
+  import { makeInkdoc, isPdf, isImage } from "./inkpages.js";
 
   const $ = (id) => document.getElementById(id);
   const human = (n) => (n < 1024 * 1024 ? Math.ceil(n / 1024) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB");
@@ -249,7 +254,8 @@
   async function send(files) {
     const dev = current();
     if (!dev) return;
-    const dir = $("dir").value.trim();
+    const ink = $("inkMode").checked;
+    const dir = ink ? "inknote" : $("dir").value.trim();
     // 分けた本の中身（.m5b1, .m5b2, …）を先に、目次（.m5b）を後に送る
     files = [...files].sort((a, b) => Number(!isPart(a.name)) - Number(!isPart(b.name)));
     for (const file of files) {
@@ -261,7 +267,17 @@
       const msg = div.querySelector(".msg");
       const bar = div.querySelector("progress");
       try {
-        const sent = await sendFile(dev, file, file.name, dir, (a, b) => { bar.value = b ? a / b : 0; });
+        let body = file, name = file.name;
+        if (ink) {
+          if (!isPdf(file) && !isImage(file)) throw new Error("手書きノートで書き込むのは、画像か PDF だけです");
+          msg.textContent = "ページを画像にしています…";
+          const doc = await makeInkdoc(file, (a, b) => { msg.textContent = `ページを画像にしています… ${a} / ${b}`; bar.value = b ? a / b : 0; });
+          body = doc.blob;
+          name = doc.title + ".inkdoc";
+          msg.textContent = `${doc.pages} ページ`;
+          bar.value = 0;
+        }
+        const sent = await sendFile(dev, body, name, dir, (a, b) => { bar.value = b ? a / b : 0; });
         let replaced = (sent && sent.replaced) || 0;
         try {
           replaced = Math.max(replaced, await dropOlder(dev, sent));
@@ -269,8 +285,8 @@
           /* 一覧が取れなくても、送れたことに変わりはない */
         }
         msg.textContent = sent && sent.skipped
-          ? `${human(file.size)}: ${sent.skipped === "device" ? "端末にあるものと同じ" : "同じものが箱にある"}ので、送りませんでした`
-          : `${human(file.size)} → ${dev.name} に送りました` +
+          ? `${human(body.size)}: ${sent.skipped === "device" ? "端末にあるものと同じ" : "同じものが箱にある"}ので、送りませんでした`
+          : `${human(body.size)} → ${dev.name} に送りました` + (ink ? "（手書きノートを起動すると取り込まれます）" : "") +
             (replaced ? `（箱にあった同じ名前の古いものと入れ替えました）` : "");
         bar.remove();
       } catch (e) {
@@ -293,6 +309,10 @@
 
   $("device").addEventListener("change", refresh);
   $("dir").addEventListener("input", renderCli);
+  $("inkMode").addEventListener("change", () => {
+    $("inkHelp").hidden = !$("inkMode").checked;
+    $("dir").disabled = $("inkMode").checked;
+  });
   $("reload").addEventListener("click", refresh);
   $("renameBtn").addEventListener("click", () => {
     const dev = current();
