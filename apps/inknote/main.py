@@ -14,7 +14,8 @@
 # - [≡] のメニュー: 文書を選ぶ、紙の種類、ページを消す、ペンの向き合わせ、PC で見るには
 # - 文書は /sd/notes/ の下のフォルダ（ふつうのノートは /sd/notes/note）。ページは <文書>/NNN.ink（線の点の並び）に、
 #   書くたびに足していく。ページを離れるとき・終わるときに <文書>/NNN.jpg（画像）も書くので、ファイルサーバーアプリで
-#   PC から見られる
+#   PC から見られる。文書ごとに <文書>/<文書>.xopp（Xournal++ の形式、xopp.py）も書き出すので、PC の Xournal++ で
+#   開いて見たり書き足したりできる。Xournal++ で保存した .xopp の方が新しければ、文書を開くときに読み込んで .ink を作り直す
 # - 画像・PDF への書き込み: <文書>/NNN.bg.jpg があるページは、それを紙の代わりに下に敷く（紙の書き込める所に、縦横比を
 #   保って収め、真ん中に置く）。速い書き換え（A2）で書けるよう、敷いた画像は白黒の点（ディザ）にして出す。
 #   PC からは、受け取り箱の送信ページで「手書きノートで書き込む」にして送るか（<取り込み先>/inknote/<文書>.inkdoc が届き、
@@ -32,6 +33,7 @@ from array import array
 import M5
 import _lcd
 import kindle
+import xopp
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -379,6 +381,7 @@ class Page:
         self.sw, self.sh = sw, sh
         self.strokes = []
         self.dirty_jpg = False
+        self.dirty_x = False  # .xopp を書き出し直す
         self.load()
 
     def load(self):
@@ -426,6 +429,7 @@ class Page:
                 f.write(self._header())
             f.write(self._rec(st))
         self.dirty_jpg = True
+        self.dirty_x = True
 
     def rewrite(self):
         if not self.strokes:
@@ -435,6 +439,7 @@ class Page:
                 except OSError:
                     pass
             self.dirty_jpg = False
+            self.dirty_x = True
             return
         with open(self.path + ".new", "wb") as f:
             f.write(self._header())
@@ -442,6 +447,7 @@ class Page:
                 f.write(self._rec(st))
         os.rename(sd_path(self.path + ".new"), sd_path(self.path))
         self.dirty_jpg = True
+        self.dirty_x = True
 
     def jpg(self):
         return self.path[:-4] + ".jpg"
@@ -602,6 +608,7 @@ class Note:
         self.doc = doc
         self.dir = NOTES + "/" + doc
         mkdirs(self.dir)
+        self.import_xopp()
         self.pages = self.list_pages()
         if not self.pages:
             self.pages = [1]
@@ -636,6 +643,8 @@ class Note:
         self.leave_page()
         self.cur = i
         self.page = Page(self.page_path(i), self.SW, self.SH)
+        if self.page.strokes and not self.single and not exists(self.page.jpg()):
+            self.page.dirty_jpg = True  # .xopp から読み込んだページ（画像がまだ無い）
         self.undo = []
         if not self.single:
             at = self.conf.get("at") or {}
@@ -652,6 +661,75 @@ class Note:
             except (OSError, AttributeError) as e:
                 print("inknote: jpg", e)
             p.dirty_jpg = False
+        if p is not None and p.dirty_x and not self.single:
+            p.dirty_x = False
+            self.write_xopp()
+
+    # --- Xournal++ の .xopp（PC とやりとりする正本。xopp.py）
+
+    def xopp_path(self):
+        return "%s/%s.xopp" % (self.dir, self.doc)
+
+    def xopp_stamp(self):
+        try:
+            st = os.stat(sd_path(self.xopp_path()))
+            return [st[6], st[8]]
+        except OSError:
+            return None
+
+    def write_xopp(self):
+        pages = []
+        try:
+            for n in self.pages:
+                path = "%s/%03d.ink" % (self.dir, n)
+                if self.page is not None and self.page.path == path:
+                    strokes = self.page.strokes
+                else:
+                    strokes = Page(path, self.SW, self.SH).strokes
+                bg = "%03d.bg.jpg" % n
+                pages.append((strokes, bg if exists(self.dir + "/" + bg) else None))
+            path = self.xopp_path()
+            xopp.write(path, self.doc, pages, self.SW, self.SH, self.top, self.dpmm * 25.4, self.paper)
+            os.rename(sd_path(path + ".new"), sd_path(path))
+        except (OSError, MemoryError) as e:
+            print("inknote: xopp write", e)
+            return
+        xs = self.conf.get("xopp") or {}
+        xs[self.doc] = self.xopp_stamp()
+        self.conf["xopp"] = xs
+        save_conf(self.conf)
+
+    def import_xopp(self):
+        """PC（Xournal++）で直した .xopp があれば読み込んで、ページ（.ink）を作り直す。読み込んだら True"""
+        stamp = self.xopp_stamp()
+        xs = self.conf.get("xopp") or {}
+        if stamp is None or xs.get(self.doc) == stamp:
+            return False
+        pages = xopp.read(sd_path(self.xopp_path()), self.SW, self.SH, self.top, self.dpmm * 25.4)
+        if pages is None:
+            print("inknote: xopp read failed", self.xopp_path())
+            return False
+        old = self.list_pages()
+        for i, strokes in enumerate(pages):
+            n = old[i] if i < len(old) else (old[-1] + i - len(old) + 1 if old else i + 1)
+            pg = Page("%s/%03d.ink" % (self.dir, n), self.SW, self.SH)
+            pg.strokes = strokes
+            pg.rewrite()
+            try:
+                os.remove(sd_path(pg.jpg()))  # 画像は開いたときに描き直す
+            except OSError:
+                pass
+        for n in old[len(pages):]:  # .xopp で消したページ（敷く画像は残す）
+            for ext in (".ink", ".jpg"):
+                try:
+                    os.remove(sd_path("%s/%03d%s" % (self.dir, n, ext)))
+                except OSError:
+                    pass
+        xs[self.doc] = stamp
+        self.conf["xopp"] = xs
+        save_conf(self.conf)
+        print("inknote: imported", self.xopp_path(), len(pages), "pages")
+        return True
 
     # --- 描く
 
@@ -1631,6 +1709,7 @@ class Note:
                 self.conf["paper"] = self.paper
                 save_conf(self.conf)
                 self.page.dirty_jpg = bool(self.page.strokes)
+                self.page.dirty_x = True
                 self.draw_all()
                 return self.menu()
             if key == "delete":
@@ -1646,7 +1725,9 @@ class Note:
             if key == "help":
                 self.message("ページは microSD の notes/%s/ に、001.jpg のような画像でも残ります。"
                              "ファイルサーバーアプリを起動して、PC のブラウザで http://<出ている IP>/web/inkedit.html を開くと、"
-                             "PC でも見たり書き込んだりできます。そこから画像や PDF に書き込む文書も作れます。" % self.doc)
+                             "PC でも見たり書き込んだりできます。そこから画像や PDF に書き込む文書も作れます。"
+                             "notes/%s/%s.xopp は Xournal++（無料）で開けて、書き足して保存したものは次に開いたときに"
+                             "読み込みます。" % (self.doc, self.doc, self.doc))
                 break
             break
         self.draw_all()
@@ -1712,6 +1793,7 @@ class Note:
         if len(self.pages) > 1:
             del self.pages[self.cur]
             self.page = None
+            self.write_xopp()
             self.open_page(min(self.cur, len(self.pages) - 1))
         else:
             self.undo = []
