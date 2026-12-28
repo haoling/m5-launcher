@@ -11,9 +11,15 @@
 #
 # - [細] は線の太さ（細 → 中 → 太）。[消] はペン先を消しゴムにする（もう一度押すと戻る）。[戻す] は書いた・消したを 1 つ戻す
 # - [▶] で最後のページから進むと、新しいページを足す（いまのページが白紙なら足さない）
-# - [≡] のメニュー: 紙の種類、ページを消す、ペンの向き合わせ、PC で見るには
-# - ページは /sd/notes/note/NNN.ink（線の点の並び）に、書くたびに足していく。ページを離れるとき・終わるときに
-#   /sd/notes/note/NNN.jpg（画像）も書くので、ファイルサーバーアプリで PC から見られる
+# - [≡] のメニュー: 文書を選ぶ、紙の種類、ページを消す、ペンの向き合わせ、PC で見るには
+# - 文書は /sd/notes/ の下のフォルダ（ふつうのノートは /sd/notes/note）。ページは <文書>/NNN.ink（線の点の並び）に、
+#   書くたびに足していく。ページを離れるとき・終わるときに <文書>/NNN.jpg（画像）も書くので、ファイルサーバーアプリで
+#   PC から見られる
+# - 画像・PDF への書き込み: <文書>/NNN.bg.jpg があるページは、それを紙の代わりに下に敷く（紙の書き込める所に、縦横比を
+#   保って収め、真ん中に置く）。速い書き換え（A2）で書けるよう、敷いた画像は白黒の点（ディザ）にして出す。
+#   PC からは、受け取り箱の送信ページで「手書きノートで書き込む」にして送るか（<取り込み先>/inknote/<文書>.inkdoc が届き、
+#   起動したときに /sd/notes/<文書>/ へ展開する。web/inkpages.js）、ファイルサーバーの編集ページ
+#   （http://<Kindle>/web/inkedit.html）で作る。編集ページでは、同じ書き込みを PC で見たり直したりできる
 # - ペンの座標と画面の向きは機種で違うので、初めてペンで使うときに「向き合わせ」で 2 か所を触ってもらい、
 #   /sd/config/inknote.json に残す
 #
@@ -29,13 +35,16 @@ import kindle
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
-NOTE_DIR = "/sd/notes/note"
+NOTES = "/sd/notes"
+DEFAULT_DOC = "note"
+INBOX_CONF = "/sd/config/inbox.json"
 CONF = "/sd/config/inknote.json"
 # クリップボード（アプリを閉じても残る。付箋ボードなど、ほかのアプリとも共有する）。形式は .ink と同じ
 # （"INK1"、int16 のスプライトの幅・高さ、線の並び）。inkclip.json に {"src": 切り取った・写したページ, "n": 線の数}
 CLIP = "/sd/config/inkclip.ink"
 CLIP_META = "/sd/config/inkclip.json"
 SIM = os.getenv("M5K_SIM") == "1"
+BG_KEY = 77  # 敷く画像を展開しておく番号（_lcd.jpg_load の key）
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS_X, ABS_Y, ABS_PRESSURE = 0, 1, 24
@@ -106,6 +115,94 @@ def save_conf(c):
 
 def sd_path(p):
     return os.sd_map(p) if hasattr(os, "sd_map") else p
+
+
+def exists(p):
+    try:
+        os.stat(sd_path(p))
+        return True
+    except OSError:
+        return False
+
+
+def list_docs():
+    """文書（/sd/notes の下のフォルダ）の名前。ふつうのノートを先に、あとは名前の順"""
+    out = []
+    try:
+        for n in os.listdir(sd_path(NOTES)):
+            if not n.startswith(".") and os.stat(sd_path(NOTES + "/" + n))[0] & 0x4000:
+                out.append(n)
+    except OSError:
+        pass
+    out.sort()
+    if DEFAULT_DOC in out:
+        out.remove(DEFAULT_DOC)
+    return [DEFAULT_DOC] + out
+
+
+def import_inkdocs():
+    """受け取り箱で届いた <取り込み先>/inknote/*.inkdoc（tar）を /sd/notes/<文書>/ へ展開する。展開した文書の名前の並び"""
+    try:
+        with open(INBOX_CONF) as f:
+            dest = json.load(f).get("dest") or "/books"
+    except (OSError, ValueError):
+        dest = "/books"
+    src = "/sd/" + dest.strip("/") + "/inknote"
+    try:
+        names = [n for n in os.listdir(sd_path(src)) if n.endswith(".inkdoc")]
+    except OSError:
+        return []
+    done = []
+    for n in sorted(names):
+        path = src + "/" + n
+        title = n[:-7].replace("/", "_").strip() or "文書"
+        doc, k = title, 2
+        while exists(NOTES + "/" + doc):
+            doc = "%s (%d)" % (title, k)
+            k += 1
+        tmp = NOTES + "/.import"
+        try:
+            untar(path, tmp)
+            os.rename(sd_path(tmp), sd_path(NOTES + "/" + doc))
+            os.remove(sd_path(path))
+            done.append(doc)
+        except (OSError, ValueError) as e:
+            print("inknote: import", n, e)
+    return done
+
+
+def untar(path, dst):
+    """tar（ustar）の中のふつうのファイルを dst/ に書く。名前はフォルダを外した最後の部分だけ使う"""
+    mkdirs(dst)
+    for n in os.listdir(sd_path(dst)):
+        os.remove(sd_path(dst + "/" + n))
+    buf = bytearray(16384)
+    with open(path, "rb") as f:
+        while True:
+            h = f.read(512)
+            if len(h) < 512 or h[0] == 0:
+                break
+            name = h[0:100].split(b"\0")[0].decode().split("/")[-1]
+            size = int(h[124:136].split(b"\0")[0].strip() or b"0", 8)
+            kind = h[156:157]
+            left = size
+            out = None
+            if kind in (b"0", b"\0") and name and not name.startswith("."):
+                out = open(dst + "/" + name, "wb")
+            try:
+                while left > 0:
+                    m = f.readinto(memoryview(buf)[:min(left, len(buf))])
+                    if not m:
+                        raise ValueError("tar が途中で切れています")
+                    if out:
+                        out.write(memoryview(buf)[:m])
+                    left -= m
+            finally:
+                if out:
+                    out.close()
+            pad = (512 - size % 512) % 512
+            if pad:
+                f.read(pad)
 
 
 def mkdirs(p):
@@ -349,6 +446,11 @@ class Page:
     def jpg(self):
         return self.path[:-4] + ".jpg"
 
+    def bg(self):
+        """下に敷く画像（NNN.bg.jpg）。無ければ None"""
+        p = self.path[:-4] + ".bg.jpg"
+        return p if exists(p) else None
+
 
 _bb = {}
 
@@ -459,25 +561,28 @@ class Note:
         self.sel = None  # 選んでいる線: {"idx": [番号], "box": (x0, y0, x1, y1), "drawn": 枠の下書きの範囲}
         self.drag = None
         # ほかのアプリ（付箋ボード）から 1 ページだけ開くとき: inknote.json の "open": {"path": ".ink のパス"}。
-        # 読んだら取り除く。ページ送り・このページを消す・PC 用の画像は出さず、[終了] で戻る
+        # 読んだら取り除く。ページ送り・このページを消す・PC 用の画像・文書選びは出さず、[終了] で戻る
         self.single = None
         op = self.conf.pop("open", None)
         if op is not None:
             save_conf(self.conf)
             if isinstance(op, dict) and op.get("path"):
                 self.single = op["path"]
+        self.has_bg = False  # いまのページに画像を敷いているか（控えの slot 1 に、敷いた画像と紙の模様がある）
+        self.page = None
         if self.single:
-            d = self.single.rsplit("/", 1)[0]
-            if d:
-                mkdirs(d)
+            self.imported = []
+            self.doc = None
+            self.dir = self.single.rsplit("/", 1)[0]
+            if self.dir:
+                mkdirs(self.dir)
             self.pages, self.cur = [0], 0
         else:
-            mkdirs(NOTE_DIR)
-            self.pages = self.list_pages()
-            self.cur = min(int(self.conf.get("page", 0)), max(0, len(self.pages) - 1))
-            if not self.pages:
-                self.pages = [1]
-        self.page = None
+            self.imported = import_inkdocs()
+            docs = list_docs()
+            doc = self.imported[0] if self.imported else self.conf.get("doc", DEFAULT_DOC)
+            self.doc = doc if doc in docs else DEFAULT_DOC
+            self.set_doc(self.doc)
         self.undo = []
         path = find_pen()
         self.pen = None
@@ -490,21 +595,36 @@ class Note:
 
     # --- ページの出し入れ
 
+    def set_doc(self, doc):
+        """文書を変える（ページは開かない）。ページの位置は文書ごとに覚えておく"""
+        self.leave_page()
+        self.page = None
+        self.doc = doc
+        self.dir = NOTES + "/" + doc
+        mkdirs(self.dir)
+        self.pages = self.list_pages()
+        if not self.pages:
+            self.pages = [1]
+        at = self.conf.get("at") or {}
+        i = at.get(doc, self.conf.get("page", 0) if doc == DEFAULT_DOC else 0)
+        self.cur = min(int(i), len(self.pages) - 1)
+        self.conf["doc"] = doc
+
     def list_pages(self):
-        nums = []
+        nums = set()
         try:
-            for n in os.listdir(sd_path(NOTE_DIR)):
-                if n.endswith(".ink") and n[:-4].isdigit():
-                    nums.append(int(n[:-4]))
+            for n in os.listdir(sd_path(self.dir)):
+                k = n.split(".")[0]
+                if (n.endswith(".ink") or n.endswith(".bg.jpg")) and k.isdigit():
+                    nums.add(int(k))
         except OSError:
             pass
-        nums.sort()
-        return nums
+        return sorted(nums)
 
     def page_path(self, i):
         if self.single:
             return self.single
-        return "%s/%03d.ink" % (NOTE_DIR, self.pages[i])
+        return "%s/%03d.ink" % (self.dir, self.pages[i])
 
     def open_page(self, i):
         self.paste_n = 0
@@ -518,7 +638,9 @@ class Note:
         self.page = Page(self.page_path(i), self.SW, self.SH)
         self.undo = []
         if not self.single:
-            self.conf["page"] = i
+            at = self.conf.get("at") or {}
+            at[self.doc] = i
+            self.conf["at"] = at
             save_conf(self.conf)
         self.draw_all(flash=True)
 
@@ -576,8 +698,9 @@ class Note:
         x1, y1 = min(self.SW - 1, x1), min(self.SH - 1, y1)
         if x0 > x1 or y0 > y1:
             return
-        _lcd.ink_fill(x0, y0, x1 - x0 + 1, y1 - y0 + 1, WHITE, mode)
-        self.paper_lines(x0, y0, x1, y1)
+        if not (self.has_bg and _lcd.snap_restore(x0, y0, x1 - x0 + 1, y1 - y0 + 1, mode, 1)):
+            _lcd.ink_fill(x0, y0, x1 - x0 + 1, y1 - y0 + 1, WHITE, mode)
+            self.paper_lines(x0, y0, x1, y1)
         for col, pts in self.page.strokes:
             bx0, by0, bx1, by1 = bbox(pts)
             if bx1 >= x0 and bx0 <= x1 and by1 >= y0 and by0 <= y1:
@@ -637,13 +760,45 @@ class Note:
         lcd.startWrite()
         try:
             lcd.fillScreen(WHITE)
-            self.paper_lines(0, self.top, self.SW - 1, self.SH - 1)
+            self.has_bg = self.draw_bg()
+            if not self.has_bg:
+                self.paper_lines(0, self.top, self.SW - 1, self.SH - 1)
             for col, pts in self.page.strokes:
                 _lcd.ink(pts, ink_color(col), 1)
             self.draw_bar()
         finally:
             lcd._depth -= 1
             lcd._show(flash)
+
+    def bg_rect(self, ow, oh):
+        """敷く画像（元の大きさ ow x oh）を置く所 (x, y, w, h)。紙の書き込める所に縦横比を保って収め、真ん中に置く。
+        PC の編集ページ（web/inkedit.js の bgRect）と同じ計算"""
+        aw, ah = self.SW, self.SH - self.top
+        s = min(aw / ow, ah / oh)
+        w, h = max(1, int(ow * s + 0.5)), max(1, int(oh * s + 0.5))
+        return (aw - w) // 2, self.top + (ah - h) // 2, w, h
+
+    def draw_bg(self):
+        """ページに画像（NNN.bg.jpg）があれば下に敷き、白黒の点にして、控え（slot 1）に写す。敷いたら True"""
+        path = self.page.bg()
+        if not path or not hasattr(_lcd, "snap_save"):
+            if hasattr(_lcd, "snap_free"):
+                _lcd.snap_free(1)
+            return False
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            _w, _h, ow, oh = _lcd.jpg_load(BG_KEY, data, self.SW, self.SH - self.top)
+            del data
+            x, y, w, h = self.bg_rect(ow, oh)
+            _lcd.jpg_draw(BG_KEY, 0, 0, ow, oh, x, y, w, h)
+            _lcd.jpg_clear()
+            _lcd.dither()
+            _lcd.snap_save(1)
+            return True
+        except (OSError, ValueError, MemoryError) as e:
+            print("inknote: bg", path, e)
+            return False
 
     # --- 線
 
@@ -1433,7 +1588,9 @@ class Note:
     def menu(self):
         lcd = M5.Lcd
         paper_name = dict(PAPERS).get(self.paper, "罫線")
-        items = ([("paste", "貼り付け")] if self.clip_has() else []) + [("paper", "紙: %s（押すと変わる）" % paper_name),
+        items = ([("paste", "貼り付け")] if self.clip_has() else []) + \
+            ([] if self.single else [("doc", "文書: %s（押すと選ぶ）" % self.doc)]) + \
+            [("paper", "紙: %s（押すと変わる）" % paper_name),
                  ("delete", "このページを消す"),
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
                  ("help", "PC で見るには"),
@@ -1461,6 +1618,13 @@ class Note:
             if not (x <= tx < x + w and y0 <= ty < y0 + ih * len(items)):
                 break
             key = items[(ty - y0) // ih][0]
+            if key == "doc":
+                doc = self.pick_doc()
+                if doc and doc != self.doc:
+                    self.set_doc(doc)
+                    self.open_page(self.cur)
+                    return
+                break
             if key == "paper":
                 keys = [k for k, _n in PAPERS]
                 self.paper = keys[(keys.index(self.paper) + 1) % len(keys)] if self.paper in keys else "lines"
@@ -1480,11 +1644,58 @@ class Note:
                 self.calibrate()
                 break
             if key == "help":
-                self.message("ページは microSD の notes/note/ に、001.jpg のような画像でも残ります。"
-                             "ファイルサーバーアプリを起動して、PC のブラウザから取り出せます。")
+                self.message("ページは microSD の notes/%s/ に、001.jpg のような画像でも残ります。"
+                             "ファイルサーバーアプリを起動して、PC のブラウザで http://<出ている IP>/web/inkedit.html を開くと、"
+                             "PC でも見たり書き込んだりできます。そこから画像や PDF に書き込む文書も作れます。" % self.doc)
                 break
             break
         self.draw_all()
+
+    def pick_doc(self):
+        """文書の一覧を出して選んでもらう。選んだ名前か None（やめた）"""
+        lcd = M5.Lcd
+        docs = list_docs()
+        x, w, ih = 60, self.W - 120, 72
+        y0 = self.BAR + 20
+        per = max(1, (self.H - y0 - 40) // ih - 1)  # 1 行は「前へ・次へ・やめる」
+        top = (docs.index(self.doc) // per) * per if self.doc in docs else 0
+        while True:
+            shown = docs[top:top + per]
+            rows = len(shown) + 1
+            lcd.startWrite()
+            lcd.fillRect(x - 4, y0 - 4, w + 8, ih * rows + 8, BLACK)
+            lcd.fillRect(x, y0, w, ih * rows, WHITE)
+            lcd.setFont(lcd.FONTS.EFontJA24)
+            lcd.setTextColor(BLACK, WHITE)
+            for i, d in enumerate(shown):
+                yy = y0 + i * ih
+                if i:
+                    lcd.fillRect(x + 12, yy, w - 24, 2, BLACK)
+                label = ("● " if d == self.doc else "") + ("ノート" if d == DEFAULT_DOC else d)
+                lcd.drawString(label, x + 24, yy + (ih - 24) // 2)
+            yy = y0 + len(shown) * ih
+            lcd.fillRect(x, yy, w, 2, BLACK)
+            third = w // 3
+            for k, label in enumerate(("◀ 前", "やめる", "次 ▶")):
+                lcd.drawCenterString(label, x + third * k + third // 2, yy + (ih - 24) // 2)
+            lcd.endWrite()
+            t = self.wait_tap()
+            if t is None:
+                continue
+            tx, ty = t
+            if not (x <= tx < x + w and y0 <= ty < y0 + ih * rows):
+                return None
+            r = (ty - y0) // ih
+            if r < len(shown):
+                return shown[r]
+            k = (tx - x) // third
+            if k == 0 and top > 0:
+                top -= per
+            elif k == 2 and top + per < len(docs):
+                top += per
+            elif k == 1:
+                return None
+            self.draw_all()
 
     def message(self, text):
         from launcher import gfx
@@ -1593,6 +1804,9 @@ class Note:
         if self.pen and not self.pen.calibrated:
             self.calibrate()
         self.open_page(self.cur)
+        if self.imported:
+            self.message("届いた文書を取り込みました: " + "、".join(self.imported))
+            self.draw_all()
         if os.getenv("INKNOTE_DEMO") == "shapes":
             self.demo_shapes()
         elif os.getenv("INKNOTE_DEMO") == "select":

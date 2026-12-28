@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手書きノートの編集 - m5-launcher</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 1400px; }
+  .editor { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 20px; align-items: start; }
+  @media (max-width: 800px) { .editor { grid-template-columns: 1fr; } }
+  .side > .card { padding: 14px 16px; }
+  .side h3 { margin: 0 0 8px; font-size: 1rem; }
+  #docs { list-style: none; padding: 0; margin: 0; }
+  #docs li { padding: 6px 10px; border-radius: 8px; cursor: pointer; margin: 0; overflow-wrap: anywhere; }
+  #docs li:hover { background: var(--soft); }
+  #docs li.sel { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; position: sticky; top: 64px; z-index: 2; background: var(--bg, #fff); padding: 6px 0; }
+  .tools .sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
+  .tools .btn.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #pageLabel { min-width: 5em; text-align: center; font-variant-numeric: tabular-nums; }
+  .stage { text-align: center; background: var(--soft); border-radius: 10px; padding: 12px; }
+  #view { max-width: 100%; max-height: calc(100vh - 170px); border: 1px solid var(--line); background: #fff; touch-action: none; vertical-align: middle; cursor: crosshair; }
+  #status { font-size: .84rem; min-height: 1.4em; margin: 8px 0 0; }
+  #status.err { color: var(--err); }
+  #printArea { display: none; }
+  @media print {
+    @page { margin: 0; }
+    body > *:not(#printArea) { display: none !important; }
+    #printArea { display: block; }
+    #printArea img { display: block; width: 100%; height: auto; page-break-after: always; break-after: page; }
+  }
+</style>
+</head>
+<body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+</div></header>
+
+<main>
+  <div class="page-head">
+    <h1>手書きノートの編集</h1>
+    <p>Kindle の手書きノートの文書を、PC のブラウザで見たり書き込んだりします。画像や PDF から、書き込むための文書も作れます。マウスでも、ペンタブレットでも（筆圧が効きます）書けます。</p>
+  </div>
+
+  <div id="offDevice" class="note" hidden>
+    このページは、Kindle で「ファイルサーバー」アプリを起動して、画面に出る <code>http://&lt;IP&gt;/</code> の
+    <code>/web/inkedit.html</code> を開いて使います（Kindle の中のファイルを読み書きするため）。
+    外から送るだけなら、<a href="send.html">端末へ送る</a> で「手書きノートで書き込む」にして送ってください。
+  </div>
+
+  <div class="editor" id="editor" hidden>
+    <div class="side">
+      <div class="card">
+        <h3>文書</h3>
+        <ul id="docs"></ul>
+      </div>
+      <div class="card">
+        <h3>画像・PDF から作る</h3>
+        <p class="muted">ページごとに画像にして、新しい文書として Kindle に入れます。手書きノートのメニューの「文書」から選んで書き込めます。</p>
+        <button class="btn sub small" id="newDoc">ファイルを選ぶ</button>
+        <input type="file" id="newFile" accept=".pdf,image/*" hidden>
+        <p class="muted" id="newMsg"></p>
+      </div>
+    </div>
+    <div>
+      <div class="tools">
+        <button class="btn sub small" id="prev">◀</button>
+        <span id="pageLabel">- / -</span>
+        <button class="btn sub small" id="next">▶</button>
+        <button class="btn sub small" id="addPage" title="最後に白紙のページを足す">＋ページ</button>
+        <span class="sep"></span>
+        <button class="btn sub small on" id="toolPen">ペン</button>
+        <button class="btn sub small" id="toolEraser">消しゴム</button>
+        <select id="width"><option value="0">細</option><option value="1">中</option><option value="2">太</option></select>
+        <button class="btn sub small" id="undo">戻す</button>
+        <span class="sep"></span>
+        <button class="btn sub small" id="saveImg">このページを画像で保存</button>
+        <button class="btn sub small" id="print">印刷・PDF</button>
+      </div>
+      <div class="stage">
+        <canvas id="view"></canvas>
+        <p id="status" class="muted"></p>
+      </div>
+    </div>
+  </div>
+</main>
+<div id="printArea"></div>
+<script type="module" src="inkedit.js"></script>
+</body>
+</html>
