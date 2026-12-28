@@ -18,6 +18,8 @@
 # - [映す] を押すと 映さない → 白黒 →（Colorsoft なら）カラー と変わる。映すと PC の画面が枠に出て、その上に書ける。書いている間と離してから 1.5 秒は映し直さない。
 #   それ以外は 1 秒ごとに「G <幅> <高さ>」で聞き、PC は前に送ったときから画面が変わっていれば絵（「I <バイト数>」＋JPEG）を返す
 # - Scribe は横に持つと、枠も横長になる（傾きセンサーで自動。[向き] で手で回すこともできる）
+# - ブラウザのタブにも書ける（Pages の pcpen.html で作るブックマークレット）。Wi-Fi があればネットの中継（コード）で、
+#   無ければ Bluetooth（Chrome の Web Bluetooth。Kindle が BLE のペリフェラル「M5 PC Pen xxxx」になる）でつなぐ
 # - ペンの向き合わせは手書きノートのもの（/sd/config/inknote.json）を使う。ペンの無い Kindle（Colorsoft など）は指で書く
 #
 # 送る行（UTF-8、1 行 1 命令。座標は枠の左上 0・右下 10000）:
@@ -28,12 +30,18 @@
 import json
 import os
 import socket
+import sys
 import time
 from array import array
 
 import M5
 import _lcd
 import kindle
+
+# ランチャーの runtime（M5.py の置き場）。Bluetooth の部品（gb/gblink.py）と、チップを借りる sh（gb/btchip.sh）がある
+RUNTIME = M5.__file__.rsplit("/", 1)[0] if "/" in getattr(M5, "__file__", "") else "/mnt/us/m5kindle/runtime"
+if RUNTIME + "/gb" not in sys.path:
+    sys.path.append(RUNTIME + "/gb")
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -46,6 +54,13 @@ FIREWALL = "iptables %s INPUT -p udp --dport 47330 -j ACCEPT 2>/dev/null"
 # 名前解決も無いので、名前は curl に引かせ、平文の ws://（80 番）で話す。試験では M5K_PCPEN_RELAY=<ip>:<port> で直接
 RELAY_HOST = "m5-pcpen.ayapanda.workers.dev"
 RELAY = "@relay"  # 「つなぐ PC」の名前の代わりに、中継につなぐ印
+# Wi-Fi の無い所では Bluetooth（BLE）で、Chrome のブックマークレット（Web Bluetooth）とつなぐ。Kindle は Nordic UART
+# Service のペリフェラルになり（runtime/gb/gblink.py）、行はそのまま流す（Kindle → ブラウザは通知、逆は書き込み）。
+# チップは runtime/gb/btchip.sh で純正から借りる（スマホ経由の通信 runtime/btrelay が使っていれば、その間は止める）。
+# 試験では M5K_PCPEN_BLE=<仮想コントローラーの pty> で直接
+BLE = "@ble"
+BLE_NAME = "M5 PC Pen"
+BLE_POLL_MS = 15000  # Bluetooth は遅いので、画面を聞くのは 15 秒に 1 回（はおりん了承 12-28）
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS_X, ABS_Y, ABS_PRESSURE = 0, 1, 24
@@ -212,6 +227,9 @@ class Link:
         self.wsbuf = b""
         self.relay_ip = None
         self.pcs_n = 0
+        self.ble = None  # gblink.Peripheral（Bluetooth でつないでいるとき）
+        self.ble_dev = None  # 借りた Bluetooth のデバイス（返すまで持つ）
+        self.ble_sub = False  # ブラウザがつながって通知を購読している
         if not SIM:
             os.system(FIREWALL % "-I")
         try:
@@ -225,6 +243,7 @@ class Link:
 
     def close(self):
         self.drop()
+        self.ble_give()
         if self.udp:
             self.udp.close()
         if not SIM:
@@ -259,7 +278,7 @@ class Link:
         return changed
 
     def connected(self):
-        return self.sock is not None
+        return self.sock is not None or self.ble is not None
 
     def connect(self, name, hello):
         pc = self.pcs.get(name)
@@ -350,6 +369,126 @@ class Link:
         print("pcpen: relay connected", ip, room)
         return True
 
+    # --- Bluetooth（ブラウザの Web Bluetooth）
+
+    @staticmethod
+    def ble_available():
+        if os.getenv("M5K_PCPEN_BLE"):
+            return True
+        for d in ("/dev/stpbt", "/dev/ttymxc2"):
+            try:
+                os.stat(d)
+                return True
+            except OSError:
+                pass
+        return False
+
+    def ble_take(self):
+        """Bluetooth のチップを純正（とスマホ経由の通信の係）から借りる。借りたデバイスのパス。"""
+        if self.ble_dev:
+            return self.ble_dev
+        dev = os.getenv("M5K_PCPEN_BLE")
+        if not dev:
+            rt = RUNTIME
+            out = "/tmp/pcpen-bt"
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+            # スマホ経由の通信の係が動いていれば止める（止めていた印 paused が無かったなら、返すときに印を消す）
+            os.system("[ -f /var/tmp/m5k-relay/paused ] && echo 1 > /tmp/pcpen-relay-paused || rm -f /tmp/pcpen-relay-paused;"
+                      " [ -f %s/btrelay/relay.sh ] && sh %s/btrelay/relay.sh stop >/dev/null 2>&1;"
+                      " . %s/gb/btchip.sh && m5k_bt_take >/dev/null 2>&1 && echo \"$M5K_BT_CHIP $M5K_BT_DEV\" > %s"
+                      % (rt, rt, rt, out))
+            try:
+                with open(out) as f:
+                    chip, dev = f.read().split()
+            except (OSError, ValueError):
+                print("pcpen: bt take failed")
+                self.ble_untake()
+                return None
+            self.ble_chip = chip
+        self.ble_dev = dev
+        return dev
+
+    def ble_untake(self):
+        if os.getenv("M5K_PCPEN_BLE"):
+            return
+        rt = RUNTIME
+        # はおりんは純正の Bluetooth を使わないので、MediaTek の純正は止めたまま（btrelay と同じ。12-24）
+        os.system("M5K_BT_CHIP=%s M5K_BT_KEEP=1; . %s/gb/btchip.sh && m5k_bt_give >/dev/null 2>&1;"
+                  " [ -f /tmp/pcpen-relay-paused ] || rm -f /var/tmp/m5k-relay/paused"
+                  % (getattr(self, "ble_chip", "") or "mtk", rt))
+
+    def ble_give(self):
+        if self.ble_dev:
+            self.ble_dev = None
+            self.ble_untake()
+
+    def connect_ble(self, hello):
+        """Bluetooth のペリフェラルになって、ブラウザを待つ（つながったら J 1 を受け取ったことにする）。"""
+        self.peer = BLE
+        self.last_try = time.time()
+        self.drop()
+        dev = self.ble_take()
+        if not dev:
+            return False
+        try:
+            import gblink
+            p = gblink.Peripheral(dev)
+            p.setup()
+            try:  # 1 回に送れる長さを 251 に（つなぐ相手が受ければ速くなる）
+                p.cmd(0x08, 0x024, b"\xfb\x00\x48\x08")
+            except gblink.HciError:
+                pass
+            p.name = "%s %02x%02x" % (BLE_NAME, p.addr[1], p.addr[0])
+            p.on_rx = self._ble_rx
+            p.advertise(True)
+        except Exception as e:  # noqa: BLE001
+            print("pcpen: ble", e)
+            try:
+                p.f.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.ble_give()  # 次は借り直す（チップが止まっていたかもしれない）
+            return False
+        self.ble = p
+        self.ble_sub = False
+        self.buf = bytearray()  # 画面の絵が少しずつ届くので、足していく
+        self.need = 0
+        self.pcs_n = 0
+        self.screen = (1920, 1080)  # ブラウザがつながると、タブの大きさが来る
+        self.hello = hello
+        print("pcpen: ble advertising", p.name)
+        return True
+
+    def _ble_rx(self, data):
+        self.buf += data
+
+    def _ble_pump(self):
+        """チップから届いたものを処理し、ブラウザがつながった・切れたら J 1 / J 0 を返す。切れたら None。"""
+        p = self.ble
+        try:
+            p.pump(0)
+            sub = p.conn is not None and p.cccd & 1
+            if bool(sub) != self.ble_sub:
+                self.ble_sub = bool(sub)
+                if sub:
+                    self.send("H " + self.hello)
+                    return ["J 1"]
+                if p.conn is None:
+                    p.advertise(True)  # 切れた。次のブラウザを待つ
+                return ["J 0"]
+        except Exception as e:  # noqa: BLE001
+            print("pcpen: ble", e)
+            self.drop()
+            self.ble_give()
+            return None
+        return []
+
+    def ble_name(self):
+        return self.ble.name if self.ble else BLE_NAME
+
     @staticmethod
     def ws_frame(data, op=1):
         """WebSocket の 1 フレーム（クライアントからは覆いが要る。覆いの鍵を 0 にして、中身はそのまま）。"""
@@ -409,6 +548,13 @@ class Link:
 
     def drop(self):
         self.ws = False
+        if self.ble:
+            try:
+                self.ble.close()  # 切って、アドバタイズをやめる（チップは借りたまま）
+            except Exception:  # noqa: BLE001
+                pass
+            self.ble = None
+            self.ble_sub = False
         if self.sock:
             try:
                 self.sock.close()
@@ -422,6 +568,8 @@ class Link:
 
     def flush(self):
         """溜めた行をまとめて送る。切れていれば False。"""
+        if self.ble:
+            return self._ble_flush()
         if not self.sock:
             self.out = []
             return True
@@ -442,8 +590,33 @@ class Link:
         self.last_sent = time.time()
         return True
 
+    def _ble_flush(self):
+        if not self.ble_sub:
+            self.out = []  # ブラウザがつながったら全部送り直す
+            return True
+        if not self.out:
+            if time.time() - self.last_sent < 3:
+                return True
+            self.out.append("N")
+        data = ("\n".join(self.out) + "\n").encode()
+        self.out = []
+        try:
+            self.ble.notify(data)
+        except Exception as e:  # noqa: BLE001
+            print("pcpen: ble send", e)
+            self.ble_sub = False
+            return False
+        self.last_sent = time.time()
+        return True
+
     def recv(self):
         """PC から来たものの並び（行は str、画面の絵は bytes）。切れたら None。"""
+        items = []
+        if self.ble:
+            items = self._ble_pump()
+            if items is None:
+                return None
+            return items + self._lines()
         if not self.sock:
             return []
         while True:
@@ -462,6 +635,11 @@ class Link:
         items = self.ws_items() if self.ws else []
         if self.ws and not self.sock:
             return None
+        return items + self._lines()
+
+    def _lines(self):
+        """self.buf から行と画面の絵を切り出す。"""
+        items = []
         while True:
             if self.need:  # 「I <バイト数>」の後の JPEG を待っている
                 if len(self.buf) < self.need:
@@ -709,6 +887,12 @@ class App:
 
     def status_text(self):
         L = self.link
+        if L.peer == BLE:
+            if not L.ble:
+                return "Bluetooth: 準備できませんでした。もう一度試しています…　押すと選び直す"
+            if not L.ble_sub:
+                return "Bluetooth: ブラウザを待っています（%s）　押すと選び直す" % L.ble_name()
+            return "Bluetooth: ブラウザとつながっています（%s）　押すと選び直す" % L.ble_name()
         if L.peer == RELAY:
             if not L.connected():
                 return "ブラウザ（コード %s）: 中継につないでいます…　押すと選び直す" % self.room
@@ -765,6 +949,13 @@ class App:
         lcd.fillRect(px + 18, y + 2, pw - 36, 52, WHITE)
         lcd.drawString("ブラウザのタブに書く（コード %s）" % self.room, px + 32, y + 16)
         self.pick_btns.append((px + 16, y, pw - 32, 56, RELAY))
+        if self.link.ble_available():
+            # Wi-Fi の無い所: Bluetooth で Chrome のタブ（ブックマークレットの［BT］）とつなぐ
+            y += 66
+            lcd.fillRect(px + 16, y, pw - 32, 56, BLACK)
+            lcd.fillRect(px + 18, y + 2, pw - 36, 52, WHITE)
+            lcd.drawString("Bluetooth でブラウザのタブに書く（Chrome）", px + 32, y + 16)
+            self.pick_btns.append((px + 16, y, pw - 32, 56, BLE))
         if self.strokes:
             lcd.drawString("（書いた線は残っています。PC を選ぶと続きから送ります）", px + 16, py + ph - 40)
 
@@ -958,7 +1149,7 @@ class App:
             self.frame = None
             save_conf(self.conf)
             self.force = True
-            self.req_t = time.ticks_ms() - POLL_MS
+            self.req_t = time.ticks_ms() - BLE_POLL_MS
             self.draw_bar_now()
             self.repaint_pad()
             return
@@ -1068,7 +1259,14 @@ class App:
         L = self.link
         old = L.screen
         self.force = True
-        ok = L.connect_relay(self.room, self.name) if name == RELAY else L.connect(name, self.name)
+        if name == BLE:
+            if not L.ble_dev:
+                self.toast("Bluetooth を準備しています…")
+            ok = L.connect_ble(self.name)
+        elif name == RELAY:
+            ok = L.connect_relay(self.room, self.name)
+        else:
+            ok = L.connect(name, self.name)
         if ok:
             if L.screen != old:
                 self.layout()
@@ -1087,7 +1285,7 @@ class App:
                 self.draw_all()
         if not L.connected():
             want = L.peer or self.conf.get("pc")
-            if want == RELAY and time.time() - L.last_try > 5:
+            if want in (RELAY, BLE) and time.time() - L.last_try > (20 if want == BLE else 5):
                 self.try_connect(want)
                 if self.picking and L.connected():
                     self.show_pick(False)
@@ -1115,10 +1313,12 @@ class App:
                     self.layout()
             elif f[0] == "C":
                 self.clear()
-            elif f[0] == "J" and len(f) > 1:  # 中継: 今つながっているブラウザの数。増えたら線を全部送り直す
+            elif f[0] == "J" and len(f) > 1:  # 中継・Bluetooth: 今つながっているブラウザの数。増えたら線を全部送り直す
                 n = int(f[1])
                 if n > L.pcs_n:
                     self.replay()
+                    self.force = True  # 新しいブラウザには画面の絵をすぐ頼む
+                    self.req_t = time.ticks_ms() - BLE_POLL_MS
                 L.pcs_n = n
                 self.status_now()
             elif f[0] == "K":  # 保存できた: K <ファイル名>
@@ -1129,7 +1329,8 @@ class App:
         if not (self.mirror and self.link.connected()) or self.picking or self.cur:
             return
         now = time.ticks_ms()
-        if time.ticks_diff(now, self.last_ink) < QUIET_MS or time.ticks_diff(now, self.req_t) < POLL_MS:
+        poll = BLE_POLL_MS if self.link.ble else POLL_MS
+        if time.ticks_diff(now, self.last_ink) < QUIET_MS or time.ticks_diff(now, self.req_t) < poll:
             return
         if self.pending is not None:
             self.got_frame(self.pending)
@@ -1137,6 +1338,8 @@ class App:
         self.req_t = now
         _px, _py, pw, ph = self.pad
         k = self.SW / self.W0
+        if self.link.ble:
+            k *= 0.5  # Bluetooth は遅いので、半分の大きさでもらって引き伸ばす
         self.link.send("G %d %d %d %d" % (int(pw * k), int(ph * k), 1 if self.force else 0, 1 if self.mirror == 2 else 0))
         self.force = False
 

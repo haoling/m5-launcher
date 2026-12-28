@@ -61,3 +61,12 @@ PC → Kindle
 | `I <バイト数>` | 続けてその長さの画面の JPEG（白黒）。Kindle は枠に映し、白と黒だけにして（ディザ）その上に線を描く |
 
 線は Kindle が持ち、消す・戻すも Kindle が決めて送る（PC は言われたとおりに描くだけ）。
+
+## Bluetooth（ブラウザのブックマークレット、Chrome の Web Bluetooth）
+
+- Kindle が BLE のペリフェラル「M5 PC Pen xxxx」になる（`kindle/runtime/gb/gblink.py`。Nordic UART Service
+  `6e400001-b5a3-f393-e0a9-e50e24dcca9e`）。チップは `kindle/runtime/gb/btchip.sh` で純正から借りる
+- 行は上と同じ。Kindle → ブラウザは TX（`…0003`）の通知、ブラウザ → Kindle は RX（`…0002`）への書き込み（応答なし、180 バイトずつ。だめなら 20）
+- ブラウザがつないで通知を購読したら、Kindle は `H` を送って線を全部送り直す（中継の `J` が増えたときと同じ）
+- 画面の絵は `I <バイト数>` に続けて JPEG。Bluetooth は遅いので、Kindle は 15 秒に 1 回、半分の大きさで `G` を送る
+- 試験は Bumble の仮想コントローラー（pty）で Kindle の模擬につなぐ（`kindle/experiments/pcpen/ble_sim.py`）

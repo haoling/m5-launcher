@@ -1,13 +1,19 @@
 /* PC に書く: ブックマークレット（このタブの上に、Kindle のペンで書く）。
    pcpen.html が下の ROOM（Kindle のコード）と RELAY（中継）の印を入れ替えて javascript: の URL にする。
    もう一度押すと、線を隠す・出すを切り替える。右下の札の × で終わる。
-   やりとりは windows/pcpen/README.md と同じ（中継 workers/pcpen を通す）。 */
+   やりとりは windows/pcpen/README.md と同じ。Wi-Fi があれば中継 workers/pcpen を通す（コードが要る）。
+   札の［BT］で Bluetooth（Chrome の Web Bluetooth。Kindle の「M5 PC Pen xxxx」）に切り替えられる（Wi-Fi が無くてよい）。
+   札の［映］でこのタブを撮れるようにすると、Kindle の［映す］でこのタブの画面が Kindle に出る（Bluetooth は 15 秒に 1 回）。 */
 (function () {
   if (window.__m5pcpen) { window.__m5pcpen.toggle(); return; }
   var ROOM = "__ROOM__", RELAY = "__RELAY__";
   var COLORS = ["rgba(32,32,32,1)", "rgba(229,57,53,1)", "rgba(30,99,214,1)", "rgba(255,214,0,0.43)"];
   var WIDTHS = [2.5, 5, 10], MARKER = 26, Z = 2147483647;
+  var NUS = "6e400001-b5a3-f393-e0a9-e50e24dcca9e", NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+    NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
   var order = [], byId = {}, cur = null, cursor = null, shown = true, kshown = true, ws = null, alive = true;
+  var bt = null, btq = [], btBusy = false, btChunk = 180, btBuf = "", dec = new TextDecoder();
+  var cap = null, capVideo = null, lastThumb = null;
   var dpr = window.devicePixelRatio || 1;
 
   var cv = document.createElement("canvas");
@@ -27,6 +33,8 @@
   }
   tag.appendChild(label);
   btn("消", "線を全部消す（Kindle で戻せます）", function () { send("C"); });
+  var capBtn = btn("映", "このタブを Kindle に映せるようにする（ブラウザが画面の共有を確かめます）", function () { capture(); });
+  if (navigator.bluetooth) btn("BT", "Bluetooth で Kindle とつなぐ（Wi-Fi が無くてもよい。Chrome だけ）", function () { btConnect(); });
   var eye = btn("隠", "線を隠す・出す", function () { toggle(); });
   btn("×", "終わる", function () { stop(); });
   document.documentElement.appendChild(cv);
@@ -47,7 +55,115 @@
       (location.host || "ブラウザ").replace(/\s/g, ""));
   }
 
-  function send(line) { if (ws && ws.readyState === 1) ws.send(line + "\n"); }
+  function send(line) {
+    if (bt) btSend(new TextEncoder().encode(line + "\n"));
+    else if (ws && ws.readyState === 1) ws.send(line + "\n");
+  }
+
+  /* ---- Bluetooth（Kindle は Nordic UART Service。こちらから RX に書き、TX の通知で受け取る） */
+  function btSend(bytes) {
+    for (var i = 0; i < bytes.length; i += 4096) btq.push(bytes.subarray(i, i + 4096));
+    btPump();
+  }
+  function btPump() {
+    if (btBusy || !bt || !btq.length) return;
+    btBusy = true;
+    var b = btq[0], n = Math.min(btChunk, b.length), part = b.subarray(0, n);
+    bt.rx.writeValueWithoutResponse(part).then(function () {
+      if (n >= b.length) btq.shift(); else btq[0] = b.subarray(n);
+      btBusy = false; btPump();
+    }, function (e) {
+      btBusy = false;
+      if (!bt) return;
+      if (btChunk > 20) { btChunk = 20; btPump(); return; } /* 1 回に送れる長さが短い相手 */
+      status("Bluetooth で送れません: " + e.message);
+    });
+  }
+  function btConnect() {
+    status("Bluetooth の Kindle を選んでください");
+    var dev;
+    navigator.bluetooth.requestDevice({ filters: [{ namePrefix: "M5 PC Pen" }, { services: [NUS] }], optionalServices: [NUS] })
+      .then(function (d) {
+        dev = d;
+        status(d.name + " につないでいます");
+        d.addEventListener("gattserverdisconnected", btLost);
+        return d.gatt.connect();
+      })
+      .then(function (srv) { return srv.getPrimaryService(NUS); })
+      .then(function (svc) { return Promise.all([svc.getCharacteristic(NUS_RX), svc.getCharacteristic(NUS_TX)]); })
+      .then(function (c) {
+        c[1].addEventListener("characteristicvaluechanged", function (ev) {
+          btBuf += dec.decode(ev.target.value, { stream: true });
+          var i;
+          while ((i = btBuf.indexOf("\n")) >= 0) { var l = btBuf.slice(0, i); btBuf = btBuf.slice(i + 1); if (l) apply(l); }
+        });
+        return c[1].startNotifications().then(function () { return c; });
+      })
+      .then(function (c) {
+        bt = { dev: dev, rx: c[0] };
+        btq = []; btBuf = ""; btChunk = 180; lastThumb = null;
+        try { ws && ws.close(); } catch (e) { /* もう閉じている */ }
+        ws = null;
+        status(dev.name + " と Bluetooth でつながっています");
+        sendSize();
+      })
+      .catch(function (e) {
+        status("Bluetooth でつなげません: " + e.message);
+        if (dev && dev.gatt.connected) dev.gatt.disconnect();
+        if (!bt && ROOM && !ws) setTimeout(connect, 1000);
+      });
+  }
+  function btLost() {
+    if (!bt) return;
+    bt = null; btq = []; btBusy = false;
+    cursor = null; redraw();
+    status("Bluetooth が切れました（［BT］でつなぎ直せます）");
+    if (alive && ROOM) setTimeout(connect, 2000);
+  }
+
+  /* ---- このタブの画面を撮る（Kindle の［映す］の「G <幅> <高さ> <強制> <カラー>」に「I」＋JPEG で答える） */
+  function capture() {
+    if (cap) { cap.getTracks().forEach(function (t) { t.stop(); }); cap = null; capBtn.style.color = "#fff"; return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { status("このブラウザでは画面を撮れません"); return; }
+    navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: "browser" }, audio: false, preferCurrentTab: true,
+      selfBrowserSurface: "include" })
+      .then(function (st) {
+        cap = st; lastThumb = null;
+        capVideo = document.createElement("video");
+        capVideo.muted = true; capVideo.srcObject = st; capVideo.play();
+        capBtn.style.color = "#7cf";
+        st.getVideoTracks()[0].addEventListener("ended", function () { cap = null; capBtn.style.color = "#fff"; });
+      })
+      .catch(function (e) { status("画面を撮れません: " + e.message); });
+  }
+  function frame(a) {
+    if (!cap || !capVideo || !capVideo.videoWidth) return;
+    var w = Math.max(16, Math.min(4096, +a[1])), h = Math.max(16, Math.min(4096, +a[2])), force = a[3] === "1", color = a[4] === "1";
+    var c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    var x = c.getContext("2d");
+    if (!color) x.filter = "grayscale(1)";
+    x.drawImage(capVideo, 0, 0, w, h);
+    /* 前に送ったときから変わっていなければ送らない（小さく縮めて比べる） */
+    var t = document.createElement("canvas");
+    t.width = 64; t.height = 36;
+    var tx = t.getContext("2d");
+    tx.drawImage(c, 0, 0, 64, 36);
+    var px = tx.getImageData(0, 0, 64, 36).data, diff = 0;
+    if (lastThumb) for (var i = 0; i < px.length; i += 4) if (Math.abs(px[i] - lastThumb[i]) + Math.abs(px[i + 1] - lastThumb[i + 1]) > 24) diff++;
+    if (!force && lastThumb && diff < 3) return;
+    lastThumb = px;
+    c.toBlob(function (b) {
+      b.arrayBuffer().then(function (ab) {
+        var jpg = new Uint8Array(ab);
+        if (bt) {
+          var head = new TextEncoder().encode("I " + jpg.length + "\n"), all = new Uint8Array(head.length + jpg.length);
+          all.set(head); all.set(jpg, head.length);
+          btSend(all);
+        } else if (ws && ws.readyState === 1) ws.send(ab);
+      });
+    }, "image/jpeg", bt ? 0.55 : 0.8);
+  }
 
   function wAt(s, i) {
     var p = i < s.pr.length ? s.pr[i] : 1;
@@ -128,7 +244,7 @@
       case "O": cursor = +a[3] > 0 ? [f(a[1]), f(a[2]), +a[3], +(a[4] || 0)] : null; break;
       case "V": kshown = a[1] !== "0"; vis(); break;
       case "W": save(); break;
-      case "G": break; /* このタブの画面はまだ送れない */
+      case "G": frame(a); return;
       default: return;
     }
     redraw();
@@ -154,7 +270,8 @@
   function toggle() { shown = !shown; vis(); }
 
   function connect() {
-    if (!alive) return;
+    if (!alive || bt) return;
+    if (!ROOM) { status(navigator.bluetooth ? "［BT］で Kindle とつないでください" : "コードが入っていません"); return; }
     status("中継につないでいます（" + ROOM + "）");
     try { ws = new WebSocket(RELAY + "/ws?role=pc&room=" + encodeURIComponent(ROOM)); }
     catch (e) { status("つなげません: " + e.message); return; }
@@ -166,6 +283,7 @@
       for (var i = 0; i < lines.length; i++) if (lines[i]) apply(lines[i]);
     };
     ws.onclose = function () {
+      if (bt) return; /* Bluetooth に切り替えた */
       cursor = null; redraw();
       if (alive) { status("切れました。つなぎ直しています（" + ROOM + "）"); setTimeout(connect, 3000); }
     };
@@ -175,6 +293,8 @@
   function stop() {
     alive = false;
     try { ws && ws.close(); } catch (e) { /* もう閉じている */ }
+    if (bt) { var d = bt.dev; bt = null; try { d.gatt.disconnect(); } catch (e) { /* もう切れている */ } }
+    if (cap) cap.getTracks().forEach(function (t) { t.stop(); });
     cv.remove(); tag.remove();
     removeEventListener("resize", onResize);
     delete window.__m5pcpen;

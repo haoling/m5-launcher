@@ -49,15 +49,17 @@
 
   <section>
     <h2>ブラウザのタブに書く（ブックマークレット）</h2>
-    <p>アプリを入れずに、Chrome や Firefox で開いているタブの上に書けます。Kindle とはネットの中継でつながるので、同じ Wi-Fi でなくても使えます。</p>
+    <p>アプリを入れずに、Chrome や Firefox で開いているタブの上に書けます。Kindle とはネットの中継でつながるので、同じ Wi-Fi でなくても使えます。Chrome なら Bluetooth でもつなげるので、Wi-Fi の無い所でも使えます。</p>
     <ol>
       <li>Kindle の「PC に書く」で PC の一覧を出し、「ブラウザのタブに書く（コード ○○○○○○○○）」のコードを下に入れます</li>
       <li>できたボタンを、ブックマークバーへドラッグします</li>
       <li>書きたいタブでそのブックマークを押し、Kindle で「ブラウザのタブに書く」を選びます。もう一度押すと線を隠す・出す、右下の × で終わります</li>
     </ol>
+    <p><b>Bluetooth で（Chrome だけ。Wi-Fi が無くてよい）</b>: Kindle で「Bluetooth でブラウザのタブに書く」を選び、タブの右下の札の［BT］を押して「M5 PC Pen ○○○○」を選びます。Bluetooth だけで使うなら、コードは空のままでもブックマークを作れます。</p>
+    <p><b>Kindle にタブを映す</b>: 札の［映］を押し、ブラウザの「このタブを共有」を許可すると、Kindle の［映す］でこのタブが Kindle に出ます（Bluetooth のときは 15 秒に 1 回、少し粗く）。</p>
     <p><input id="room" placeholder="Kindle のコード（8 文字）" maxlength="32" style="font:inherit;padding:6px 8px;width:16em">
       <a class="btn" id="bm" href="#" style="display:none">✎ PC に書く</a></p>
-    <p class="muted">GitHub など、つなぐ先を厳しく決めているサイトでは動きません（右下の札に「つなげません」と出ます）。ブラウザからはページの見た目を撮れないので、Kindle に画面を映す・線と画面を保存する はできません（保存は線だけ）。</p>
+    <p class="muted">GitHub など、つなぐ先を厳しく決めているサイトでは中継につなげません（右下の札に「つなげません」と出ます。Bluetooth なら動くことがあります）。保存は線だけです（ページの見た目は保存しません）。Firefox は Bluetooth に対応していません。</p>
   </section>
 
   <section>
@@ -79,7 +81,7 @@
   room.value = localStorage.getItem("pcpenRoom") || "";
   function make() {
     const code = room.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-    if (!src || code.length < 6) { bm.style.display = "none"; return; }
+    if (!src || (code.length > 0 && code.length < 6)) { bm.style.display = "none"; return; }  // 空なら Bluetooth だけ
     localStorage.setItem("pcpenRoom", code);
     bm.href = "javascript:" + encodeURIComponent(src.split("__ROOM__").join(code).split("__RELAY__").join(RELAY));
     bm.style.display = "";
