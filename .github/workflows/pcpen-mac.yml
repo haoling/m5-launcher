@@ -1,0 +1,28 @@
+name: PC に書く (Mac)
+
+# Mac 版（mac/pcpen/M5PcPen.swift）が Mac の Swift で通るかを確かめる。配るのはソースのまま（Pages の pcpen/）で、
+# ここで作ったものは artifact「m5pcpen-mac」に入れるだけ（署名していないので、使うなら xattr -d com.apple.quarantine が要る）
+on:
+  push:
+    branches: [main]
+    paths: ["mac/pcpen/**", ".github/workflows/pcpen-mac.yml"]
+  pull_request:
+    paths: ["mac/pcpen/**", ".github/workflows/pcpen-mac.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: |
+          swift --version
+          swiftc -O mac/pcpen/M5PcPen.swift -o M5PcPen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m5pcpen-mac
+          path: M5PcPen

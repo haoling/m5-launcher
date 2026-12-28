@@ -21,6 +21,7 @@
   kpm/manifest.json         KPM（Kindle Package Manager）の配布元。manifest.v2.json も同じ中身（kindle/kpm/）
   kpm/packages/...          そのパッケージ（.kpkg）
   pcpen/M5PcPen.exe         PC に書く の Windows 側（--pcpen-exe があれば）
+  pcpen/M5PcPen.swift       PC に書く の Mac 側（swift M5PcPen.swift で動かす）
 
 使い方:
   python3 tools/build_site.py --firmware-dir build/firmware --fonts-dir build/shared-fonts --out _site
@@ -400,6 +401,8 @@ def main():
                  Path(args.kindle_fonts) if args.kindle_fonts else None,
                  Path(args.kindle_dropbear) if args.kindle_dropbear else None)
     build_kpm(out)
+    (out / "pcpen").mkdir(exist_ok=True)
+    shutil.copy2(ROOT / "mac" / "pcpen" / "M5PcPen.swift", out / "pcpen" / "M5PcPen.swift")  # Mac 版（swift で動かす）
     if args.pcpen_exe:
         (out / "pcpen").mkdir(exist_ok=True)
         shutil.copy2(args.pcpen_exe, out / "pcpen" / "M5PcPen.exe")
