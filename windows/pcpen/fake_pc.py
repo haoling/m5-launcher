@@ -104,6 +104,9 @@ def main():
                             c.sendall(f"I {len(jpg)}\n".encode() + jpg)
                             print("> frame", a[1], a[2], len(jpg))
                         continue
+                    if a[0] == "W":
+                        c.sendall(f"K fake-{a[1]}.png\n".encode())
+                        continue
                     if a[0] == "Z":
                         strokes.clear()
                         order.clear()

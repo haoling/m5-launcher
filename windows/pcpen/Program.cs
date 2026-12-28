@@ -184,10 +184,31 @@ namespace M5PcPen
                 case "O": // O <x> <y> <0 消す|1 ペン|2 消しゴム> <色>
                     _canvas.Cursor(F(a[1]), F(a[2]), int.Parse(a[3]), a.Length > 4 ? int.Parse(a[4]) : _color);
                     break;
+                case "W": // W 0|1: ダウンロードフォルダに保存（0 線だけ・1 線と画面）
+                    Save(a.Length > 1 && a[1] == "1");
+                    break;
                 case "V": // V 0|1: 線を隠す・見せる
                     _scribeHidden = a.Length > 1 && a[1] == "0";
                     ApplyVisible();
                     break;
+            }
+        }
+
+        void Save(bool withScreen)
+        {
+            try
+            {
+                string dir = Native.Downloads();
+                Directory.CreateDirectory(dir);
+                string name = "pcpen-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + (withScreen ? "" : "-lines") + ".png";
+                using (var bmp = _canvas.Render(withScreen))
+                    bmp.Save(Path.Combine(dir, name), System.Drawing.Imaging.ImageFormat.Png);
+                _server.Send("K " + name);
+                _tray.ShowBalloonTip(3000, "PC に書く", "ダウンロードに保存しました: " + name, ToolTipIcon.None);
+            }
+            catch (Exception ex)
+            {
+                _server.Send("K （失敗: " + ex.Message.Replace("\n", " ") + "）");
             }
         }
 

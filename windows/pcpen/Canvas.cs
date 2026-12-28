@@ -201,6 +201,25 @@ namespace M5PcPen
                 _win.Push(_ink, _bounds.X, _bounds.Y);
         }
 
+        // 保存用の絵: 線だけ（背景は透明）か、書く画面を撮った上に線
+        public Bitmap Render(bool withScreen)
+        {
+            var bmp = new Bitmap(_bounds.Width, _bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                if (withScreen)
+                    g.CopyFromScreen(_bounds.X, _bounds.Y, 0, 0, _bounds.Size, CopyPixelOperation.SourceCopy); // この層は写らない
+                if (_ink != null)
+                    g.DrawImage(_ink.Bmp, 0, 0);
+                if (_drawing != null && _drawing.Color == Marker)
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    DrawStroke(g, _drawing);
+                }
+            }
+            return bmp;
+        }
+
         public void KeepOnTop()
         {
             _win.KeepOnTop();

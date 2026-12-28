@@ -74,6 +74,25 @@ namespace M5PcPen
         public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER bmi, uint usage, out IntPtr bits,
             IntPtr section, uint offset);
 
+        [DllImport("shell32.dll")]
+        static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
+
+        // ダウンロードフォルダ（場所を変えていてもそこ）。取れなければ ユーザー\Downloads
+        public static string Downloads()
+        {
+            try
+            {
+                if (SHGetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"), 0, IntPtr.Zero, out var p) == 0)
+                {
+                    string s = Marshal.PtrToStringUni(p);
+                    Marshal.FreeCoTaskMem(p);
+                    if (!string.IsNullOrEmpty(s)) return s;
+                }
+            }
+            catch (Exception) { }
+            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        }
+
         [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")]
         public static extern void CopyMemory(IntPtr dst, IntPtr src, UIntPtr count);
 

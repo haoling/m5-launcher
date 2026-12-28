@@ -1,7 +1,7 @@
 # PC に書く（Kindle。Kindle Scribe のペンで、同じ Wi-Fi の Windows PC の画面に直接書き込む）
 #
 #   ┌──────────────────────────────────────────────────┐
-#   │[終了][黒][細][消][戻す][全消][隠す][映す][向き]    │ ← 上の帯（指でもペンでも押せる）
+#   │[終了][黒][細][消][戻す][全消][隠す][映す][保存][向き]│ ← 上の帯（指でもペンでも押せる）
 #   │ PC: DESKTOP-ABC（1920×1080）                      │ ← つながっている PC。押すと PC を選び直す
 #   │ ┌──────────────────────────────────────────────┐ │
 #   │ │                                              │ │ ← PC の画面と同じ形の枠。ここに書いたものが、
@@ -23,8 +23,8 @@
 # 送る行（UTF-8、1 行 1 命令。座標は枠の左上 0・右下 10000）:
 #   H <名前>  Z（全部消す。続けて送り直す）  B <番号> <色> <太さ>  P <x> <y> <筆圧 0〜10000> ...  E
 #   X <番号>...（隠す）  R <番号>...（また見せる）  O <x> <y> <0 消す|1 ペン|2 消しゴム> <色>  V <0|1>  N（生きている）
-#   G <幅> <高さ> [1]（画面の絵が欲しい。1 なら変わっていなくても）
-# 受け取る行: S <幅> <高さ> <PC の名前>（画面の大きさ）  C（PC のメニューで「線を全部消す」）  I <バイト数>（続けて画面の JPEG）
+#   G <幅> <高さ> [1]（画面の絵が欲しい。1 なら変わっていなくても）  W <0 線だけ|1 線と画面>（PC のダウンロードに保存）
+# 受け取る行: S <幅> <高さ> <PC の名前>（画面の大きさ）  C（PC のメニューで「線を全部消す」）  I <バイト数>（続けて画面の JPEG）  K <ファイル名>（保存した）
 import json
 import os
 import socket
@@ -545,7 +545,7 @@ class App:
                  (WIDTHS[self.width_i][0], "width", False), ("消", "eraser", self.eraser),
                  ("戻す", "undo", False), ("全消", "clear", False),
                  ("出す" if not self.shown else "隠す", "show", not self.shown), ("映す", "mirror", self.mirror),
-                 ("向き", "rot", False)]
+                 ("保存", "save", False), ("向き", "rot", False)]
         gap = 6
         bw = min(100, (self.W - gap) // len(items) - gap)
         by, bh = 8, BAR - 18
@@ -805,6 +805,9 @@ class App:
             self.draw_bar_now()
             self.repaint_pad()
             return
+        elif key == "save":
+            self.save_menu()
+            return
         elif key == "rot":
             self.rot = {0: 1, 1: 3, 3: 0}.get(self.rot, 0)
             self.conf["rot"] = self.rot
@@ -821,6 +824,82 @@ class App:
         M5.Lcd.startWrite()
         self.draw_bar()
         M5.Lcd.endWrite()
+
+    # --- 保存（PC のダウンロードフォルダに PNG で）
+
+    def save_menu(self):
+        if not self.link.connected():
+            self.toast("PC とつながっていないので、保存できません")
+            return
+        lcd = M5.Lcd
+        px, py, pw, ph = self.pad
+        items = [("lines", "線だけ（背景は透明）"), ("both", "線と PC の画面"), ("cancel", "やめる")]
+        bw, bh = min(560, pw - 40), 70
+        x = px + (pw - bw) // 2
+        y0 = py + (ph - (bh + 16) * len(items) - 50) // 2
+        lcd.startWrite()
+        lcd.fillRect(x - 20, y0 - 20, bw + 40, (bh + 16) * len(items) + 70, BLACK)
+        lcd.fillRect(x - 17, y0 - 17, bw + 34, (bh + 16) * len(items) + 64, WHITE)
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setTextColor(BLACK)
+        lcd.drawString("PC のダウンロードフォルダに保存", x, y0)
+        boxes = []
+        y = y0 + 50
+        for key, label in items:
+            lcd.fillRect(x, y, bw, bh, BLACK)
+            lcd.fillRect(x + 2, y + 2, bw - 4, bh - 4, WHITE)
+            lcd.drawCenterString(label, x + bw // 2, y + (bh - 24) // 2)
+            boxes.append((x, y, bw, bh, key))
+            y += bh + 16
+        lcd.endWrite()
+        tx, ty = self.wait_tap()
+        choice = "cancel"
+        for bx, by, w, h, key in boxes:
+            if bx <= tx < bx + w and by <= ty < by + h:
+                choice = key
+        self.draw_all()
+        if choice != "cancel":
+            self.link.send("W %d" % (1 if choice == "both" else 0))
+            self.link.flush()
+
+    def wait_tap(self):
+        """指かペンで触って離すのを待ち、触った所（論理座標）を返す。"""
+        while True:
+            pen = self.pen
+            if pen:
+                r = pen.read(20)
+                while r is not None:
+                    if r and pen.touch:
+                        sp = _lcd.view_xy(*pen.fb())
+                        while pen.touch:
+                            pen.read(50)
+                        if sp is not None:
+                            lx, ly = self.s2l(*sp)
+                            return int(lx), int(ly)
+                    r = pen.read(0)
+            M5.update()
+            if M5.Touch.getCount() > 0:
+                x, y = M5.Touch.getX(), M5.Touch.getY()
+                while M5.Touch.getCount() > 0:
+                    M5.update()
+                    time.sleep_ms(20)
+                return x, y
+            if not pen:
+                time.sleep_ms(20)
+
+    def toast(self, text):
+        """枠の下の方に、短い知らせを出す（次に描き直すまで）。"""
+        lcd = M5.Lcd
+        px, py, pw, ph = self.pad
+        lcd.startWrite()
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        tw = min(pw - 20, lcd.textWidth(text) + 40)
+        x, y = px + (pw - tw) // 2, py + ph - 70
+        lcd.fillRect(x, y, tw, 50, BLACK)
+        lcd.setTextColor(WHITE)
+        lcd.drawCenterString(text, px + pw // 2, y + 13)
+        lcd.setTextColor(BLACK)
+        lcd.endWrite()
 
     def choose(self, name):
         self.conf["pc"] = name
@@ -874,6 +953,8 @@ class App:
                     self.layout()
             elif f[0] == "C":
                 self.clear()
+            elif f[0] == "K":  # 保存できた: K <ファイル名>
+                self.toast("PC に保存しました: " + " ".join(f[1:]))
 
     def ask_frame(self):
         """PC の画面が変わっていたら送ってもらう（書いている間とその直後は聞かない）。"""
