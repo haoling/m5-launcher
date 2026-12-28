@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PC に書く - m5-launcher</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site-header"><div class="inner">
+  <a class="brand" href="./">m5-launcher</a>
+  <nav class="site-nav">
+    <a href="./">ホーム</a>
+    <a href="flash.html">書き込み・USB</a>
+    <a href="files.html">ファイル（USB）</a>
+    <a href="convert.html">本の変換</a>
+    <a href="image.html">画像の変換</a>
+    <a href="clock-layout.html">時計の配置</a>
+    <a href="send.html">端末へ送る</a>
+  </nav>
+</div></header>
+
+<main>
+  <div class="page-head">
+    <h1>PC に書く</h1>
+    <p>Kindle Scribe のペンで、Windows PC や Mac の画面に直接書き込みます。PC の画面の上に透明な層を出してそこに描くので、下のアプリはマウスでそのまま使えます。</p>
+  </div>
+
+  <section>
+    <h2>PC の準備（Windows 10 / 11）</h2>
+    <p><a class="btn" href="pcpen/M5PcPen.exe" download>M5PcPen.exe をダウンロード</a></p>
+    <ol>
+      <li>ダウンロードした <code>M5PcPen.exe</code> を開きます（インストールは要りません）。「Windows によって PC が保護されました」と出たら「詳細情報」→「実行」</li>
+      <li>初めてのときに「Windows セキュリティの重要な警告」が出たら、<b>プライベート ネットワーク</b>にチェックを入れて「アクセスを許可する」</li>
+      <li>画面右下の通知領域にペンの印が出ます。右クリックで、書く画面（モニター）の選択・線を全部消す・線を隠す・終わる</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>PC の準備（Mac）</h2>
+    <p><a class="btn sub" href="pcpen/M5PcPen.swift" download>M5PcPen.swift をダウンロード</a></p>
+    <ol>
+      <li>ターミナルで <code>swift ~/Downloads/M5PcPen.swift</code> を実行します（初めてのときは Xcode のコマンドラインツールを入れるよう聞かれます。<code>xcode-select --install</code>）</li>
+      <li>メニューバーに ✎ が出ます。書く画面の選択・線を全部消す・線を隠す・終わる</li>
+      <li>Kindle の［映す］を使うときは、システム設定 → プライバシーとセキュリティ → 画面収録 で、ターミナルを許可してください</li>
+    </ol>
+    <p class="muted">毎回の起動を速くするなら、<code>swiftc -O M5PcPen.swift -o M5PcPen</code> で作ってから <code>./M5PcPen</code>。</p>
+  </section>
+
+  <section>
+    <h2>ブラウザのタブに書く（ブックマークレット）</h2>
+    <p>アプリを入れずに、Chrome や Firefox で開いているタブの上に書けます。Kindle とはネットの中継でつながるので、同じ Wi-Fi でなくても使えます。Chrome なら Bluetooth でもつなげるので、Wi-Fi の無い所でも使えます。</p>
+    <ol>
+      <li>Kindle の「PC に書く」で PC の一覧を出し、「ブラウザのタブに書く（コード ○○○○○○○○）」のコードを下に入れます</li>
+      <li>できたボタンを、ブックマークバーへドラッグします</li>
+      <li>書きたいタブでそのブックマークを押し、Kindle で「ブラウザのタブに書く」を選びます。もう一度押すと線を隠す・出す、右下の × で終わります</li>
+    </ol>
+    <p><b>Bluetooth で（Chrome だけ。Wi-Fi が無くてよい）</b>: Kindle で「Bluetooth でブラウザのタブに書く」を選び、タブの右下の札の［BT］を押して「M5 PC Pen ○○○○」を選びます。Bluetooth だけで使うなら、コードは空のままでもブックマークを作れます。</p>
+    <p><b>Kindle にタブを映す</b>: 札の［映］を押し、ブラウザの「このタブを共有」を許可すると、Kindle の［映す］でこのタブが Kindle に出ます（Bluetooth のときは 15 秒に 1 回、少し粗く）。</p>
+    <p><input id="room" placeholder="Kindle のコード（8 文字）" maxlength="32" style="font:inherit;padding:6px 8px;width:16em">
+      <a class="btn" id="bm" href="#" style="display:none">✎ PC に書く</a></p>
+    <p class="muted">GitHub など、つなぐ先を厳しく決めているサイトでは中継につなげません（右下の札に「つなげません」と出ます。Bluetooth なら動くことがあります）。保存は線だけです（ページの見た目は保存しません）。Firefox は Bluetooth に対応していません。</p>
+  </section>
+
+  <section>
+    <h2>Kindle で書く</h2>
+    <ol>
+      <li>Kindle を PC と同じ Wi-Fi につなぎ、ランチャーで「PC に書く」を開きます</li>
+      <li>見つかった PC を選びます（次からは自動でつながります）</li>
+      <li>画面の枠が PC の画面です。枠に書くと、PC の同じ位置に線が出ます。ペンを浮かせている間は、PC にペンの位置の丸が出ます</li>
+    </ol>
+    <p class="muted">上のボタン: 色（黒・赤・青・蛍光）、太さ、消しゴム（ペンのお尻でも消せます）、戻す、全部消す、PC の線を隠す・出す、PC の画面を映す（押すたびに 映さない・白黒・カラー（Colorsoft だけ）。映すと PC の画面を見ながら書けます）、保存（線だけか、線と画面を、PC のダウンロードフォルダに PNG で）、画面の向き。Scribe は横に持つと枠も横長になります。ペンの向き合わせは「手書きノート」のものを使います。ペンの無い Kindle では指で書けます。</p>
+  </section>
+</main>
+<script>
+  // コードを入れると、ブックマークレット（pcpen-bookmarklet.js にコードと中継を入れたもの）を作る
+  const RELAY = "wss://m5-pcpen.ayapanda.workers.dev";
+  let src = null;
+  fetch("pcpen-bookmarklet.js").then((r) => r.text()).then((t) => { src = t; make(); });
+  const room = document.getElementById("room"), bm = document.getElementById("bm");
+  room.value = localStorage.getItem("pcpenRoom") || "";
+  function make() {
+    const code = room.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!src || (code.length > 0 && code.length < 6)) { bm.style.display = "none"; return; }  // 空なら Bluetooth だけ
+    localStorage.setItem("pcpenRoom", code);
+    bm.href = "javascript:" + encodeURIComponent(src.split("__ROOM__").join(code).split("__RELAY__").join(RELAY));
+    bm.style.display = "";
+  }
+  room.addEventListener("input", make);
+  bm.addEventListener("click", (e) => { e.preventDefault(); alert("このボタンをブックマークバーへドラッグしてください"); });
+</script>
+
+<footer class="site-footer"><div class="inner">
+  <span>m5-launcher</span>
+  <a href="https://github.com/haoling/m5-launcher">GitHub</a>
+</div></footer>
+</body>
+</html>
