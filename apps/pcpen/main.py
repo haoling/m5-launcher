@@ -15,7 +15,7 @@
 #   前につないだ PC が見つかれば、自動でつなぐ
 # - ペンを浮かせている間は、PC の画面にペンの位置の印が出る（どこに書くか分かるように）
 # - 線は Scribe が持ち、PC にはそのつど送る（つなぎ直したら全部送り直す）。消す・戻すも Scribe で決めて PC に送る
-# - [映す] がオンなら、PC の画面を白黒にして枠に映し、その上に書ける。書いている間と離してから 1.5 秒は映し直さない。
+# - [映す] を押すと 映さない → 白黒 →（Colorsoft なら）カラー と変わる。映すと PC の画面が枠に出て、その上に書ける。書いている間と離してから 1.5 秒は映し直さない。
 #   それ以外は 1 秒ごとに「G <幅> <高さ>」で聞き、PC は前に送ったときから画面が変わっていれば絵（「I <バイト数>」＋JPEG）を返す
 # - Scribe は横に持つと、枠も横長になる（傾きセンサーで自動。[向き] で手で回すこともできる）
 # - ペンの向き合わせは手書きノートのもの（/sd/config/inknote.json）を使う。ペンの無い Kindle（Colorsoft など）は指で書く
@@ -23,7 +23,7 @@
 # 送る行（UTF-8、1 行 1 命令。座標は枠の左上 0・右下 10000）:
 #   H <名前>  Z（全部消す。続けて送り直す）  B <番号> <色> <太さ>  P <x> <y> <筆圧 0〜10000> ...  E
 #   X <番号>...（隠す）  R <番号>...（また見せる）  O <x> <y> <0 消す|1 ペン|2 消しゴム> <色>  V <0|1>  N（生きている）
-#   G <幅> <高さ> [1]（画面の絵が欲しい。1 なら変わっていなくても）  W <0 線だけ|1 線と画面>（PC のダウンロードに保存）
+#   G <幅> <高さ> <1 なら変わっていなくても> <1 ならカラー>（画面の絵が欲しい）  W <0 線だけ|1 線と画面>（PC のダウンロードに保存）
 # 受け取る行: S <幅> <高さ> <PC の名前>（画面の大きさ）  C（PC のメニューで「線を全部消す」）  I <バイト数>（続けて画面の JPEG）  K <ファイル名>（保存した）
 import json
 import os
@@ -48,6 +48,7 @@ ABS_X, ABS_Y, ABS_PRESSURE = 0, 1, 24
 BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2 = 320, 321, 330, 331, 332
 
 COLORS = ("黒", "赤", "青", "蛍光")  # PC 側（Canvas.cs）の色の並びと同じ。3 は黄色の半透明のマーカー
+COLOR_RGB = (0x202020, 0xE53935, 0x1E63D6, 0xFFD600)  # カラーの画面でカラーで映しているときの、Kindle 側の線の色
 WIDTHS = (("細", 1.2), ("中", 2.2), ("太", 4.0))  # Scribe に出す線の半径（0.1 mm 単位）
 MARKER_R = 9.0
 ERASER_R = 14  # 消しゴムの半径（論理座標）
@@ -381,7 +382,9 @@ class App:
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
         self.eraser = False
         self.shown = True
-        self.mirror = bool(self.conf.get("mirror", True))  # PC の画面を枠に映す
+        # PC の画面を枠に映すか: 0 映さない・1 白黒・2 カラー（カラーの画面の Kindle だけ）
+        self.color_screen = bool(getattr(_lcd, "is_color", lambda: False)())
+        self.mirror = int(self.conf.get("mirror", 1)) % (3 if self.color_screen else 2)
         self.frame = None  # 映している絵の (幅, 高さ)
         self.pending = None  # 書いている間に届いた絵（離してから出す）
         self.force = True  # 次は変わっていなくても送ってもらう
@@ -479,15 +482,16 @@ class App:
             a.extend((x, y, self.r4(s, pts[i + 2])))
         return a
 
-    def ink(self, a, mode):
-        """線を描く。PC の画面を映しているときは、暗い所でも見えるよう白い縁を付ける。"""
+    def ink(self, a, mode, color=0):
+        """線を描く。PC の画面を映しているときは、暗い所でも見えるよう白い縁を付ける。
+        カラーで映しているときは線も色で（ほかは黒）"""
         if self.mirror and self.frame and not self.picking:
             h = array("h", a)
             grow = max(4, int(self.dpmm * 0.4 * 4))
             for j in range(2, len(h), 3):
                 h[j] += grow
             _lcd.ink(h, WHITE, mode)
-        _lcd.ink(a, BLACK, mode)
+        _lcd.ink(a, COLOR_RGB[color] if self.mirror == 2 else BLACK, mode)
 
     def draw_all(self, flash=False):
         lcd = M5.Lcd
@@ -516,17 +520,19 @@ class App:
         y0, y1 = min(y0, y1), max(y0, y1)
         _lcd.ink_fill(x0, y0, x1 - x0, y1 - y0, WHITE, 2)
         if self.mirror and self.frame and not self.picking:
-            # 映す絵は灰色なので、白と黒だけにする（灰色が残ると、ペンの線を速い書き換えで出せない）
+            # 白黒で映すときは、白と黒だけにする（灰色が残ると、ペンの線を速い書き換えで出せない）。
+            # カラーのときはそのまま（色が出るぶん、線の書き換えが遅くなる見込み）
             k = self.SW / self.W0  # 論理座標 1 = 回した向きのスプライトの何ドットか
             fw, fh = self.frame
             try:
                 _lcd.jpg_draw(FRAME_KEY, 0, 0, fw, fh, int(px * k), int(py * k), int(pw * k), int(ph * k))
-                _lcd.dither()
+                if self.mirror == 1:
+                    _lcd.dither()
             except (OSError, ValueError) as e:
                 print("pcpen: frame draw", e)
         for s in self.strokes:
             if not s.hidden:
-                self.ink(self.ink_of(s), 2)
+                self.ink(self.ink_of(s), 2, s.color)
         self.flush()
 
     def flush(self):
@@ -544,7 +550,7 @@ class App:
         items = [("終了", "quit", False), (COLORS[self.color], "color", False),
                  (WIDTHS[self.width_i][0], "width", False), ("消", "eraser", self.eraser),
                  ("戻す", "undo", False), ("全消", "clear", False),
-                 ("出す" if not self.shown else "隠す", "show", not self.shown), ("映す", "mirror", self.mirror),
+                 ("出す" if not self.shown else "隠す", "show", not self.shown), (("映す", "白黒", "カラー")[self.mirror], "mirror", self.mirror > 0),
                  ("保存", "save", False), ("向き", "rot", False)]
         gap = 6
         bw = min(100, (self.W - gap) // len(items) - gap)
@@ -653,7 +659,7 @@ class App:
                 return
         pts.extend((u, v, p))
         self.link.send("P %d %d %d" % (u, v, p))
-        self.ink(self.ink_of(s, n - 3 if n else 0), 4)
+        self.ink(self.ink_of(s, n - 3 if n else 0), 4, s.color)
 
     def end_stroke(self, s):
         self.last_ink = time.ticks_ms()
@@ -797,8 +803,10 @@ class App:
             self.shown = not self.shown
             self.link.send("V %d" % (1 if self.shown else 0))
         elif key == "mirror":
-            self.mirror = not self.mirror
+            # 映さない → 白黒 →（カラーの画面なら）カラー → 映さない
+            self.mirror = (self.mirror + 1) % (3 if self.color_screen else 2)
             self.conf["mirror"] = self.mirror
+            self.frame = None
             save_conf(self.conf)
             self.force = True
             self.req_t = time.ticks_ms() - POLL_MS
@@ -969,7 +977,7 @@ class App:
         self.req_t = now
         _px, _py, pw, ph = self.pad
         k = self.SW / self.W0
-        self.link.send("G %d %d%s" % (int(pw * k), int(ph * k), " 1" if self.force else ""))
+        self.link.send("G %d %d %d %d" % (int(pw * k), int(ph * k), 1 if self.force else 0, 1 if self.mirror == 2 else 0))
         self.force = False
 
     def got_frame(self, data):

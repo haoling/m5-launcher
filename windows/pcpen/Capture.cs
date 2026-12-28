@@ -7,7 +7,7 @@ using System.Linq;
 
 namespace M5PcPen
 {
-    // 書く画面（モニター）を撮って、Scribe の枠の大きさの白黒の JPEG にする。
+    // 書く画面（モニター）を撮って、Scribe の枠の大きさの白黒（Colorsoft で頼まれたらカラー）の JPEG にする。
     // 撮るのは普通の BitBlt（CAPTUREBLT 無し）なので、この層（透明な窓）とマウスの矢印は写らない（Scribe は自分で線を描く）。
     // 前に送った絵と比べて変わっていなければ送らない。小さく縮めた絵（64x36）の升ごとに比べ、文字のカーソルの点滅くらいの
     // 小さな変化は無視する（そのたびに電子ペーパーを書き換えないように）
@@ -19,7 +19,7 @@ namespace M5PcPen
 
         public Capture(Rectangle bounds) { _bounds = bounds; }
 
-        public byte[] Grab(int w, int h, bool force)
+        public byte[] Grab(int w, int h, bool force, bool color = false)
         {
             w = Math.Max(16, Math.Min(4096, w));
             h = Math.Max(16, Math.Min(4096, h));
@@ -44,7 +44,8 @@ namespace M5PcPen
                         }));
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        g.DrawImage(shot, new Rectangle(0, 0, w, h), 0, 0, shot.Width, shot.Height, GraphicsUnit.Pixel, ia);
+                        g.DrawImage(shot, new Rectangle(0, 0, w, h), 0, 0, shot.Width, shot.Height, GraphicsUnit.Pixel,
+                            color ? null : ia); // カラー（Colorsoft）なら色のまま
                     }
                     var enc = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
                     using (var ep = new EncoderParameters(1))

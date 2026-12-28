@@ -68,15 +68,16 @@ namespace M5PcPen
 
         readonly object _sendLock = new object();
 
-        // G <幅> <高さ> [1]: 画面を撮って、前に送ったときから変わっていれば（1 なら必ず）「I <バイト数>」と JPEG を送る
+        // G <幅> <高さ> <必ず> <カラー>: 画面を撮って、前に送ったときから変わっていれば（必ず が 1 なら必ず）「I <バイト数>」と JPEG を送る
         void SendFrame(string[] a)
         {
             var cap = Capture;
             if (cap == null || a.Length < 3) return;
             int w = int.Parse(a[1]), h = int.Parse(a[2]);
             bool force = a.Length > 3 && a[3] == "1";
+            bool color = a.Length > 4 && a[4] == "1";
             byte[] jpg;
-            try { jpg = cap.Grab(w, h, force); }
+            try { jpg = cap.Grab(w, h, force, color); }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine("capture: " + ex.Message); return; }
             if (jpg == null) return;
             SendRaw(Encoding.ASCII.GetBytes("I " + jpg.Length + "\n"), jpg);
