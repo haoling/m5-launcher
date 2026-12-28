@@ -42,6 +42,10 @@ INKNOTE_CONF = "/sd/config/inknote.json"
 SIM = os.getenv("M5K_SIM") == "1"
 BEACON_PORT = 47330
 FIREWALL = "iptables %s INPUT -p udp --dport 47330 -j ACCEPT 2>/dev/null"
+# ブラウザ（ブックマークレット）とは、ネットの中継（workers/pcpen の Worker）でつなぐ。Kindle の MicroPython には TLS も
+# 名前解決も無いので、名前は curl に引かせ、平文の ws://（80 番）で話す。試験では M5K_PCPEN_RELAY=<ip>:<port> で直接
+RELAY_HOST = "m5-pcpen.ayapanda.workers.dev"
+RELAY = "@relay"  # 「つなぐ PC」の名前の代わりに、中継につなぐ印
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS_X, ABS_Y, ABS_PRESSURE = 0, 1, 24
@@ -204,6 +208,10 @@ class Link:
         self.out = []
         self.last_try = 0
         self.last_sent = 0
+        self.ws = False  # 中継（WebSocket）でつないでいる
+        self.wsbuf = b""
+        self.relay_ip = None
+        self.pcs_n = 0
         if not SIM:
             os.system(FIREWALL % "-I")
         try:
@@ -277,7 +285,130 @@ class Link:
         print("pcpen: connected", name, ip, w, h)
         return True
 
+    # --- 中継（ブラウザ）
+
+    def _relay_addr(self):
+        v = os.getenv("M5K_PCPEN_RELAY")
+        if v:
+            h, _, p = v.partition(":")
+            return h, int(p or 80)
+        if not self.relay_ip:
+            tmp = "/tmp/pcpen-relay-ip"
+            os.system("curl -s -m 6 -o /dev/null -w '%%{remote_ip}' http://%s/ > %s 2>/dev/null" % (RELAY_HOST, tmp))
+            try:
+                with open(tmp) as f:
+                    ip = f.read().strip()
+            except OSError:
+                ip = ""
+            if not ip or ":" in ip:  # IPv6 は使えない
+                print("pcpen: relay ip?", ip)
+                return None
+            self.relay_ip = ip
+        return self.relay_ip, 80
+
+    def connect_relay(self, room, hello):
+        """中継の部屋 room に Kindle としてつなぐ（WebSocket）。"""
+        self.peer = RELAY
+        self.last_try = time.time()
+        self.drop()
+        addr = self._relay_addr()
+        if not addr:
+            return False
+        ip, port = addr
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(5)
+            s.connect(socket.getaddrinfo(ip, port)[0][-1])
+            s.send(("GET /ws?room=%s&role=kindle HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: bTVwY3Blbi1raW5kbGUxMg==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                    % (room, RELAY_HOST)).encode())
+            head = b""
+            while b"\r\n\r\n" not in head and len(head) < 4096:
+                d = s.recv(1024)
+                if not d:
+                    break
+                head += d
+            if b" 101 " not in head.split(b"\r\n", 1)[0]:
+                raise OSError("handshake: %r" % head[:80])
+            s.settimeout(0)
+        except OSError as e:
+            print("pcpen: relay", ip, e)
+            self.relay_ip = None  # 次は引き直す
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+        self.sock = s
+        self.ws = True
+        self.wsbuf = head.split(b"\r\n\r\n", 1)[1]
+        self.buf = b""
+        self.need = 0
+        self.pcs_n = 0
+        self.screen = (1920, 1080)  # ブラウザがつながると、タブの大きさが来る
+        self.send("H " + hello)
+        print("pcpen: relay connected", ip, room)
+        return True
+
+    @staticmethod
+    def ws_frame(data, op=1):
+        """WebSocket の 1 フレーム（クライアントからは覆いが要る。覆いの鍵を 0 にして、中身はそのまま）。"""
+        n = len(data)
+        if n < 126:
+            h = bytes((0x80 | op, 0x80 | n))
+        elif n < 65536:
+            h = bytes((0x80 | op, 0x80 | 126, n >> 8, n & 255))
+        else:
+            h = bytes((0x80 | op, 0x80 | 127, 0, 0, 0, 0, (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255))
+        return h + b"\0\0\0\0" + data
+
+    def ws_items(self):
+        """届いたフレームをほどく。テキストは行の流れ（self.buf）に足し、バイナリは画面の絵として返す。"""
+        out = []
+        b = self.wsbuf
+        while len(b) >= 2:
+            op, n = b[0] & 15, b[1] & 127
+            i = 2
+            if n == 126:
+                if len(b) < 4:
+                    break
+                n, i = (b[2] << 8) | b[3], 4
+            elif n == 127:
+                if len(b) < 10:
+                    break
+                n, i = int.from_bytes(b[2:10], "big"), 10
+            if b[1] & 0x80:
+                i += 4  # サーバーからは覆いは無いはず
+            if len(b) < i + n:
+                break
+            payload, b = b[i:i + n], b[i + n:]
+            if op == 1:
+                self.buf += payload + (b"" if payload.endswith(b"\n") else b"\n")
+            elif op == 2:
+                out.append(bytes(payload))
+            elif op == 9:  # ping → pong
+                self._raw(self.ws_frame(payload, 10))
+            elif op == 8:
+                self.wsbuf = b""
+                self.drop()
+                return out
+        self.wsbuf = b
+        return out
+
+    def _raw(self, data):
+        t0 = time.ticks_ms()
+        while data:
+            try:
+                n = self.sock.send(data)
+                data = data[n:]
+            except OSError as e:
+                if e.args and e.args[0] == 11 and time.ticks_diff(time.ticks_ms(), t0) < 2000:
+                    time.sleep_ms(5)
+                    continue
+                raise
+
     def drop(self):
+        self.ws = False
         if self.sock:
             try:
                 self.sock.close()
@@ -300,18 +431,14 @@ class Link:
             self.out.append("N")
         data = ("\n".join(self.out) + "\n").encode()
         self.out = []
-        t0 = time.ticks_ms()
-        while data:
-            try:
-                n = self.sock.send(data)
-                data = data[n:]
-            except OSError as e:
-                if e.args and e.args[0] == 11 and time.ticks_diff(time.ticks_ms(), t0) < 2000:  # EAGAIN: 少し待つ
-                    time.sleep_ms(5)
-                    continue
-                print("pcpen: send", e)
-                self.drop()
-                return False
+        if self.ws:
+            data = self.ws_frame(data)
+        try:
+            self._raw(data)  # EAGAIN なら少し待つ
+        except OSError as e:
+            print("pcpen: send", e)
+            self.drop()
+            return False
         self.last_sent = time.time()
         return True
 
@@ -328,8 +455,13 @@ class Link:
                 print("pcpen: closed by pc")
                 self.drop()
                 return None
-            self.buf += d
-        items = []
+            if self.ws:
+                self.wsbuf += d
+            else:
+                self.buf += d
+        items = self.ws_items() if self.ws else []
+        if self.ws and not self.sock:
+            return None
         while True:
             if self.need:  # 「I <バイト数>」の後の JPEG を待っている
                 if len(self.buf) < self.need:
@@ -409,6 +541,13 @@ class App:
                 print("pcpen: pen open failed", e)
         self.link = Link()
         self.name = my_name(self.pen is not None)
+        # ブラウザ（ブックマークレット）とつなぐ中継の部屋のコード。Kindle ごとに 1 つ決めて覚える（Pages の「PC に書く」で入れる）
+        self.room = self.conf.get("room")
+        if not self.room:
+            abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 見間違えやすい字（0 O 1 I）は使わない
+            self.room = "".join(abc[b % len(abc)] for b in os.urandom(8))
+            self.conf["room"] = self.room
+            save_conf(self.conf)
         self.tilt = self._tilt()
         self.rot = self.tilt if self.tilt else int(self.conf.get("rot", 0))
         self.layout()
@@ -570,6 +709,10 @@ class App:
 
     def status_text(self):
         L = self.link
+        if L.peer == RELAY:
+            if not L.connected():
+                return "ブラウザ（コード %s）: 中継につないでいます…　押すと選び直す" % self.room
+            return "ブラウザ（コード %s）: タブ %d 個　押すと選び直す" % (self.room, L.pcs_n)
         if L.connected():
             return "PC: %s（%d×%d）　押すと PC を選び直す" % (L.peer, L.screen[0], L.screen[1])
         if L.peer:
@@ -612,10 +755,16 @@ class App:
             y += 66
         if not names:
             for t in ("同じ Wi-Fi の PC を探しています…",
-                      "PC で M5PcPen.exe を起動してください。",
-                      "（このリポジトリの Pages の pcpen/ から取れます）"):
+                      "PC で M5PcPen.exe（Mac は M5PcPen.swift）を起動してください。",
+                      "（このリポジトリの Pages の「PC に書く」から取れます）"):
                 lcd.drawString(t, px + 16, y)
                 y += 36
+        # ブラウザのタブ（ブックマークレット）。ネットの中継でつなぐ
+        y += 10
+        lcd.fillRect(px + 16, y, pw - 32, 56, BLACK)
+        lcd.fillRect(px + 18, y + 2, pw - 36, 52, WHITE)
+        lcd.drawString("ブラウザのタブに書く（コード %s）" % self.room, px + 32, y + 16)
+        self.pick_btns.append((px + 16, y, pw - 32, 56, RELAY))
         if self.strokes:
             lcd.drawString("（書いた線は残っています。PC を選ぶと続きから送ります）", px + 16, py + ph - 40)
 
@@ -919,7 +1068,8 @@ class App:
         L = self.link
         old = L.screen
         self.force = True
-        if L.connect(name, self.name):
+        ok = L.connect_relay(self.room, self.name) if name == RELAY else L.connect(name, self.name)
+        if ok:
             if L.screen != old:
                 self.layout()
             else:
@@ -937,7 +1087,11 @@ class App:
                 self.draw_all()
         if not L.connected():
             want = L.peer or self.conf.get("pc")
-            if want and want in L.pcs and time.time() - L.last_try > 2:
+            if want == RELAY and time.time() - L.last_try > 5:
+                self.try_connect(want)
+                if self.picking and L.connected():
+                    self.show_pick(False)
+            elif want and want in L.pcs and time.time() - L.last_try > 2:
                 self.try_connect(want)
                 if self.picking and L.connected():
                     self.show_pick(False)
@@ -961,6 +1115,12 @@ class App:
                     self.layout()
             elif f[0] == "C":
                 self.clear()
+            elif f[0] == "J" and len(f) > 1:  # 中継: 今つながっているブラウザの数。増えたら線を全部送り直す
+                n = int(f[1])
+                if n > L.pcs_n:
+                    self.replay()
+                L.pcs_n = n
+                self.status_now()
             elif f[0] == "K":  # 保存できた: K <ファイル名>
                 self.toast("PC に保存しました: " + " ".join(f[1:]))
 

@@ -48,6 +48,19 @@
   </section>
 
   <section>
+    <h2>ブラウザのタブに書く（ブックマークレット）</h2>
+    <p>アプリを入れずに、Chrome や Firefox で開いているタブの上に書けます。Kindle とはネットの中継でつながるので、同じ Wi-Fi でなくても使えます。</p>
+    <ol>
+      <li>Kindle の「PC に書く」で PC の一覧を出し、「ブラウザのタブに書く（コード ○○○○○○○○）」のコードを下に入れます</li>
+      <li>できたボタンを、ブックマークバーへドラッグします</li>
+      <li>書きたいタブでそのブックマークを押し、Kindle で「ブラウザのタブに書く」を選びます。もう一度押すと線を隠す・出す、右下の × で終わります</li>
+    </ol>
+    <p><input id="room" placeholder="Kindle のコード（8 文字）" maxlength="32" style="font:inherit;padding:6px 8px;width:16em">
+      <a class="btn" id="bm" href="#" style="display:none">✎ PC に書く</a></p>
+    <p class="muted">GitHub など、つなぐ先を厳しく決めているサイトでは動きません（右下の札に「つなげません」と出ます）。ブラウザからはページの見た目を撮れないので、Kindle に画面を映す・線と画面を保存する はできません（保存は線だけ）。</p>
+  </section>
+
+  <section>
     <h2>Kindle で書く</h2>
     <ol>
       <li>Kindle を PC と同じ Wi-Fi につなぎ、ランチャーで「PC に書く」を開きます</li>
@@ -57,6 +70,23 @@
     <p class="muted">上のボタン: 色（黒・赤・青・蛍光）、太さ、消しゴム（ペンのお尻でも消せます）、戻す、全部消す、PC の線を隠す・出す、PC の画面を映す（押すたびに 映さない・白黒・カラー（Colorsoft だけ）。映すと PC の画面を見ながら書けます）、保存（線だけか、線と画面を、PC のダウンロードフォルダに PNG で）、画面の向き。Scribe は横に持つと枠も横長になります。ペンの向き合わせは「手書きノート」のものを使います。ペンの無い Kindle では指で書けます。</p>
   </section>
 </main>
+<script>
+  // コードを入れると、ブックマークレット（pcpen-bookmarklet.js にコードと中継を入れたもの）を作る
+  const RELAY = "wss://m5-pcpen.ayapanda.workers.dev";
+  let src = null;
+  fetch("pcpen-bookmarklet.js").then((r) => r.text()).then((t) => { src = t; make(); });
+  const room = document.getElementById("room"), bm = document.getElementById("bm");
+  room.value = localStorage.getItem("pcpenRoom") || "";
+  function make() {
+    const code = room.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!src || code.length < 6) { bm.style.display = "none"; return; }
+    localStorage.setItem("pcpenRoom", code);
+    bm.href = "javascript:" + encodeURIComponent(src.split("__ROOM__").join(code).split("__RELAY__").join(RELAY));
+    bm.style.display = "";
+  }
+  room.addEventListener("input", make);
+  bm.addEventListener("click", (e) => { e.preventDefault(); alert("このボタンをブックマークバーへドラッグしてください"); });
+</script>
 
 <footer class="site-footer"><div class="inner">
   <span>m5-launcher</span>
