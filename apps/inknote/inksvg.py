@@ -18,8 +18,10 @@
 # - 見た目は STYLES に文字列で覚え、線の色の欄の 16 ビットより上に、その番号を持たせる（0 = Kindle の黒か白のペンの線）:
 #     ' ink:t="stroke" fill="none" stroke="#e5243f" …'    線（場所・太さ・グループ・ロックのほかの属性）
 #     '<text ink:t="text" font-family="…" …>本文'          文字。'<image …>番号.png' 画像（中身は put_blob で別に残す）
+#     '<metadata ink:role="part">{"v":1,…}'                触ると動く部品の動き（parts.py。決まりは docs/form-parts.md）
 #   文字と画像は、枠の 4 つの角を点に持つ「線」として .ink に入れる（選ぶ・動かす・グループ・戻すが線と同じに働く。
-#   色の欄の白のビットを立てて、見た目を知らない相手には見えない線にする）
+#   色の欄の白のビットを立てて、見た目を知らない相手には見えない線にする）。部品の動きも、同じグループの、場所の無い「線」にする
+# - display="none" の付いたものは、描かず、触っても当たらない（部品が ink:id で見せたり隠したりする）
 import binascii
 import hashlib
 from array import array
@@ -383,12 +385,18 @@ def _href_data(name):
 # ---------------------------------------------------------------- 見た目の表
 
 
+_ids = {}
+
+
 def _add_style(s):
-    if s not in STYLES:
-        if len(STYLES) >= 32767:
-            return 0
-        STYLES.append(s)
-    return STYLES.index(s) + 1
+    i = _ids.get(s, len(STYLES))
+    if i >= len(STYLES) or STYLES[i] != s:
+        if s not in STYLES:
+            if len(STYLES) >= 32767:
+                return 0
+            STYLES.append(s)
+        i = _ids[s] = STYLES.index(s)
+    return i + 1
 
 
 def _hex(color):
@@ -402,7 +410,7 @@ def _hex(color):
 def _stroke_style(pairs):
     """線の属性（場所・太さ・グループ・ロックを除いたもの）から、色の欄（白のビットと見た目の番号）"""
     d = dict(pairs)
-    white = 1 if _hex(d.get("stroke", "")) == WHITE else 0
+    white = 1 if _hex(d.get("stroke", "")) == WHITE or d.get("display") == "none" else 0
     d["stroke"] = BLACK if _hex(d.get("stroke", "")) in (BLACK, WHITE) else ""
     if d == dict(_BASE):
         return white
@@ -415,7 +423,7 @@ def pen_col(color):
 
 
 def _style(col):
-    """見た目の (種類, 属性の並び, 文字の本文か画像の番号)。種類は stroke・text・image"""
+    """見た目の (種類, 属性の並び, 文字の本文か画像の番号)。種類は stroke・text・image・metadata（部品の動き）"""
     sid = col >> 16
     if not 0 < sid <= len(STYLES):
         return "stroke", _put(_BASE, "stroke", WHITE if col & 1 else BLACK), None
@@ -423,7 +431,7 @@ def _style(col):
     if s[0] != "<":
         return "stroke", _pairs(s), None
     e = _tag_end(s, 0)
-    return ("text" if s[1] == "t" else "image"), _pairs(s[s.find(" "):e]), _unesc(s[e + 1:])
+    return {"t": "text", "m": "metadata"}.get(s[1], "image"), _pairs(s[s.find(" "):e]), _unesc(s[e + 1:])
 
 
 def _item_style(kind, pairs, body):
@@ -434,7 +442,7 @@ def recolor(col, color):
     """線・文字の色を変えた、色の欄。画像・図形の白ふち・図形の中の塗りは変えない"""
     kind, a, body = _style(col)
     d = dict(a)
-    if kind == "image" or d.get("ink:role") == "halo":
+    if kind in ("image", "metadata") or d.get("ink:role") == "halo":
         return col
     if kind == "text":
         a = _put(a, "fill", color)
@@ -465,7 +473,8 @@ _looks = {}
 def look_of(col):
     """見せ方 (種類, 属性, 文字の本文か画像の番号)。ふつうの線なら None。属性は、
     線: lum（濃さ 0〜255）・al（不透明度 0〜255）・fill（塗りの不透明度）・flum（塗りの濃さ）・marker
-    文字: lum・al・bold・serif・halo（ふちの濃さ。無ければ -1）、画像: al"""
+    文字: lum・al・bold・serif・halo（ふちの濃さ。無ければ -1）、画像: al。
+    hide は、隠れているか"""
     sid = col >> 16
     if not 0 < sid <= len(STYLES):
         return None
@@ -474,7 +483,7 @@ def look_of(col):
     if v is None:
         kind, a, body = _style(col)
         a = dict(a)
-        v = {"al": _al(a, "opacity")}
+        v = {"al": _al(a, "opacity"), "hide": kind == "metadata" or a.get("display") == "none"}
         if kind == "stroke":
             v["lum"], v["marker"] = _lum(a.get("stroke", "")), a.get("ink:t") == "marker"
             v["fill"] = 0 if a.get("fill", "none") == "none" else _al(a, "fill-opacity")
@@ -491,9 +500,73 @@ def look_of(col):
 
 
 def is_item(col):
-    """文字か画像か"""
+    """文字か画像か（部品の動きも）"""
     sid = col >> 16
     return 0 < sid <= len(STYLES) and STYLES[sid - 1][0] == "<"
+
+
+def is_part(col):
+    """部品の動きか"""
+    sid = col >> 16
+    return 0 < sid <= len(STYLES) and STYLES[sid - 1][:2] == "<m"
+
+
+def hidden(col):
+    """描かず、触っても当たらないものか"""
+    look = look_of(col)
+    return look is not None and look[1]["hide"]
+
+
+def drop_orphans(sts):
+    """線も文字も無いグループの、部品の動きを除いた並び"""
+    if not any(is_part(c) for c, _p in sts):
+        return sts
+    live = set(c & 0x7FF0 for c, _p in sts if not is_part(c))
+    return [st for st in sts if not is_part(st[0]) or st[0] & 0x7FF0 in live]
+
+
+# ---------------------------------------------------------------- 部品（parts.py）が見た目を変える
+
+
+def el_id(col):
+    """ink:id。無ければ None"""
+    s = STYLES[(col >> 16) - 1] if 0 < col >> 16 <= len(STYLES) else ""
+    return dict(_style(col)[1]).get("ink:id") if "ink:id=" in s else None
+
+
+def part_json(col):
+    return _style(col)[2]
+
+
+def with_json(col, body):
+    _k, a, _b = _style(col)
+    return (col & 0xFFFF) | (_add_style(_item_style("metadata", a, body)) << 16)
+
+
+def with_shown(col, on):
+    """見せる・隠すを変えた、色の欄"""
+    if hidden(col) != on:
+        return col
+    kind, a, body = _style(col)
+    a = [(k, v) for k, v in a if k != "display"] + ([] if on else [("display", "none")])
+    if kind == "stroke":
+        return (col & 0x7FFE) | _stroke_style(a)
+    return (col & 0xFFFF) | (_add_style(_item_style(kind, a, body)) << 16)
+
+
+def with_text(st, text):
+    """文字の中身を変えたもの（左上の位置と、字の大きさはそのまま）。文字でなければ、そのまま"""
+    col, pts = st
+    kind, a, body = _style(col)
+    if kind != "text" or body == text:
+        return st
+    look = look_of(col)[1]
+    px = text_px(body, pts)
+    x0, y0, _x1, y1 = item_box(pts)
+    w, h = measure(text, px, look["bold"], look["serif"])
+    if "\n" not in body:
+        h = y1 - y0
+    return (col & 0xFFFF) | (_add_style(_item_style("text", a, text)) << 16), _frame(x0, y0, x0 + w, y0 + h, pts[2])
 
 
 def items_used(sts):
@@ -526,6 +599,8 @@ def _xml(st, m, top, bodies):
     kind, a, body = _style(col)
     if kind == "stroke":
         return [_stroke_xml(col, pts, a, m, top).encode()]
+    if kind == "metadata":
+        return [("<metadata%s%s>%s</metadata>\n" % (_marks(col & ~2), _tags(a), _esc(body).replace("&quot;", '"'))).encode()]
     x0, y0, x1, y1 = item_box(pts)
     if kind == "text":
         look = look_of(col)[1]
@@ -672,7 +747,10 @@ def _scan(raw, geom, save=False):
     out = []
     bodies = {}
     for name, a, te, z, e in _elements(raw, j):
-        if name not in ("path", "g", "text", "image") or raw.find(b'ink:t="', a, te) < 0:
+        if name == "metadata":
+            if raw.find(b'ink:role="part"', a, te) < 0 or z < 0 or raw.find(b"<", te, z) >= 0:
+                continue
+        elif name not in ("path", "g", "text", "image") or raw.find(b'ink:t="', a, te) < 0:
             continue
         try:
             if name == "image":
@@ -699,12 +777,16 @@ def _scan(raw, geom, save=False):
                 col = (_add_style(_item_style("image", keep, im[0])) << 16) | ITEM
                 pts = _frame(x * m, y * m + top, (x + iw) * m, (y + ih) * m + top, 4)
                 bodies[im[0]] = [memoryview(raw)[im[2]:im[3]]]
+            elif name == "metadata" and 0 < int(d.get("ink:group", 0)) < 2048:
+                keep = [(k, v) for k, v in pairs if k not in ("ink:group", "ink:locked")]
+                col = (_add_style(_item_style("metadata", keep, _unesc(str(raw[te + 1:z], "utf-8")))) << 16) | ITEM
+                pts = _frame(0, 0, 0, 0, 4)
             else:
                 continue
             g = int(d.get("ink:group", 0))
         except (ValueError, KeyError, IndexError):
             continue
-        if is_item(col) != (name in ("text", "image")):
+        if is_item(col) != (name in ("text", "image", "metadata")):
             continue  # 見た目の表がいっぱい
         col |= (g << 4 if 0 < g < 2048 else 0) | (2 if d.get("ink:locked") == "1" else 0)
         out.append(((col, pts), a, e))
