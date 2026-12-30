@@ -2,7 +2,9 @@
 //
 // 送信ページ（send.html）と、Kindle のファイルサーバーから開く編集ページ（inkedit.html）が使う。
 //
-// ページ画像は、グレーの JPEG（Scribe の画面の細かさ 1860x2480 に収まる大きさ）。
+// ページ画像は、グレーの JPEG で、大きさは手書きノートの紙の所（Scribe の 1860x2480 から上の帯を除いた 1860x2313）ちょうど。
+// 元の絵は縦横比を保って収め、真ん中に置き、余りは白。Xournal++ の .xopp は敷く画像（background pixmap）を紙いっぱいに
+// 伸ばすので、紙と同じ縦横比にしておくと、Kindle（bg_rect）と Xournal++ の見え方がそろう。
 // 手書きノートは文書を /sd/notes/<文書>/ に、ページを 001.bg.jpg（下に敷く画像）と 001.ink（書き込み）で持つ。
 //
 // 受け取り箱で送るときは、ページをまとめて 1 つの tar（<文書>.inkdoc）にする（箱に入れられるファイルの数に限りがあるのと、
@@ -15,7 +17,7 @@ const PDFJS_CMAPS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/cmaps/";
 const PDFJS_FONTS_URL = "https://unpkg.com/pdfjs-dist@4.10.38/standard_fonts/";
 
 export const PAGE_W = 1860;
-export const PAGE_H = 2480;
+export const PAGE_H = 2480 - (Math.floor((64 * 2480) / 960) + 2); // 上の帯（手書きノートの top）を除いた紙の高さ = 2313
 const QUALITY = 0.85;
 
 let pdfjs = null;
@@ -35,8 +37,22 @@ export function docTitle(name) {
   return (name.replace(/\.[A-Za-z0-9]+$/, "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim() || "文書").slice(0, 60);
 }
 
-/** キャンバスをグレーの JPEG にする */
-function toGrayJpeg(canvas) {
+/** 描いた絵（w x h）を、紙の大きさの白いキャンバスの真ん中に置く */
+function onPaper(src) {
+  if (src.width === PAGE_W && src.height === PAGE_H) return src;
+  const c = document.createElement("canvas");
+  c.width = PAGE_W;
+  c.height = PAGE_H;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, PAGE_W, PAGE_H);
+  ctx.drawImage(src, Math.floor((PAGE_W - src.width) / 2), Math.floor((PAGE_H - src.height) / 2));
+  return c;
+}
+
+/** キャンバスをグレーの JPEG にする（紙の大きさにしてから） */
+function toGrayJpeg(src) {
+  const canvas = onPaper(src);
   const ctx = canvas.getContext("2d");
   const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const d = img.data;
