@@ -1,11 +1,12 @@
 # 手書きノートの .xopp を Google ドライブと同期する（Steam のクラウドセーブのように、始めるときに取り込み、終わるときに送る）
 #
-# 相手は、Google ドライブの前に立つ中継（はおりんの n8n のワークフロー「手書きノート ↔ Google ドライブ」）。設定は
-# /sd/config/inkcloud.json（{"url", "key"}）。無ければ同期しない。{"key", "op", …} を JSON で POST し、JSON が返る:
-#   list → {"files": {場所: {"v": 版, "id": 番号}}}（「手書きノート」フォルダの直下と 1 段下の .xopp・.jpg）
-#   get {"path"} → {"v", "data": base64}
-#   put {"path", "base", "data"} → {"v"}。ドライブの版が base（新しいファイルは ""、"*" は何でも）と違えば、書かずに {"conflict": 版}
-#   だめなとき → {"error": わけ}（鍵が違えば "key"）
+# 相手は中継サーバ（ほかのアプリと同じ /sd/config/relay.json の url と key）。Google ドライブの認証は中継の側が持つ。
+# relay.json が無いか、中継サーバに同期の機能（inksync）が無ければ、同期しない。
+# 依頼は JWT（HS256）で ?jwt= に入れ、鍵そのものは送らない。本文を送るときは、その SHA-256 も JWT に入れる。
+# 期限を確かめられるので、最初に /health の時刻（at）で Kindle の時計とのずれを測って足す。
+#   GET  /ink/list          → {"files": {場所: {"v": 版, "id": 番号}}}（「手書きノート」フォルダの直下と 1 段下の .xopp・.jpg）
+#   GET  /ink/file path     → {"v", "data": base64}
+#   POST /ink/file path・base → {"v"}。ドライブの版が base（新しいファイルは ""、"*" は何でも）と違えば、書かずに {"conflict": 版}
 #
 # 控え /sd/config/inkcloud-state.json の "docs" に、文書ごとに最後にそろったときの様子を残す:
 #   path = ドライブの「手書きノート」フォルダの中の場所、id = ドライブのファイルの番号（名前を変えても同じ）
@@ -13,14 +14,17 @@
 # 両方で直していたら、Kindle の方を「<文書> (別の版)」という別の文書に分け、ドライブの方をもとの文書に取り込む。
 # どちらかで消しても、もう片方は消さない。
 import binascii
+import hashlib
 import json
 import os
+import time
 
 import requests
 import xopp
 
-CONF = "/sd/config/inkcloud.json"
+CONF = "/sd/config/relay.json"
 STATE = "/sd/config/inkcloud-state.json"
+TTL = 120  # JWT の有効な秒数
 
 
 class CloudError(Exception):
@@ -36,6 +40,18 @@ def load(path):
         return {}
 
 
+def b64url(b):
+    return binascii.b2a_base64(b).decode().strip().replace("+", "-").replace("/", "_").rstrip("=")
+
+
+def hmac_sha256(key, msg):
+    if len(key) > 64:
+        key = hashlib.sha256(key).digest()
+    key = key + b"\x00" * (64 - len(key))
+    inner = hashlib.sha256(bytes([b ^ 0x36 for b in key]) + msg).digest()
+    return hashlib.sha256(bytes([b ^ 0x5C for b in key]) + inner).digest()
+
+
 class Cloud:
     def __init__(self, note, files):
         """note: main.py の Note。files: main.py のファイルの小物（exists・sd_path・copy_file …）"""
@@ -45,28 +61,47 @@ class Cloud:
         self.docs = load(STATE).get("docs") or {}
         self.renamed = {}  # sync の中で、PC に合わせて名前を変えた文書 {前: 後}
         self.on = bool(self.conf.get("url") and self.conf.get("key"))
+        self.offset = None  # 中継サーバの時計 - Kindle の時計（秒）
 
     # --- 通信
 
-    def call(self, op, **q):
-        q["op"] = op
-        q["key"] = self.conf["key"]
+    def http(self, method, url, body=None):
         try:
-            r = requests.post(self.conf["url"], json=q, timeout=90)
+            r = requests.request(method, url, data=body, timeout=90)
             try:
-                if r.status_code != 200:
-                    raise CloudError("Google ドライブの中継のエラー（%d）" % r.status_code)
-                d = r.json()
+                return r.status_code, r.json()
             finally:
                 r.close()
         except OSError:
-            raise CloudError("Google ドライブにつながりません")
-        except ValueError:  # JSON でないもの（ログインの画面など）が返ってきた
-            raise CloudError("Google ドライブの中継の設定を確かめてください")
-        if d.get("error") == "key":
-            raise CloudError("Google ドライブの中継の鍵が違います")
-        if d.get("error"):
-            raise CloudError("Google ドライブ: " + str(d["error"]))
+            raise CloudError("中継サーバにつながりません")
+        except ValueError:
+            raise CloudError("中継サーバの返事が読めません")
+
+    def ready(self):
+        """中継サーバで同期が使えるか。時計のずれも測る。つながらなければ CloudError"""
+        if self.offset is None:
+            code, d = self.http("GET", self.conf["url"].rstrip("/") + "/health")
+            if code != 200 or not d.get("at"):
+                raise CloudError("中継サーバのエラー（%d）" % code)
+            self.offset = int(d["at"]) - int(time.time())
+            self.on = "inksync" in (d.get("features") or [])
+        return self.on
+
+    def call(self, method, route, body=None, **params):
+        self.ready()
+        if body is not None:
+            params["sha256"] = binascii.hexlify(hashlib.sha256(body).digest()).decode()
+        now = int(time.time()) + self.offset
+        with open("/dev/urandom", "rb") as f:
+            jti = binascii.hexlify(f.read(9)).decode()
+        t = b64url(b'{"alg":"HS256","typ":"JWT"}') + "." + b64url(json.dumps(
+            {"path": route, "params": params, "iat": now, "exp": now + TTL, "jti": jti}).encode())
+        t += "." + b64url(hmac_sha256(self.conf["key"].encode(), t.encode()))
+        code, d = self.http(method, self.conf["url"].rstrip("/") + route + "?jwt=" + t, body)
+        if code == 401:
+            raise CloudError("中継サーバの鍵か時計が違います")
+        if code != 200:
+            raise CloudError(str(d.get("error") or "中継サーバのエラー（%d）" % code))
         return d
 
     def save(self):
@@ -91,7 +126,7 @@ class Cloud:
         return now is not None and (not last or now[0] != last[0] or abs(now[1] - last[1]) > 2)
 
     def fetch(self, path, dst):
-        d = self.call("get", path=path)
+        d = self.call("GET", "/ink/file", path=path)
         with open(dst + ".new", "wb") as f:
             f.write(binascii.a2b_base64(d["data"]))
         os.rename(self.f.sd_path(dst + ".new"), self.f.sd_path(dst))
@@ -99,8 +134,7 @@ class Cloud:
 
     def send(self, path, src, base):
         with open(src, "rb") as f:
-            data = binascii.b2a_base64(f.read()).decode().strip()
-        return self.call("put", path=path, base=base, data=data)
+            return self.call("POST", "/ink/file", body=f.read(), path=path, base=base)
 
     def backgrounds(self, doc):
         """この文書の .xopp が敷いている画像のうち、Kindle で扱えるもの（NNN.bg.jpg）"""
@@ -157,8 +191,10 @@ class Cloud:
 
     def sync(self, say):
         """始めるとき。知らせの並びを返す。つながらなければ CloudError"""
+        if not self.ready():
+            return []
         say("Google ドライブと同期しています…")
-        remote = self.call("list")["files"]
+        remote = self.call("GET", "/ink/list")["files"]
         ids = dict((r["id"], p) for p, r in remote.items() if p.endswith(".xopp"))
         notes = []
         self.renamed = {}
@@ -215,6 +251,8 @@ class Cloud:
         left = []
         for doc in self.f.list_docs():
             if self.changed(doc):
+                if not self.ready():
+                    break
                 say("Google ドライブに送っています: " + doc)
                 if not self.push(doc):
                     left.append(doc)

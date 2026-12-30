@@ -172,19 +172,6 @@ def inbox_dir():
     return "/sd/" + dest.strip("/")
 
 
-def take_cloud_conf():
-    """受け取り箱で届いた inkcloud.json（Google ドライブとの同期の設定）を /sd/config へ移す。移したら True"""
-    for d in (inbox_dir(), inbox_dir() + "/inknote"):
-        p = d + "/inkcloud.json"
-        if exists(p):
-            c = cloud.load(p)
-            if c.get("url") and c.get("key"):
-                copy_file(p, cloud.CONF)
-                remove(p)
-                return True
-    return False
-
-
 def import_inkdocs():
     """受け取り箱で届いた <取り込み先>/inknote/*.inkdoc（tar）を /sd/notes/<文書>/ へ展開する。展開した文書の名前の並び"""
     src = inbox_dir() + "/inknote"
@@ -630,14 +617,11 @@ class Note:
             self.set_doc(self.doc)
         self.cloud = None
         if not self.single:
-            fresh = take_cloud_conf()
             f = Files()
             f.NOTES, f.exists, f.sd_path, f.mkdirs, f.list_docs = NOTES, exists, sd_path, mkdirs, list_docs
             c = cloud.Cloud(self, f)
             if c.on:
                 self.cloud = c
-                if fresh:
-                    self.notices.append("Google ドライブとの同期を設定しました。")
         self.undo = []
         path = find_pen()
         self.pen = None
@@ -756,6 +740,8 @@ class Note:
             self.say("%s。Kindle にある分を開きます。" % e)
             time.sleep(1.5)
         self.set_doc(self.cloud.renamed.get(doc, doc))
+        if not self.cloud.on:  # 中継サーバに同期の機能が無い
+            self.cloud = None
 
     def cloud_push(self):
         """終わるとき"""
