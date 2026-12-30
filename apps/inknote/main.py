@@ -14,7 +14,8 @@
 # - [≡] のメニュー: 文書を選ぶ、紙の種類、ページを消す、ペンの向き合わせ、PC で見るには
 # - 文書は /sd/notes/ の下のフォルダ（ふつうのノートは /sd/notes/note）。ページは <文書>/NNN.ink（線の点の並び）に、
 #   書くたびに足していく。ページを離れるとき・終わるときに <文書>/NNN.jpg（画像）も書くので、ファイルサーバーアプリで
-#   PC から見られる
+#   PC から見られる。文書ごとに <文書>/<文書>.xopp（Xournal++ の形式、xopp.py）も書き出すので、PC の Xournal++ で
+#   開いて見たり書き足したりできる。Xournal++ で保存した .xopp の方が新しければ、文書を開くときに読み込んで .ink を作り直す
 # - 画像・PDF への書き込み: <文書>/NNN.bg.jpg があるページは、それを紙の代わりに下に敷く（紙の書き込める所に、縦横比を
 #   保って収め、真ん中に置く）。速い書き換え（A2）で書けるよう、敷いた画像は白黒の点（ディザ）にして出す。
 #   PC からは、受け取り箱の送信ページで「手書きノートで書き込む」にして送るか（<取り込み先>/inknote/<文書>.inkdoc が届き、
@@ -31,12 +32,15 @@ from array import array
 
 import M5
 import _lcd
+import cloud
 import kindle
+import xopp
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
 NOTES = "/sd/notes"
 DEFAULT_DOC = "note"
+NEW_DOC = "/new"  # 文書の一覧の「＋ 新しいノート」
 INBOX_CONF = "/sd/config/inbox.json"
 CONF = "/sd/config/inknote.json"
 # クリップボード（アプリを閉じても残る。付箋ボードなど、ほかのアプリとも共有する）。形式は .ink と同じ
@@ -125,6 +129,20 @@ def exists(p):
         return False
 
 
+def remove(p):
+    try:
+        os.remove(sd_path(p))
+    except OSError:
+        pass
+
+
+def copy_file(src, dst):
+    with open(src, "rb") as f:
+        data = f.read()
+    with open(dst, "wb") as f:
+        f.write(data)
+
+
 def list_docs():
     """文書（/sd/notes の下のフォルダ）の名前。ふつうのノートを先に、あとは名前の順"""
     out = []
@@ -140,14 +158,23 @@ def list_docs():
     return [DEFAULT_DOC] + out
 
 
-def import_inkdocs():
-    """受け取り箱で届いた <取り込み先>/inknote/*.inkdoc（tar）を /sd/notes/<文書>/ へ展開する。展開した文書の名前の並び"""
+class Files:
+    """cloud.py に渡す、ファイルの小物"""
+
+
+def inbox_dir():
+    """受け取り箱の取り込み先"""
     try:
         with open(INBOX_CONF) as f:
             dest = json.load(f).get("dest") or "/books"
     except (OSError, ValueError):
         dest = "/books"
-    src = "/sd/" + dest.strip("/") + "/inknote"
+    return "/sd/" + dest.strip("/")
+
+
+def import_inkdocs():
+    """受け取り箱で届いた <取り込み先>/inknote/*.inkdoc（tar）を /sd/notes/<文書>/ へ展開する。展開した文書の名前の並び"""
+    src = inbox_dir() + "/inknote"
     try:
         names = [n for n in os.listdir(sd_path(src)) if n.endswith(".inkdoc")]
     except OSError:
@@ -379,6 +406,7 @@ class Page:
         self.sw, self.sh = sw, sh
         self.strokes = []
         self.dirty_jpg = False
+        self.dirty_x = False  # .xopp を書き出し直す
         self.load()
 
     def load(self):
@@ -426,6 +454,7 @@ class Page:
                 f.write(self._header())
             f.write(self._rec(st))
         self.dirty_jpg = True
+        self.dirty_x = True
 
     def rewrite(self):
         if not self.strokes:
@@ -435,6 +464,7 @@ class Page:
                 except OSError:
                     pass
             self.dirty_jpg = False
+            self.dirty_x = True
             return
         with open(self.path + ".new", "wb") as f:
             f.write(self._header())
@@ -442,6 +472,7 @@ class Page:
                 f.write(self._rec(st))
         os.rename(sd_path(self.path + ".new"), sd_path(self.path))
         self.dirty_jpg = True
+        self.dirty_x = True
 
     def jpg(self):
         return self.path[:-4] + ".jpg"
@@ -570,6 +601,7 @@ class Note:
                 self.single = op["path"]
         self.has_bg = False  # いまのページに画像を敷いているか（控えの slot 1 に、敷いた画像と紙の模様がある）
         self.page = None
+        self.notices = []  # .xopp のことで、画面に出す知らせ
         if self.single:
             self.imported = []
             self.doc = None
@@ -583,6 +615,13 @@ class Note:
             doc = self.imported[0] if self.imported else self.conf.get("doc", DEFAULT_DOC)
             self.doc = doc if doc in docs else DEFAULT_DOC
             self.set_doc(self.doc)
+        self.cloud = None
+        if not self.single:
+            f = Files()
+            f.NOTES, f.exists, f.sd_path, f.mkdirs, f.list_docs = NOTES, exists, sd_path, mkdirs, list_docs
+            c = cloud.Cloud(self, f)
+            if c.on:
+                self.cloud = c
         self.undo = []
         path = find_pen()
         self.pen = None
@@ -602,7 +641,10 @@ class Note:
         self.doc = doc
         self.dir = NOTES + "/" + doc
         mkdirs(self.dir)
-        self.pages = self.list_pages()
+        self.xdirty = set()  # .xopp にまだ書いていないページの番号
+        self.xfresh = set()  # .xopp の元の中身（PC で足した文字など）も捨てて、作り直すページの番号
+        self.import_xopp()
+        self.pages = sorted(set(self.list_pages()) | set(self.xstate().get("order", [])))
         if not self.pages:
             self.pages = [1]
         at = self.conf.get("at") or {}
@@ -636,6 +678,8 @@ class Note:
         self.leave_page()
         self.cur = i
         self.page = Page(self.page_path(i), self.SW, self.SH)
+        if self.page.strokes and not self.single and not exists(self.page.jpg()):
+            self.page.dirty_jpg = True  # .xopp から読み込んだページ（画像がまだ無い）
         self.undo = []
         if not self.single:
             at = self.conf.get("at") or {}
@@ -652,6 +696,242 @@ class Note:
             except (OSError, AttributeError) as e:
                 print("inknote: jpg", e)
             p.dirty_jpg = False
+        if p is not None and p.dirty_x and not self.single:
+            p.dirty_x = False
+            self.xdirty.add(self.pages[self.cur])
+        if not self.single and self.page is not None and self.xdirty:
+            self.write_xopp()
+
+    # --- Google ドライブとの同期（cloud.py）
+
+    def rename_doc(self, old, new):
+        os.rename(sd_path(NOTES + "/" + old), sd_path(NOTES + "/" + new))
+        d = NOTES + "/" + new
+        if exists("%s/%s.xopp" % (d, old)):
+            os.rename(sd_path("%s/%s.xopp" % (d, old)), sd_path("%s/%s.xopp" % (d, new)))
+        for k in ("xopp", "at"):
+            m = self.conf.get(k) or {}
+            if old in m:
+                m[new] = m.pop(old)
+        self.xdirty = set()
+        save_conf(self.conf)
+
+    def forget_stamp(self, doc):
+        x = (self.conf.get("xopp") or {}).get(doc)
+        if x:
+            x["stamp"] = None
+
+    def say(self, text):
+        """待っている間に出す（触らなくても次へ進む）"""
+        from launcher import gfx
+
+        gfx.modal(text)
+
+    def cloud_sync(self):
+        """始めるとき・「いま同期する」。開いていた文書に戻す（ページは開かない）"""
+        if not self.cloud:
+            return
+        doc = self.doc
+        self.leave_page()
+        self.page = None
+        try:
+            self.notices += self.cloud.sync(self.say)
+        except cloud.CloudError as e:
+            self.say("%s。Kindle にある分を開きます。" % e)
+            time.sleep(1.5)
+        self.set_doc(self.cloud.renamed.get(doc, doc))
+        if not self.cloud.on:  # 中継サーバに同期の機能が無い
+            self.cloud = None
+
+    def cloud_push(self):
+        """終わるとき"""
+        if not self.cloud:
+            return
+        try:
+            left = self.cloud.push_all(self.say)
+            if left:
+                self.say("「%s」は Google ドライブの方も直されています。次に開いたときに、両方を残して分けます。" % "」「".join(left))
+                time.sleep(2)
+        except cloud.CloudError as e:
+            self.say("%s。次に手書きノートを開いたときに送ります。" % e)
+            time.sleep(1.5)
+
+    def new_doc(self):
+        """日付の名前の、新しい文書を作って移る"""
+        tmp = "/tmp/inknote-date"
+        os.system("date +%%Y-%%m-%%d >%s 2>/dev/null" % tmp)  # Kindle の時間帯での日付
+        try:
+            with open(tmp) as f:
+                day = f.read().strip()
+        except OSError:
+            day = ""
+        day = day or "ノート"
+        name, k = day, 2
+        while name in list_docs():
+            name = "%s (%d)" % (day, k)
+            k += 1
+        self.set_doc(name)
+
+    # --- Xournal++ の .xopp（PC とやりとりする正本。xopp.py）
+    #
+    # 最後に読み書きしたときの様子を inknote.json の "xopp" に文書ごとに残す:
+    #   stamp = .xopp の [大きさ, 更新時刻]。違っていれば PC で直されている
+    #   order = .xopp のページの順の、ページの番号（NNN）。ink = そのうち線があったもの
+    #   at = 読み書きした時刻。これより新しい .ink は、まだ .xopp に書いていない（途中で止まった・PC の編集ページで直した）
+
+    def xopp_path(self):
+        return "%s/%s.xopp" % (self.dir, self.doc)
+
+    def geom(self):
+        return xopp.Geom(self.SW, self.SH, self.top, self.dpmm * 25.4)
+
+    def xstate(self):
+        x = (self.conf.get("xopp") or {}).get(self.doc)
+        return x if isinstance(x, dict) else {}
+
+    def xopp_stamp(self):
+        try:
+            st = os.stat(sd_path(self.xopp_path()))
+            return [st[6], st[8]]
+        except OSError:
+            return None
+
+    def xopp_changed(self):
+        """最後に読み書きしたあとで .xopp が変わったか。FAT は時刻が 2 秒刻みなので、そのずれは同じとみなす"""
+        now, last = self.xopp_stamp(), self.xstate().get("stamp")
+        if now is None:
+            return False
+        return not last or now[0] != last[0] or abs(now[1] - last[1]) > 2
+
+    def save_xstate(self, order):
+        xs = self.conf.get("xopp") or {}
+        xs[self.doc] = {"stamp": self.xopp_stamp(), "order": order, "at": int(time.time()),
+                        "ink": [n for n in order if exists("%s/%03d.ink" % (self.dir, n))]}
+        self.conf["xopp"] = xs
+        save_conf(self.conf)
+
+    def stale_pages(self):
+        """.xopp に書いていない直しがあるページ"""
+        x = self.xstate()
+        out = set()
+        for n in self.list_pages():
+            try:
+                if os.stat(sd_path("%s/%03d.ink" % (self.dir, n)))[8] > x.get("at", 0) or n not in x.get("order", []):
+                    out.add(n)
+            except OSError:
+                pass  # 画像だけのページ（線がまだ無い）
+        return out | set(n for n in x.get("ink", []) if not exists("%s/%03d.ink" % (self.dir, n)))
+
+    def bg_name(self, n):
+        name = "%03d.bg.jpg" % n
+        return name if exists(self.dir + "/" + name) else None
+
+    def write_xopp(self, restyle=False):
+        """変わったページ（xdirty）だけを .xopp に書く。restyle なら、無地・罫線などの紙の模様も今のものにする"""
+        path = self.xopp_path()
+        if self.xopp_changed():
+            self.set_aside()  # 開いている間に PC で直された。上書きせず、別の文書にとっておく
+        g = self.geom()
+        try:
+            base = xopp.load(path) if self.xopp_stamp() else None
+            order = self.xstate().get("order", [])
+            old = {}
+            if base and len(base[1]) == len(order):
+                names = xopp.bg_names(base[1])
+                for i, n in enumerate(order):
+                    raw = base[1][i]
+                    if names[i] and names[i] == self.bg_name(n):  # Xournal++ が PC の絶対パスや clone にしたものを戻す
+                        raw = xopp.set_bg(raw, xopp.pixmap_tag(names[i]))
+                    old[n] = raw
+            elif base:
+                raise ValueError("page order")
+            out = []
+            for n in self.pages:
+                raw = old.get(n)
+                if raw is None or n in self.xfresh:
+                    bg = self.bg_name(n)
+                    raw = xopp.new_page(g, xopp.pixmap_tag(bg) if bg else xopp.solid_tag(self.paper))
+                elif restyle and xopp.is_solid(raw):
+                    raw = xopp.set_bg(raw, xopp.solid_tag(self.paper))
+                if n in self.xdirty or n in self.xfresh or n not in old:
+                    raw = xopp.update_page(raw, Page("%s/%03d.ink" % (self.dir, n), self.SW, self.SH).strokes, g)
+                out.append(raw)
+            head, tail = (base[0], base[2]) if base else (xopp.HEAD % xopp._esc(self.doc), "</xournal>\n")
+            xopp.save(path, (head, out, tail))
+            os.rename(sd_path(path + ".new"), sd_path(path))
+        except (OSError, MemoryError, ValueError) as e:
+            print("inknote: xopp write", repr(e))
+            return
+        self.xdirty = set()
+        self.xfresh = set()
+        self.save_xstate(list(self.pages))
+
+    def set_aside(self):
+        """いまの .xopp（PC で直されたもの）を、敷いた画像と一緒に「<文書> (別の版)」という別の文書へ移す"""
+        k, new = 2, self.doc + " (別の版)"
+        while exists(NOTES + "/" + new):
+            new = "%s (別の版 %d)" % (self.doc, k)
+            k += 1
+        d = NOTES + "/" + new
+        mkdirs(d)
+        os.rename(sd_path(self.xopp_path()), sd_path("%s/%s.xopp" % (d, new)))
+        for n in self.list_pages():
+            if self.bg_name(n):
+                copy_file(self.dir + "/" + self.bg_name(n), d + "/" + self.bg_name(n))
+        self.notices.append("「%s」は Kindle と PC の両方で直されていたので、PC の方を「%s」に分けました。" % (self.doc, new))
+        print("inknote: conflict", self.doc, "->", new)
+
+    def import_xopp(self):
+        """PC（Xournal++）で直した .xopp があれば読み込んで、ページ（.ink）を作り直す"""
+        stale = self.stale_pages()
+        if not self.xopp_changed():
+            self.xdirty = stale
+            return
+        if stale and self.list_pages():  # Kindle の側にも、.xopp に入っていない直しがある
+            self.set_aside()
+            self.xdirty = set(self.list_pages())
+            return
+        path = self.xopp_path()
+        doc = xopp.load(path)
+        if doc is None:
+            self.notices.append("「%s」の .xopp を読めませんでした。" % self.doc)
+            return
+        head, raws, tail = doc
+        g = self.geom()
+        names = xopp.bg_names(raws)
+        order = self.xstate().get("order", [])
+        have = self.list_pages()
+        if not order and all(nm is None or nm == self.bg_name(i + 1) for i, nm in enumerate(names)):
+            order = list(range(1, len(raws) + 1))
+        if len(order) != len(raws) or any(self.bg_name(n) != nm and (nm is None or exists(self.dir + "/" + nm))
+                                          for n, nm in zip(order, names)):
+            # PC でページを足した・消した・並べ替えた: 1 から番号を付け直し、敷いた画像も一緒に動かす
+            order = list(range(1, len(raws) + 1))
+            for i, nm in enumerate(names):
+                if nm and exists(self.dir + "/" + nm):
+                    copy_file(self.dir + "/" + nm, "%s/mv-%03d.jpg" % (self.dir, i + 1))
+            for n in have:
+                if self.bg_name(n):  # 消したページの画像は、ページとして出ない名前で残す
+                    os.rename(sd_path(self.dir + "/" + self.bg_name(n)), sd_path("%s/old-%03d.bg.jpg" % (self.dir, n)))
+            for n in order:
+                mv = "%s/mv-%03d.jpg" % (self.dir, n)
+                if exists(mv):
+                    os.rename(sd_path(mv), sd_path("%s/%03d.bg.jpg" % (self.dir, n)))
+                    raws[n - 1] = xopp.set_bg(raws[n - 1], xopp.pixmap_tag("%03d.bg.jpg" % n))
+            xopp.save(path, (head, raws, tail))
+            os.rename(sd_path(path + ".new"), sd_path(path))
+        for n, raw in zip(order, raws):
+            pg = Page("%s/%03d.ink" % (self.dir, n), 0, 0)
+            pg.sw, pg.sh = self.SW, self.SH
+            pg.strokes = xopp.strokes(raw, g)
+            pg.rewrite()
+            remove(pg.jpg())  # 画像は開いたときに描き直す
+        for n in have:
+            if n not in order:
+                remove("%s/%03d.ink" % (self.dir, n))
+                remove("%s/%03d.jpg" % (self.dir, n))
+        self.save_xstate(order)
+        print("inknote: imported", path, len(raws), "pages")
 
     # --- 描く
 
@@ -1590,6 +1870,7 @@ class Note:
         paper_name = dict(PAPERS).get(self.paper, "罫線")
         items = ([("paste", "貼り付け")] if self.clip_has() else []) + \
             ([] if self.single else [("doc", "文書: %s（押すと選ぶ）" % self.doc)]) + \
+            ([("sync", "いま Google ドライブと同期する")] if self.cloud else []) + \
             [("paper", "紙: %s（押すと変わる）" % paper_name),
                  ("delete", "このページを消す"),
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
@@ -1619,10 +1900,15 @@ class Note:
                 break
             key = items[(ty - y0) // ih][0]
             if key == "doc":
+                self.draw_all()  # メニューを消してから一覧を出す
                 doc = self.pick_doc()
-                if doc and doc != self.doc:
-                    self.set_doc(doc)
+                if doc == NEW_DOC or doc and doc != self.doc:
+                    if doc == NEW_DOC:
+                        self.new_doc()
+                    else:
+                        self.set_doc(doc)
                     self.open_page(self.cur)
+                    self.show_notices()
                     return
                 break
             if key == "paper":
@@ -1631,8 +1917,14 @@ class Note:
                 self.conf["paper"] = self.paper
                 save_conf(self.conf)
                 self.page.dirty_jpg = bool(self.page.strokes)
+                self.write_xopp(restyle=True)
                 self.draw_all()
                 return self.menu()
+            if key == "sync":
+                self.cloud_sync()
+                self.open_page(self.cur)
+                self.show_notices()
+                return
             if key == "delete":
                 self.delete_page()
                 return
@@ -1646,15 +1938,17 @@ class Note:
             if key == "help":
                 self.message("ページは microSD の notes/%s/ に、001.jpg のような画像でも残ります。"
                              "ファイルサーバーアプリを起動して、PC のブラウザで http://<出ている IP>/web/inkedit.html を開くと、"
-                             "PC でも見たり書き込んだりできます。そこから画像や PDF に書き込む文書も作れます。" % self.doc)
+                             "PC でも見たり書き込んだりできます。そこから画像や PDF に書き込む文書も作れます。"
+                             "notes/%s/%s.xopp は Xournal++（無料）で開けて、書き足して保存したものは次に開いたときに"
+                             "読み込みます。" % (self.doc, self.doc, self.doc))
                 break
             break
         self.draw_all()
 
     def pick_doc(self):
-        """文書の一覧を出して選んでもらう。選んだ名前か None（やめた）"""
+        """文書の一覧を出して選んでもらう。選んだ名前か NEW_DOC か None（やめた）"""
         lcd = M5.Lcd
-        docs = list_docs()
+        docs = [NEW_DOC] + list_docs()
         x, w, ih = 60, self.W - 120, 72
         y0 = self.BAR + 20
         per = max(1, (self.H - y0 - 40) // ih - 1)  # 1 行は「前へ・次へ・やめる」
@@ -1671,7 +1965,7 @@ class Note:
                 yy = y0 + i * ih
                 if i:
                     lcd.fillRect(x + 12, yy, w - 24, 2, BLACK)
-                label = ("● " if d == self.doc else "") + ("ノート" if d == DEFAULT_DOC else d)
+                label = ("● " if d == self.doc else "") + {NEW_DOC: "＋ 新しいノート", DEFAULT_DOC: "ノート"}.get(d, d)
                 lcd.drawString(label, x + 24, yy + (ih - 24) // 2)
             yy = y0 + len(shown) * ih
             lcd.fillRect(x, yy, w, 2, BLACK)
@@ -1705,6 +1999,13 @@ class Note:
             return
         self.wait_tap()
 
+    def show_notices(self):
+        if self.notices:
+            text = "".join(self.notices)
+            self.notices = []
+            self.message(text)
+            self.draw_all()
+
     def delete_page(self):
         p = self.page
         p.strokes = []
@@ -1712,8 +2013,11 @@ class Note:
         if len(self.pages) > 1:
             del self.pages[self.cur]
             self.page = None
+            self.write_xopp()
             self.open_page(min(self.cur, len(self.pages) - 1))
         else:
+            if not self.single:
+                self.xfresh.add(self.pages[self.cur])
             self.undo = []
             self.draw_all(flash=True)
 
@@ -1803,10 +2107,12 @@ class Note:
     def run(self):
         if self.pen and not self.pen.calibrated:
             self.calibrate()
+        self.cloud_sync()
         self.open_page(self.cur)
         if self.imported:
             self.message("届いた文書を取り込みました: " + "、".join(self.imported))
             self.draw_all()
+        self.show_notices()
         if os.getenv("INKNOTE_DEMO") == "shapes":
             self.demo_shapes()
         elif os.getenv("INKNOTE_DEMO") == "select":
@@ -2082,6 +2388,7 @@ def main():
     finally:
         try:
             note.leave_page()
+            note.cloud_push()
         finally:
             if note.pen:
                 note.pen.close()
