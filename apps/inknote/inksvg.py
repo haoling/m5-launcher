@@ -748,7 +748,7 @@ def _scan(raw, geom, save=False):
     bodies = {}
     for name, a, te, z, e in _elements(raw, j):
         if name == "metadata":
-            if raw.find(b'ink:role="part"', a, te) < 0 or z < 0 or raw.find(b"<", te, z) >= 0:
+            if raw.find(b'ink:role="part"', a, te) < 0 or z < 0:
                 continue
         elif name not in ("path", "g", "text", "image") or raw.find(b'ink:t="', a, te) < 0:
             continue
@@ -779,7 +779,12 @@ def _scan(raw, geom, save=False):
                 bodies[im[0]] = [memoryview(raw)[im[2]:im[3]]]
             elif name == "metadata" and 0 < int(d.get("ink:group", 0)) < 2048:
                 keep = [(k, v) for k, v in pairs if k not in ("ink:group", "ink:locked")]
-                col = (_add_style(_item_style("metadata", keep, _unesc(str(raw[te + 1:z], "utf-8")))) << 16) | ITEM
+                body = b""
+                k = te + 1  # 直下の文字だけを読む（ほかのソフトが足した要素は飛ばす。値が変わって書き直すと消える）
+                for _n, b0, _te, _z, b1 in _elements(raw, k):
+                    body += raw[k:b0]
+                    k = b1
+                col = (_add_style(_item_style("metadata", keep, _unesc(str(body + raw[k:z], "utf-8")))) << 16) | ITEM
                 pts = _frame(0, 0, 0, 0, 4)
             else:
                 continue
