@@ -18,7 +18,7 @@
 # - 見た目は STYLES に文字列で覚え、線の色の欄の 16 ビットより上に、その番号を持たせる（0 = Kindle の黒か白のペンの線）:
 #     ' ink:t="stroke" fill="none" stroke="#e5243f" …'    線（場所・太さ・グループ・ロックのほかの属性）
 #     '<text ink:t="text" font-family="…" …>本文'          文字。'<image …>番号.png' 画像（中身は put_blob で別に残す）
-#     '<metadata ink:role="part">{"v":1,…}'                触ると動く部品の動き（parts.py。決まりは docs/form-parts.md）
+#     '<metadata ink:role="part">{"v":2,…}'                触ると動く部品の動き（parts.py。決まりは docs/form-parts.md）
 #   文字と画像は、枠の 4 つの角を点に持つ「線」として .ink に入れる（選ぶ・動かす・グループ・戻すが線と同じに働く。
 #   色の欄の白のビットを立てて、見た目を知らない相手には見えない線にする）。部品の動きも、同じグループの、場所の無い「線」にする
 # - display="none" の付いたものは、描かず、触っても当たらない（部品が ink:id で見せたり隠したりする）
