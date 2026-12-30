@@ -161,7 +161,11 @@ function paperLines(c, sw, sh, paper) {
     for (let x = step; x < sw; x += step) for (let y = top - (top % 4); y < sh; y += 4) if (y >= top) c.fillRect(x, y, 1, 1);
 }
 
+// 文字・画像は、枠の 4 つの角を点に持つ白い線として入っている。ここには出せないので、描かず、消しもしない
+const isItem = (s) => !!s.look && s.col & 1 && s.pts.length === 12;
+
 function drawStroke(c, s) {
+  if (isItem(s)) return;
   const p = s.pts;
   c.strokeStyle = c.fillStyle = s.col & 1 ? "#fff" : "#000"; // 下の 1 ビットが色。2 はロック、16 から上はグループ
   c.lineCap = "round";
@@ -358,7 +362,7 @@ function eraseAt(x, y, r4) {
   const rr = r4 / 4;
   const top = topOf(st.page.sh);
   st.page.strokes.forEach((s, i) => {
-    if (cur.hits.has(i) || s.col & 2) return; // ロックした線は消さない
+    if (cur.hits.has(i) || s.col & 2 || isItem(s)) return; // ロックした線は消さない
     const p = s.pts;
     for (let k = 0; k < p.length; k += 3) {
       const d = rr + p[k + 2] / 4;

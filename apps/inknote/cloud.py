@@ -134,7 +134,7 @@ class Cloud:
 
     def send(self, path, src, base):
         with open(src, "rb") as f:
-            return self.call("POST", "/ink/file", body=f.read(), path=path, base=base)
+            return self.call("POST", "/ink/file", body=xopp.read_all(f), path=path, base=base)
 
     def backgrounds(self, doc):
         """この文書の .xopp が敷いている画像のうち、Kindle で扱えるもの（NNN.bg.jpg）"""

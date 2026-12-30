@@ -237,7 +237,7 @@ class Board:
         fw, fh = head[0] or self.SW, head[1] or self.SH
         a = array("h", data[8:])
         sx, sy = self.SW / fw, self.SH / fh
-        i = 0
+        i = look = 0
         while i + 2 <= len(a):
             col, n = a[i], a[i + 1]
             pts = a[i + 2:i + 2 + n * 3]
@@ -245,7 +245,10 @@ class Board:
             if len(pts) != n * 3:
                 break
             if n == 0:  # 手書きノートの、線の見た目の記録
+                look = col
                 continue
+            col = (col & 0x7FFF) | (max(0, look) << 16)  # 見た目の番号は、書き戻すために持っておくだけ
+            look = 0
             if fw != self.SW or fh != self.SH:
                 pts = array("h", [int(pts[k] * (sx if k % 3 != 1 else sy)) for k in range(len(pts))])
             self.strokes.append((nid, col, pts))
@@ -261,13 +264,14 @@ class Board:
     def _rec(st):
         """板の線の記録（持ち主・色・点の数・点）。"""
         owner, col, pts = st
-        return bytes(array("h", [owner, col, len(pts) // 3])) + bytes(pts)
+        return bytes(array("h", [owner, col & 0x7FFF, len(pts) // 3])) + bytes(pts)
 
     @staticmethod
     def _page_rec(st):
         """付箋の線の記録（手書きノートのページと同じ: 色・点の数・点）。"""
         _owner, col, pts = st
-        return bytes(array("h", [col, len(pts) // 3])) + bytes(pts)
+        rec = bytes(array("h", [col & 0x7FFF, len(pts) // 3])) + bytes(pts)
+        return bytes(array("h", [col >> 16, 0])) + rec if col >> 16 else rec
 
     def _page_header(self):
         return b"INK1" + bytes(array("h", [self.SW, self.SH]))
@@ -404,6 +408,8 @@ class Board:
                     sp[j + 1] = int(y0 + (pts[j + 1] - top) * f)
                     r = int(pts[j + 2] * f)
                     sp[j + 2] = r if r > 2 else 2
+                if col >> 16 and col & 1 and len(sp) == 12:
+                    continue  # 手書きノートで入れた文字・画像の枠（板には出せない）
                 _lcd.ink(sp, WHITE if col & 1 else BLACK, mode)
                 self.vis.append((owner, i, sp))
 
@@ -962,10 +968,10 @@ class Board:
         used = 0
         for st in self.strokes:
             if st[0] == n.id:
-                used = max(used, st[1] >> 4)
+                used = max(used, (st[1] & 0x7FFF) >> 4)
         remap = {}
         added = []
-        i = 0
+        i = look = 0
         while i + 2 <= len(a):
             col, k = a[i], a[i + 1]
             pts = a[i + 2:i + 2 + k * 3]
@@ -973,16 +979,19 @@ class Board:
             if len(pts) != k * 3:
                 break
             if k == 0:  # 手書きノートの、線の見た目の記録
+                look = col
                 continue
+            col = (col & 0x7FFF) | (max(0, look) << 16)
+            look = 0
             if fw != self.SW or fh != self.SH:
                 pts = array("h", [int(pts[j] * (sx if j % 3 != 1 else sy)) for j in range(len(pts))])
-            g = col >> 4
+            g = (col & 0x7FFF) >> 4
             if g:
                 if g not in remap:
                     used += 1
                     remap[g] = used
                 g = remap[g]
-            st = (n.id, (col & 1) | (g << 4), pts)
+            st = (n.id, (col & ~0xFFFF) | (col & 1) | (g << 4), pts)
             self.strokes.append(st)
             added.append(st)
         if added:

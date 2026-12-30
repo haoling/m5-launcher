@@ -25,6 +25,7 @@
 #   /sd/config/inknote.json に残す
 #
 # 線は画面の細かさのまま（論理座標に縮めずに）_lcd.ink でスプライトに描き、白と黒だけなので A2（速い書き換え）で出す。
+import binascii
 import json
 import os
 import time
@@ -47,7 +48,12 @@ CONF = "/sd/config/inknote.json"
 # （"INK1"、int16 のスプライトの幅・高さ、線の並び）。inkclip.json に {"src": 切り取った・写したページ, "n": 線の数}
 CLIP = "/sd/config/inkclip.ink"
 CLIP_META = "/sd/config/inkclip.json"
-STYLES = "/sd/config/inkstyles.json"  # PC で付けた線の見た目（色・塗りなど）の表（xopp.STYLES）
+STYLES = "/sd/config/inkstyles.json"  # 線の色・塗り、PC で入れた文字・画像の表（xopp.STYLES）
+CLIP_IMG = "/sd/config/inkclip-img"  # クリップボードの画像の中身
+INK2 = hasattr(_lcd, "ink2")  # 色を濃さで見せ、文字と画像を出せる（古い実行ファイルには無い）
+# ペンの色。名前と値はブラウザ版（haoling/ink-web の web/app.js の COLORS）と同じ
+COLORS = (("黒", "#000000"), ("赤", "#e5243f"), ("橙", "#ff8a00"), ("黄", "#ffd400"), ("緑", "#1fa84a"), ("青", "#1b74e4"),
+          ("桃", "#ff3e8a"), ("白", "#ffffff"))
 SIM = os.getenv("M5K_SIM") == "1"
 BG_KEY = 77  # 敷く画像を展開しておく番号（_lcd.jpg_load の key）
 
@@ -123,14 +129,64 @@ def load_styles():
     try:
         with open(STYLES) as f:
             xopp.STYLES[:] = json.load(f)
+        _kept[0] = len(xopp.STYLES)
+        return True
     except (OSError, ValueError):
-        pass
+        return False
 
 
 def save_styles():
     with open(STYLES + ".new", "w") as f:
         json.dump(xopp.STYLES, f)
     os.rename(sd_path(STYLES + ".new"), sd_path(STYLES))
+
+
+_kept = [0]
+
+
+def keep_styles():
+    """見た目の表が増えていたら残す（.ink より先に呼ぶ）"""
+    if len(xopp.STYLES) != _kept[0]:
+        save_styles()
+        _kept[0] = len(xopp.STYLES)
+
+
+# 画像の中身は、文書のフォルダの img-<番号>.bin に残す。ほかの文書から貼るときは CLIP_IMG から写す
+_blob_dir = [None]
+
+
+def blob_path(name):
+    for d in (_blob_dir[0], CLIP_IMG):
+        p = "%s/img-%s.bin" % (d, name)
+        if d and exists(p):
+            return p
+    return None
+
+
+def put_blob(name, chunks):
+    p = "%s/img-%s.bin" % (_blob_dir[0], name)
+    if exists(p):
+        return
+    try:
+        with open(p + ".new", "wb") as f:
+            for c in chunks:
+                f.write(binascii.a2b_base64(c))
+        os.rename(sd_path(p + ".new"), sd_path(p))
+    except (OSError, ValueError) as e:
+        print("inknote: image", name, repr(e))
+
+
+def get_blob(name):
+    p = blob_path(name)
+    if not p:
+        return None
+    with open(p, "rb") as f:
+        return xopp.read_all(f)
+
+
+xopp.put_blob, xopp.get_blob, xopp.has_blob = put_blob, get_blob, blob_path
+if INK2:
+    xopp.measure = _lcd.text_size
 
 
 def sd_path(p):
@@ -154,7 +210,7 @@ def remove(p):
 
 def copy_file(src, dst):
     with open(src, "rb") as f:
-        data = f.read()
+        data = xopp.read_all(f)
     with open(dst, "wb") as f:
         f.write(data)
 
@@ -430,7 +486,7 @@ class Page:
     def load(self):
         try:
             with open(self.path, "rb") as f:
-                data = f.read()
+                data = xopp.read_all(f)
         except OSError:
             return
         if data[:4] != b"INK1" or len(data) < 8:
@@ -465,6 +521,7 @@ class Page:
         return bytes(array("h", [col >> 16, 0])) + rec if col >> 16 else rec
 
     def append(self, st):
+        keep_styles()
         self.strokes.append(st)
         new = True
         try:
@@ -480,6 +537,7 @@ class Page:
         self.dirty_x = True
 
     def rewrite(self):
+        keep_styles()
         if not self.strokes:
             for p in (self.path, self.jpg()):
                 try:
@@ -537,6 +595,11 @@ def point_in_poly(x, y, poly):
             inside = not inside
         j = i
     return inside
+
+
+def scale_shade(lum, marker=False):
+    """色の濃さを、白い紙の上で見える範囲におさめる（黄色などが消えないように）"""
+    return min(200, max(130, lum)) if marker else 0 if lum < 40 else min(175, lum)
 
 
 def stroke_hit(pts, x, y, rr):
@@ -603,7 +666,9 @@ class Note:
         self.BAR = 64  # 上の帯の高さ（論理座標）
         self.top = int(self.BAR * self.S) + 2  # 紙の上端（スプライトのドット）
         self.conf = load_conf()
-        load_styles()
+        if not load_styles():  # 表が無ければ、どの文書も .xopp から読み直す
+            for x in (self.conf.get("xopp") or {}).values():
+                x["v"] = 0
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
         self.paper = self.conf.get("paper", "lines")
         self.eraser = False
@@ -624,6 +689,9 @@ class Note:
             save_conf(self.conf)
             if isinstance(op, dict) and op.get("path"):
                 self.single = op["path"]
+        self.item_keys = {}  # 文字・画像の絵（見た目の番号と大きさ → _lcd.item_* の番号）
+        self.item_bad = set()  # 出せなかった画像
+        self.set_color(self.conf.get("color", 0))
         self.has_bg = False  # いまのページに画像を敷いているか（控えの slot 1 に、敷いた画像と紙の模様がある）
         self.page = None
         self.notices = []  # .xopp のことで、画面に出す知らせ
@@ -633,6 +701,7 @@ class Note:
             self.dir = self.single.rsplit("/", 1)[0]
             if self.dir:
                 mkdirs(self.dir)
+            _blob_dir[0] = self.dir
             self.pages, self.cur = [0], 0
         else:
             self.imported = import_inkdocs()
@@ -666,6 +735,7 @@ class Note:
         self.doc = doc
         self.dir = NOTES + "/" + doc
         mkdirs(self.dir)
+        _blob_dir[0] = self.dir
         self.xdirty = set()  # .xopp にまだ書いていないページの番号
         self.xfresh = set()  # .xopp の元の中身（PC で足した文字など）も捨てて、作り直すページの番号
         self.import_xopp()
@@ -830,7 +900,7 @@ class Note:
 
     def save_xstate(self, order):
         xs = self.conf.get("xopp") or {}
-        xs[self.doc] = {"stamp": self.xopp_stamp(), "order": order, "at": int(time.time()),
+        xs[self.doc] = {"stamp": self.xopp_stamp(), "order": order, "at": int(time.time()), "v": 2,
                         "ink": [n for n in order if exists("%s/%03d.ink" % (self.dir, n))]}
         self.conf["xopp"] = xs
         save_conf(self.conf)
@@ -881,7 +951,7 @@ class Note:
                 if n in self.xdirty or n in self.xfresh or n not in old:
                     raw = xopp.update_page(raw, Page("%s/%03d.ink" % (self.dir, n), self.SW, self.SH).strokes, g)
                 out.append(raw)
-            head, tail = (base[0], base[2]) if base else (xopp.HEAD % xopp._esc(self.doc), "</xournal>\n")
+            head, tail = (base[0], base[2]) if base else ((xopp.HEAD % xopp._esc(self.doc)).encode(), b"</xournal>\n")
             xopp.save(path, (head, out, tail))
             os.rename(sd_path(path + ".new"), sd_path(path))
         except (OSError, MemoryError, ValueError) as e:
@@ -890,6 +960,26 @@ class Note:
         self.xdirty = set()
         self.xfresh = set()
         self.save_xstate(list(self.pages))
+
+    def add_looks(self):
+        """色・文字・画像を扱う前の版が読み込んだ文書: .xopp から .ink に足す（Kindle で書いた分はそのまま）"""
+        doc = xopp.load(self.xopp_path())
+        order = self.xstate().get("order", [])
+        if doc is None or len(doc[1]) != len(order):
+            return
+        g = self.geom()
+        for n, raw in zip(order, doc[1]):
+            pg = Page("%s/%03d.ink" % (self.dir, n), self.SW, self.SH)
+            new = xopp.merge(raw, pg.strokes, g)
+            if [st[0] for st in new] != [st[0] for st in pg.strokes]:
+                pg.strokes = new
+                pg.rewrite()
+                remove(pg.jpg())
+        if self.xdirty:  # まだ .xopp に書いていない分は、このあと書く
+            self.xstate()["v"] = 2
+            save_conf(self.conf)
+        else:
+            self.save_xstate(order)
 
     def set_aside(self):
         """いまの .xopp（PC で直されたもの）を、敷いた画像と一緒に「<文書> (別の版)」という別の文書へ移す"""
@@ -911,6 +1001,8 @@ class Note:
         stale = self.stale_pages()
         if not self.xopp_changed():
             self.xdirty = stale
+            if self.xstate() and self.xstate().get("v", 0) < 2:
+                self.add_looks()
             return
         if stale and self.list_pages():  # Kindle の側にも、.xopp に入っていない直しがある
             self.set_aside()
@@ -945,19 +1037,21 @@ class Note:
                     raws[n - 1] = xopp.set_bg(raws[n - 1], xopp.pixmap_tag("%03d.bg.jpg" % n))
             xopp.save(path, (head, raws, tail))
             os.rename(sd_path(path + ".new"), sd_path(path))
+        used = set()
         for n, raw in zip(order, raws):
             pg = Page("%s/%03d.ink" % (self.dir, n), 0, 0)
             pg.sw, pg.sh = self.SW, self.SH
-            looks = len(xopp.STYLES)
             pg.strokes = xopp.strokes(raw, g)
-            if len(xopp.STYLES) > looks:
-                save_styles()  # .ink より先に残す
+            used |= xopp.items_used(pg.strokes)
             pg.rewrite()
             remove(pg.jpg())  # 画像は開いたときに描き直す
         for n in have:
             if n not in order:
                 remove("%s/%03d.ink" % (self.dir, n))
                 remove("%s/%03d.jpg" % (self.dir, n))
+        for n in os.listdir(sd_path(self.dir)):  # どのページにも無くなった画像
+            if n.startswith("img-") and n[4:-4] not in used:
+                remove(self.dir + "/" + n)
         self.save_xstate(order)
         print("inknote: imported", path, len(raws), "pages")
 
@@ -1000,19 +1094,74 @@ class Note:
                     y += 4
                 x += step
 
+    def draw_st(self, st, mode, quick=False):
+        """線・文字・画像を 1 つ描く。描いた範囲 (x, y, w, h) を返す。quick なら、覚えていない大きさの画像は枠だけにする"""
+        col, pts = st
+        look = xopp.look_of(col)
+        if look is None or not INK2:
+            if look and look[0] != "stroke":
+                return (0, 0, 0, 0)
+            return _lcd.ink(pts, ink_color(col), mode)
+        kind, a, body = look
+        if kind == "stroke":
+            lum, al = xopp.shade(a.get("color", ""))
+            marker = a.get("tool") == "highlighter"
+            try:
+                fill = min(255, max(0, int(a.get("fill", 0))))
+            except ValueError:
+                fill = 0
+            if marker:
+                lum, al = lum + (255 - lum) * (255 - al) // 255, 255
+            return _lcd.ink2(pts, 255 if col & C_WHITE else scale_shade(lum, marker), mode, al, fill, marker)
+        x0, y0, x1, y1 = xopp.item_box(pts)
+        if kind == "text":
+            px = xopp.text_px(body, pts)
+            k = (col >> 16, y1 - y0, 0)
+        else:
+            k = (col >> 16, x1 - x0, y1 - y0)
+        key = self.item_keys.setdefault(k, len(self.item_keys) + 1)
+        al = 255
+        ok = _lcd.item_has(key)
+        if kind == "text":
+            lum, al = xopp.shade(a.get("color", ""))
+            if not ok:
+                halo = -1 if a.get("m5halo") != "1" else 0 if lum >= 250 else 255
+                ok = _lcd.item_text(key, body, px, *(xopp.font_kind(a.get("font", "")) + (255 if lum >= 250 else scale_shade(lum), halo)))
+        else:
+            try:
+                al = min(255, max(0, int(a.get("m5alpha", 255))))
+            except ValueError:
+                pass
+            if not ok and not quick and key not in self.item_bad:
+                try:
+                    data = get_blob(body)
+                    ok = bool(data) and _lcd.item_img(key, data, x1 - x0, y1 - y0)
+                except (OSError, MemoryError) as e:
+                    print("inknote: image", repr(e))
+                if not ok:
+                    self.item_bad.add(key)
+        if ok:
+            return _lcd.item_draw(key, x0, y0, al, mode)
+        r4 = max(4, int(self.dpmm * 0.6))
+        return _lcd.ink(array("h", [x0, y0, r4, x1, y0, r4, x1, y1, r4, x0, y1, r4, x0, y0, r4]), BLACK, mode)
+
     def repaint(self, x0, y0, x1, y1, mode=3):
         """紙の (x0, y0)-(x1, y1) を描き直す（線を消した・戻したとき）。"""
         x0, y0 = max(0, x0), max(self.top, y0)
         x1, y1 = min(self.SW - 1, x1), min(self.SH - 1, y1)
         if x0 > x1 or y0 > y1:
             return
+        if INK2:
+            _lcd.ink_clip(x0, y0, x1 - x0 + 1, y1 - y0 + 1)  # 外にはみ出して描くと、上にあるものを隠してしまう
         if not (self.has_bg and _lcd.snap_restore(x0, y0, x1 - x0 + 1, y1 - y0 + 1, mode, 1)):
             _lcd.ink_fill(x0, y0, x1 - x0 + 1, y1 - y0 + 1, WHITE, mode)
             self.paper_lines(x0, y0, x1, y1)
         for col, pts in self.page.strokes:
             bx0, by0, bx1, by1 = bbox(pts)
             if bx1 >= x0 and bx0 <= x1 and by1 >= y0 and by0 <= y1:
-                _lcd.ink(pts, ink_color(col), mode)
+                self.draw_st((col, pts), mode)
+        if INK2:
+            _lcd.ink_clip()
         # 線は紙の外（上の帯）へもはみ出して描くので、帯を描き直す
         if y0 < self.top + 40:
             self.draw_bar()
@@ -1071,8 +1220,8 @@ class Note:
             self.has_bg = self.draw_bg()
             if not self.has_bg:
                 self.paper_lines(0, self.top, self.SW - 1, self.SH - 1)
-            for col, pts in self.page.strokes:
-                _lcd.ink(pts, ink_color(col), 1)
+            for st in self.page.strokes:
+                self.draw_st(st, 1)
             self.draw_bar()
         finally:
             lcd._depth -= 1
@@ -1095,7 +1244,7 @@ class Note:
             return False
         try:
             with open(path, "rb") as f:
-                data = f.read()
+                data = xopp.read_all(f)
             _w, _h, ow, oh = _lcd.jpg_load(BG_KEY, data, self.SW, self.SH - self.top)
             del data
             x, y, w, h = self.bg_rect(ow, oh)
@@ -1123,7 +1272,7 @@ class Note:
         """(x, y) に触れた線を、白で塗って消す（離したときに消した所を描き直す）。"""
         rr = r4 // 4
         for i, (col, pts) in enumerate(self.page.strokes):
-            if i in hits or is_locked(col):
+            if i in hits or is_locked(col) or xopp.is_item(col):  # 文字と画像は、選択してから消す
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if x < bx0 - rr or x > bx1 + rr or y < by0 - rr or y > by1 + rr:
@@ -1168,6 +1317,7 @@ class Note:
             for i, col in data:
                 self.page.strokes[i] = (col, self.page.strokes[i][1])
             self.page.rewrite()
+            self.repaint_strokes([self.page.strokes[i] for i, _c in data])
             return
         if kind == "edit":
             old = []
@@ -1193,6 +1343,10 @@ class Note:
     #
     # 描いている間は、始めたときのスプライトの控え（_lcd.snap_save）から前の下書きの範囲を戻し、新しい下書きを描いて
     # A2 で出す（間引いて 70 ms おき）。離したら確定して、線と同じくページに足す（図形は太さが一定の折れ線）。
+
+    def set_color(self, i):
+        self.color_i = i if INK2 and 0 <= i < len(COLORS) else 0
+        self.col = xopp.pen_col(COLORS[self.color_i][1])
 
     def tool_label(self):
         for k, short, _name in TOOLS:
@@ -1243,11 +1397,11 @@ class Note:
             out.append(a)
         return out
 
-    def draw_preview(self, arrays):
+    def draw_preview(self, arrays, col=0):
         """前の下書きを戻し、新しい下書きを描く。描いた範囲を返す。"""
         box = None
         for a in arrays:
-            b = _lcd.ink(a, BLACK, 4)
+            b = self.draw_st(a if isinstance(a, tuple) else (col, a), 4, True)
             if b[2] and b[3]:
                 box = b if box is None else (min(box[0], b[0]), min(box[1], b[1]),
                                              max(box[0] + box[2], b[0] + b[2]) - min(box[0], b[0]),
@@ -1290,7 +1444,7 @@ class Note:
         sh["t"] = now
         self.undo_preview(sh["box"])
         sh["box"] = self.draw_preview(self.lines_to_arrays(
-            self.shape_lines(sh["tool"], sh["x0"], sh["y0"], sh["x1"], sh["y1"])))
+            self.shape_lines(sh["tool"], sh["x0"], sh["y0"], sh["x1"], sh["y1"])), self.col)
 
     def shape_end(self):
         sh, self.shape = self.shape, None
@@ -1310,8 +1464,8 @@ class Note:
     def commit_arrays(self, arrays):
         sts = []
         for a in arrays:
-            _lcd.ink(a, BLACK, 3)
-            st = (0, a)
+            st = (self.col, a)
+            self.draw_st(st, 3)
             self.page.append(st)
             sts.append(st)
         if sts:
@@ -1333,7 +1487,7 @@ class Note:
         self.undo_preview(self.poly_box)
         lines = [self.poly] if len(self.poly) > 1 else [[self.poly[0]]]
         arrays = self.lines_to_arrays(lines)
-        self.poly_box = self.draw_preview(arrays)
+        self.poly_box = self.draw_preview(arrays, self.col)
         # 最初の頂点に小さな丸（閉じる所の目印）
         fx, fy = self.poly[0]
         mark = self.lines_to_arrays([_circle_pts(fx, fy, 4 * self.dpmm, 4 * self.dpmm, 24)])
@@ -1450,10 +1604,22 @@ class Note:
         """(x, y) にある線の番号（上に描いたものから）。無ければ None。"""
         rr = int(2.5 * self.dpmm)
         for i in range(len(self.page.strokes) - 1, -1, -1):
-            pts = self.page.strokes[i][1]
+            col, pts = self.page.strokes[i]
+            if xopp.is_item(col):
+                continue
             bx0, by0, bx1, by1 = bbox(pts)
             if bx0 - rr <= x <= bx1 + rr and by0 - rr <= y <= by1 + rr and stroke_hit(pts, x, y, rr):
                 return i
+        return None
+
+    def item_pick(self, x, y):
+        """(x, y) が枠の中にある、文字か画像の番号（上にあるものから）。無ければ None"""
+        for i in range(len(self.page.strokes) - 1, -1, -1):
+            col, pts = self.page.strokes[i]
+            if xopp.is_item(col):
+                x0, y0, x1, y1 = xopp.item_box(pts)
+                if x0 <= x <= x1 and y0 <= y <= y1:
+                    return i
         return None
 
     def sel_begin(self, x, y):
@@ -1535,6 +1701,27 @@ class Note:
                 out[k + 2] = max(2, min(32000, int(pts[k + 2] * sc)))
         return out
 
+    def xform_st(self, st, xf):
+        """線・文字・画像 1 つを動かす。文字と画像は回せないので、真ん中の位置だけを回す"""
+        col, pts = st
+        if not xopp.is_item(col):
+            return col, self.xform_pts(pts, xf)
+        import math
+
+        cx, cy, sc, ang, dx, dy = xf
+        x0, y0, x1, y1 = xopp.item_box(pts)
+        mx, my = ((x0 + x1) / 2 - cx) * sc, ((y0 + y1) / 2 - cy) * sc
+        ca, sa = math.cos(ang), math.sin(ang)
+        w, h = max(4, round((x1 - x0) * sc)), max(4, round((y1 - y0) * sc))
+        if ang == 0 and sc == 1.0:
+            nx, ny = x0 + int(dx), y0 + int(dy)
+        else:
+            nx, ny = round(cx + mx * ca - my * sa + dx - w / 2), round(cy + mx * sa + my * ca + dy - h / 2)
+        nx = max(-w + 8, min(self.SW - 8, nx))  # 全部は紙の外に出さない
+        ny = max(self.top - h + 8, min(self.SH - 8, ny))
+        r4 = max(4, min(32000, int(pts[2] * sc)))
+        return col, array("h", [nx, ny, r4, nx + w, ny, r4, nx + w, ny + h, r4, nx, ny + h, r4])
+
     def sel_move(self, x, y):
         d = self.drag
         if not d or d["mode"] == "picked":
@@ -1555,7 +1742,11 @@ class Note:
         d["t"] = now
         xf = self.sel_xform(d)
         self.undo_preview(d["box"])
-        d["box"] = self.draw_preview([self.xform_pts(pts, xf) for _c, pts in d["old"]])
+        if INK2:
+            _lcd.ink_clip(0, self.top, self.SW, self.SH - self.top)
+        d["box"] = self.draw_preview([self.xform_st(st, xf) for st in d["old"]])
+        if INK2:
+            _lcd.ink_clip()
         self.flush()
 
     def sel_end(self):
@@ -1574,17 +1765,20 @@ class Note:
                     if n and inside * 10 >= n * 6:
                         idx.append(i)
             self.flush()
+            xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+            if not idx and max(max(xs) - min(xs), max(ys) - min(ys)) < 2.5 * self.dpmm:  # 触っただけ
+                i = self.item_pick(*poly[0])
+                idx = [] if i is None else [i]
             self.sel_show(self.with_groups(idx))
             return
         xf = self.sel_xform(d)
         self.undo_preview(d["box"])
         _lcd.snap_free()
         changed = []
-        for i, (col, pts) in zip(self.sel["idx"], d["old"]):
-            new = self.xform_pts(pts, xf)
-            changed.append((i, pts))
-            self.page.strokes[i] = (col, new)
-            _lcd.ink(new, ink_color(col), 3)
+        for i, st in zip(self.sel["idx"], d["old"]):
+            changed.append((i, st[1]))
+            self.page.strokes[i] = self.xform_st(st, xf)
+        self.repaint(*(self.sel_bbox_of([self.page.strokes[i] for i in self.sel["idx"]]) + (3,)))  # 重なりの順に描き直す
         if xf[2:] != (1.0, 0.0, 0, 0):
             self.page.rewrite()
             self.undo.append(("edit", changed))
@@ -1644,6 +1838,8 @@ class Note:
         if len(idx) > 1 or grouped:
             items.append(("ungroup", "グループを解く") if grouped else ("group", "グループにする"))
         items.append(("unlock", "ロックを解く") if locked else ("lock", "ロックする（選ぶだけにする）"))
+        if INK2 and not locked:
+            items.append(("color", "色を変える"))
         items.append(("copy", "コピー"))
         if not locked:
             items.append(("cut", "切り取り"))
@@ -1668,6 +1864,14 @@ class Note:
         elif key == "unlock":
             self.sel = {"idx": idx}
             self.set_cols(lambda c: c & ~C_LOCK)
+        elif key == "color":
+            c = self.pick_menu([(v, k) for k, v in COLORS])
+            self.draw_all()
+            if c:
+                fills = all((xopp.look_of(k) or (0, {}))[1].get("m5role") == "fill" for k in cols)
+                self.sel = {"idx": idx}
+                self.set_cols(lambda k: xopp.recolor(k, c, fills))
+                self.repaint_strokes([self.page.strokes[i] for i in idx])
         elif key == "copy":
             self.clip_put(idx)
             self.sel_show(idx)
@@ -1714,6 +1918,15 @@ class Note:
             for st in sts:
                 f.write(Page._rec(st))
         os.rename(sd_path(CLIP + ".new"), sd_path(CLIP))
+        mkdirs(CLIP_IMG)
+        used = xopp.items_used(sts)
+        for n in os.listdir(sd_path(CLIP_IMG)):
+            if n[4:-4] not in used:
+                remove(CLIP_IMG + "/" + n)
+        for n in used:
+            src = blob_path(n)
+            if src and not src.startswith(CLIP_IMG):
+                copy_file(src, "%s/img-%s.bin" % (CLIP_IMG, n))
         with open(CLIP_META, "w") as f:
             json.dump({"src": self.page.path, "n": len(sts)}, f)
         self.paste_n = 0
@@ -1737,6 +1950,10 @@ class Note:
             src = None
         self.paste_n = getattr(self, "paste_n", 0) + (1 if src == self.page.path else 0)
         off = int(5 * self.dpmm) * self.paste_n
+        for n in xopp.items_used(clip.strokes):
+            src = blob_path(n)
+            if src and src.startswith(CLIP_IMG):
+                copy_file(src, "%s/img-%s.bin" % (self.dir, n))
         base = max([grp(c) for c, _p in self.page.strokes] + [0])
         remap = {}
         sts = []
@@ -1745,11 +1962,11 @@ class Note:
             if g:
                 remap.setdefault(g, base + 1 + len(remap))
                 g = remap[g]
-            new = self.xform_pts(pts, (0, 0, 1.0, 0.0, off, off)) if off else pts
+            new = self.xform_st((col, pts), (0, 0, 1.0, 0.0, off, off))[1] if off else pts
             st = ((col & (C_WHITE | C_LOOK)) | (g << 4), new)
             self.page.append(st)
             sts.append(st)
-            _lcd.ink(new, ink_color(st[0]), 3)
+            self.draw_st(st, 3)
         self.undo.append(("add", sts))
         self.flush()
         n = len(self.page.strokes)
@@ -1765,8 +1982,8 @@ class Note:
         x0, w = 24, self.W - 48
         y0 = self.BAR + 12
         cw, ch = (w - 24) // len(TOOLS), 72
-        rows_y = [y0 + 44, y0 + 44 + ch + 56, y0 + 44 + (ch + 56) * 2]
-        h = rows_y[2] + ch + 20 - y0
+        rows_y = [y0 + 44 + (ch + 56) * i for i in range(4 if INK2 else 3)]
+        h = rows_y[-1] + ch + 20 - y0
         sw = (w - 24) // len(STAMPS)
         while True:
             lcd.startWrite()
@@ -1777,6 +1994,8 @@ class Note:
             lcd.drawString("道具", x0 + 16, y0 + 10)
             lcd.drawString("太さ", x0 + 16, rows_y[1] - 34)
             lcd.drawString("スタンプ", x0 + 16, rows_y[2] - 34)
+            if INK2:
+                lcd.drawString("色（Kindle では濃さで見せます）", x0 + 16, rows_y[3] - 34)
             cells = []
 
             def cell(cx, cy, cwid, label, key, on):
@@ -1795,6 +2014,10 @@ class Note:
                 cell(x0 + 12 + i * ww, rows_y[1], ww, name, ("width", i), i == self.width_i)
             for i in range(len(STAMPS)):
                 cell(x0 + 12 + i * sw, rows_y[2], sw, "", ("stamp", i), i == self.stamp_i and self.tool == "stamp")
+            if INK2:
+                cc = (w - 24) // len(COLORS)
+                for i, (name, _c) in enumerate(COLORS):
+                    cell(x0 + 12 + i * cc, rows_y[3], cc, name, ("color", i), i == self.color_i)
             lcd.setTextColor(BLACK, WHITE)
             lcd._depth -= 1
             # スタンプの絵は、画面のドットで描く（白黒反転のセルには白で）
@@ -1828,13 +2051,15 @@ class Note:
                 self.eraser = False
             elif kind == "width":
                 self.width_i = v
+            elif kind == "color":
+                self.set_color(v)
             else:
                 self.stamp_i = v
                 self.tool = "stamp"
                 self.eraser = False
-            self.conf.update(tool=self.tool, width=self.width_i, stamp=self.stamp_i)
+            self.conf.update(tool=self.tool, width=self.width_i, stamp=self.stamp_i, color=self.color_i)
             save_conf(self.conf)
-            if kind != "width":
+            if kind not in ("width", "color"):
                 break
         self.draw_all()
 
@@ -2229,9 +2454,9 @@ class Note:
             dx, dy = x - pts[n - 3], y - pts[n - 2]
             if dx * dx + dy * dy < 4:  # 1 ドット程度しか動いていなければ足さない（点が増えすぎないように）
                 return
-            _lcd.ink(array("h", [pts[n - 3], pts[n - 2], pts[n - 1], x, y, r4]), BLACK, 4)
+            self.draw_st((self.col, array("h", [pts[n - 3], pts[n - 2], pts[n - 1], x, y, r4])), 4)
         else:
-            _lcd.ink(array("h", [x, y, r4]), BLACK, 4)
+            self.draw_st((self.col, array("h", [x, y, r4])), 4)
         pts.extend((x, y, r4))
 
     def end_stroke(self, stroke):
@@ -2242,7 +2467,7 @@ class Note:
             self.finish_erase(stroke[3])
             return
         if len(stroke[1]) >= 3:
-            st = (0, stroke[1])
+            st = (self.col, stroke[1])
             self.page.append(st)
             self.undo.append(("add", st))
 
