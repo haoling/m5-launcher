@@ -291,6 +291,19 @@ def new_page(geom, title, kind, bg=None):
         NS, _f(w), _f(h), _f(w), _f(h), _esc(title))).encode()] + _paper(w, h, kind, bg) + [b"</svg>\n"])
 
 
+def only_known(raw, geom):
+    """知らない要素を除いたページ（次のページへ写すとき。題名・紙・丸文字の字体と、読める線・文字・画像・部品だけにする）"""
+    known = set(a for _st, a, _e in _scan(raw, geom)[1])
+    out = []
+    at = 0
+    for name, a, te, _z, e in _elements(raw, _root(raw)[1]):
+        role = b'ink:role="paper"' if name == "g" else b'ink:role="font"'
+        if not (a in known or name == "title" or name in ("g", "style") and raw.find(role, a, te) >= 0):
+            out.append(raw[at:a])
+            at = e
+    return b"".join(out + [raw[at:]])
+
+
 def set_paper(raw, kind, bg=None):
     _a, e, w, h = _root(raw)
     p = _paper_el(raw)

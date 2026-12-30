@@ -1987,15 +1987,16 @@ class Note:
 
     # --- 部品（触ると動くもの。parts.py）
 
-    def parts_all(self):
-        """このページの、動かせる部品 [(グループの番号, 動きのある番号, parts.load の結果), ...]"""
+    def parts_all(self, sts=None):
+        """線の並び sts（無ければこのページ）の、動かせる部品 [(グループの番号, 動きのある番号, parts.load の結果), ...]"""
+        sts = self.page.strokes if sts is None else sts
         out = {}
-        for i, (col, _p) in enumerate(self.page.strokes):
+        for i, (col, _p) in enumerate(sts):
             if inksvg.is_part(col):
                 p = parts.load(inksvg.part_json(col))
                 if p:
                     out[grp(col)] = (grp(col), i, p)
-        live = set(grp(c) for c, _p in self.page.strokes if not inksvg.is_part(c)) if out else ()
+        live = set(grp(c) for c, _p in sts if not inksvg.is_part(c)) if out else ()
         return [out[g] for g in sorted(out) if g in live]
 
     def part_at(self, x, y):
@@ -2019,15 +2020,12 @@ class Note:
             v = []
         return v if len(v) == 5 else time.localtime()[:5]
 
-    def parts_refresh(self):
-        """部品の値から、見せる・隠すと文字を計算し直す"""
-        ps = self.parts_all()
-        if not ps:
-            return
-        old = self.page.strokes
+    def refreshed(self, old, now):
+        """部品の値から、見せる・隠すと文字を計算し直した線の並び"""
+        ps = self.parts_all(old)
         new = list(old)
-        view = {p[0]: v for p, v in zip(ps, parts.views([p[2] for p in ps], self.now)) if v}
-        for i, (col, pts) in enumerate(old):
+        view = {p[0]: v for p, v in zip(ps, parts.views([p[2] for p in ps], now)) if v}
+        for i, (col, pts) in enumerate(old if view else ()):
             v = view.get(grp(col))
             k = v and inksvg.el_id(col)
             if not k:
@@ -2038,10 +2036,25 @@ class Note:
                 col, pts = inksvg.with_text((col, pts), v[1][k])
             if (col, pts) != old[i]:
                 new[i] = (col, pts)
+        return new
+
+    def with_vars(self, sts, p, v):
+        """部品 p（parts_all のもの）の値を v にする（sts を書き換える）"""
+        col, pts = sts[p[1]]
+        sts[p[1]] = (inksvg.with_json(col, parts.set_vars(inksvg.part_json(col), p[2]["vars"], v)), pts)
+
+    def set_strokes(self, new):
+        """線の並びを new にし、変わった所を描き直す。変わったら True"""
+        old = self.page.strokes
+        if new == old:
+            return False
         self.page.strokes = new
-        if new != old:
-            self.page.rewrite()
-            self.repaint_changed(old)
+        self.page.rewrite()
+        self.repaint_changed(old)
+        return True
+
+    def parts_refresh(self):
+        self.set_strokes(self.refreshed(self.page.strokes, self.now))
 
     def repaint_changed(self, old):
         """old から変わったものの所を描き直す"""
@@ -2059,29 +2072,80 @@ class Note:
         self.sel_clear()
         ps = self.parts_all()
         k = [p[0] for p in ps].index(g)
-        _g, i, p = ps[k]
         self.asked = False
+        at = []
+
+        def now():
+            at[:] = at or [self.now()]  # 触っている間は同じ時刻にする
+            return at[0]
+
+        old = self.page.strokes
+        new = after = None
         try:
-            v = parts.tap([q[2] for q in ps], k, self, self.now)
+            r = parts.tap([p[2] for p in ps], k, self, now)
+            if r:
+                new = list(old)
+                self.with_vars(new, ps[k], r[0])
+                new = self.refreshed(new, now)
+                if r[1]:
+                    after = self.next_strokes(new, now)
         except parts.Bad as e:
             print("inknote: part", e)
             self.message("この部品は動かせませんでした。")
             self.asked = True
-            v = None
+            new = None
         if self.asked:
             self.draw_all()  # 聞いた箱を消す
-        if v is None:
+        if new is None:
             return
-        old = self.page.strokes
-        self.page.strokes = list(old)
-        col, pts = old[i]
-        col = inksvg.with_json(col, parts.set_vars(inksvg.part_json(col), p["vars"], v))
-        if col != old[i][0]:
-            self.page.strokes[i] = (col, pts)
-            self.page.rewrite()
-        self.parts_refresh()
-        if self.page.strokes != old:
+        if self.set_strokes(new):
             self.undo.append(("all", old))
+        if after is not None:
+            self.add_next(after)
+
+    def next_strokes(self, sts, now):
+        """次のページの線の並び。写すのは部品とロックしたものだけで、部品は next を動かした後の値にする"""
+        if self.single:
+            raise parts.Bad("1 ページだけ開いている")
+        ps = self.parts_all(sts)
+        vs = parts.next_vars([p[2] for p in ps], now)
+        new = list(sts)
+        for p, v in zip(ps, vs):
+            self.with_vars(new, p, v)
+        gs = set(grp(c) for c, _p in sts if inksvg.is_part(c))
+        return self.refreshed([st for st in new if is_locked(st[0]) or grp(st[0]) in gs], now)
+
+    def add_next(self, sts):
+        """すぐ後ろに、大きさ・紙・敷いた画像が同じで、線が sts のページを足して開く"""
+        name = self.pages[self.cur]
+        new = "%03d" % (page_key(name)[0] + 1) if self.cur == len(self.pages) - 1 else after(name, self.pages)
+        self.leave_page()  # いまのページの SVG を書く。それを元にする
+        g = self.geom()
+        raw = inksvg.load(self.file(name, "svg"))
+        try:
+            pg = Page(self.file(new, "ink"), self.SW, self.SH)
+            pg.strokes = sts
+            pg.rewrite()
+            if exists(self.file(name, "bg.jpg")):
+                copy_file(self.file(name, "bg.jpg"), self.file(new, "bg.jpg"))
+            self.info[new] = {"paper": self.page_paper()}
+            if raw is not None:
+                path = self.file(new, "svg")
+                inksvg.save(path, inksvg.update_page(inksvg.only_known(raw, g), sts, g))
+                os.rename(sd_path(path + ".new"), sd_path(path))
+                self.set_info(new, inksvg.load(path), sts)
+            else:
+                self.xdirty.add(new)
+            self.save_info()
+        except (OSError, MemoryError, ValueError) as e:
+            print("inknote: next page", repr(e))
+            self.drop_page(new)
+            self.message("次のページを作れませんでした。")
+            self.draw_all()
+            return
+        raw = None
+        self.pages.insert(self.cur + 1, new)
+        self.open_page(self.cur + 1)
 
     def box(self, text, rows, now=None):
         """文と、ボタンの並び rows（[[(名前, 鍵), ...], ...]）の箱を出し、押したボタンの鍵を返す（箱の外は、待ち続ける）"""

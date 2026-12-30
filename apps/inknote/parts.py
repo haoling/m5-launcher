@@ -75,6 +75,7 @@ class Machine:
 
     def __init__(self, parts, now):
         self.parts, self.now, self.steps = parts, now, 0
+        self.page = False  # 次のページを作るか
 
     def tick(self):
         self.steps += 1
@@ -146,14 +147,16 @@ class Machine:
                 vars[a] = self.ev(b, vars)
             elif op == "if":
                 self.run(b if truthy(self.ev(a, vars)) else c, vars, ui)
-            elif op == "confirm":
+            elif op == "confirm" and ui:
                 if not ui.confirm(show(self.ev(a, vars))):
                     raise Stop()
-            elif op == "ask":
+            elif op == "ask" and ui:
                 v = ui.ask(show(self.ev(b, vars)), to_num(_own(vars, a)))
                 if v is None:
                     raise Stop()
                 vars[a] = to_num(v)
+            elif op == "page" and ui:
+                self.page = True
             else:
                 raise Bad("知らない命令: %s" % op)
 
@@ -204,15 +207,26 @@ def _lines(s):
 
 
 def tap(parts, i, ui, now):
-    """部品 i を触ったあとの vars。何も起きない・やめたときは None。動かせなければ Bad"""
+    """部品 i を触ったあとの (vars, 次のページを作るか)。何も起きない・やめたときは None。動かせなければ Bad"""
     p = parts[i]
     if not p.get("tap"):
         return None
-    v = dict(p["vars"])
+    m = Machine(parts, now)
     try:
-        Machine(parts, now).run(p["tap"], v, ui)
+        return _run(m, p["tap"], p["vars"], ui), m.page
     except Stop:
         return None
+
+
+def next_vars(parts, now):
+    """次のページへ写したあとの、部品ごとの vars。sum は、どの部品でも元のページの値を読む。動かせなければ Bad"""
+    return [_run(Machine(parts, now), p.get("next"), p["vars"], None) for p in parts]
+
+
+def _run(m, cmds, vars, ui):
+    v = dict(vars)
+    try:
+        m.run(cmds, v, ui)
     except (AttributeError, TypeError, ValueError, RuntimeError) as e:
         raise Bad(repr(e))
     return v
