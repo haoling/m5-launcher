@@ -1,7 +1,11 @@
 # 手書きノートの .xopp を Google ドライブと同期する（Steam のクラウドセーブのように、始めるときに取り込み、終わるときに送る）
 #
-# 相手は、はおりんの Google アカウントで動く Apps Script（web/inknote-drive.gs。list・get・put だけ）。設定は
-# /sd/config/inkcloud.json（{"url", "key"}）。無ければ同期しない。
+# 相手は、Google ドライブの前に立つ中継（はおりんの n8n のワークフロー「手書きノート ↔ Google ドライブ」）。設定は
+# /sd/config/inkcloud.json（{"url", "key"}）。無ければ同期しない。{"key", "op", …} を JSON で POST し、JSON が返る:
+#   list → {"files": {場所: {"v": 版, "id": 番号}}}（「手書きノート」フォルダの直下と 1 段下の .xopp・.jpg）
+#   get {"path"} → {"v", "data": base64}
+#   put {"path", "base", "data"} → {"v"}。ドライブの版が base（新しいファイルは ""、"*" は何でも）と違えば、書かずに {"conflict": 版}
+#   だめなとき → {"error": わけ}（鍵が違えば "key"）
 #
 # 控え /sd/config/inkcloud-state.json の "docs" に、文書ごとに最後にそろったときの様子を残す:
 #   path = ドライブの「手書きノート」フォルダの中の場所、id = ドライブのファイルの番号（名前を変えても同じ）
@@ -50,11 +54,6 @@ class Cloud:
         try:
             r = requests.post(self.conf["url"], json=q, timeout=90)
             try:
-                # Apps Script は、結果の置き場所へ移るよう返してくる（そこは GET で読む）
-                if r.status_code in (301, 302, 303):
-                    to = r.headers.get("location")
-                    r.close()
-                    r = requests.get(to, timeout=90)
                 if r.status_code != 200:
                     raise CloudError("Google ドライブの中継のエラー（%d）" % r.status_code)
                 d = r.json()
@@ -62,7 +61,7 @@ class Cloud:
                 r.close()
         except OSError:
             raise CloudError("Google ドライブにつながりません")
-        except ValueError:  # 設定やログインの画面（HTML）が返ってきた
+        except ValueError:  # JSON でないもの（ログインの画面など）が返ってきた
             raise CloudError("Google ドライブの中継の設定を確かめてください")
         if d.get("error") == "key":
             raise CloudError("Google ドライブの中継の鍵が違います")
