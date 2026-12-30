@@ -256,7 +256,8 @@ def _scan(raw, geom):
         n = len(nums) // 2
         if n == 0 or not ws:
             continue
-        if a.get("color", "").lower() in _WHITES:
+        color = a.get("color", "").lower()
+        if color in _WHITES or color[:7] == "#ffffff":  # 最後の 2 桁は透明度。半分透けた白も白
             col |= 1
         col |= _style_id(a) << 16
         per = ws[1:] or ws
