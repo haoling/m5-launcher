@@ -47,6 +47,7 @@ CONF = "/sd/config/inknote.json"
 # （"INK1"、int16 のスプライトの幅・高さ、線の並び）。inkclip.json に {"src": 切り取った・写したページ, "n": 線の数}
 CLIP = "/sd/config/inkclip.ink"
 CLIP_META = "/sd/config/inkclip.json"
+STYLES = "/sd/config/inkstyles.json"  # PC で付けた線の見た目（色・塗りなど）の表（xopp.STYLES）
 SIM = os.getenv("M5K_SIM") == "1"
 BG_KEY = 77  # 敷く画像を展開しておく番号（_lcd.jpg_load の key）
 
@@ -115,6 +116,21 @@ def save_conf(c):
     except (OSError, AttributeError):
         with open(CONF, "w") as f:
             json.dump(c, f)
+
+
+def load_styles():
+    """xopp.STYLES を読む（番号は .ink に残っているので、順番を変えない）"""
+    try:
+        with open(STYLES) as f:
+            xopp.STYLES[:] = json.load(f)
+    except (OSError, ValueError):
+        pass
+
+
+def save_styles():
+    with open(STYLES + ".new", "w") as f:
+        json.dump(xopp.STYLES, f)
+    os.rename(sd_path(STYLES + ".new"), sd_path(STYLES))
 
 
 def sd_path(p):
@@ -399,7 +415,9 @@ class Pen:
 
 
 class Page:
-    """1 ページの線。線は (色, array('h') の x, y, r4 の並び)。座標はスプライトのドット（geom の SW, SH）。"""
+    """1 ページの線。線は (色, array('h') の x, y, r4 の並び)。座標はスプライトのドット（geom の SW, SH）。
+
+    色の 16 ビットより上は、PC で付けた見た目の番号（xopp.STYLES）。ファイルでは、線の前に点の数が 0 の記録（番号, 0）を置く。"""
 
     def __init__(self, path, sw, sh):
         self.path = path
@@ -420,7 +438,7 @@ class Page:
         head = array("h", data[4:8])
         fw, fh = head[0], head[1]
         a = array("h", data[8:])
-        i = 0
+        i = look = 0
         sx = self.sw / fw if fw else 1.0
         sy = self.sh / fh if fh else 1.0
         while i + 2 <= len(a):
@@ -429,9 +447,13 @@ class Page:
             i += 2 + n * 3
             if len(pts) != n * 3:
                 break
+            if n == 0:
+                look = max(0, col)
+                continue
             if fw != self.sw or fh != self.sh:
                 pts = array("h", [int(pts[k] * (sx if k % 3 == 0 else sy)) for k in range(len(pts))])
-            self.strokes.append((col, pts))
+            self.strokes.append(((col & 0x7FFF) | (look << 16), pts))
+            look = 0
 
     def _header(self):
         return b"INK1" + bytes(array("h", [self.sw, self.sh]))
@@ -439,7 +461,8 @@ class Page:
     @staticmethod
     def _rec(st):
         col, pts = st
-        return bytes(array("h", [col, len(pts) // 3])) + bytes(pts)
+        rec = bytes(array("h", [col & 0x7FFF, len(pts) // 3])) + bytes(pts)
+        return bytes(array("h", [col >> 16, 0])) + rec if col >> 16 else rec
 
     def append(self, st):
         self.strokes.append(st)
@@ -485,8 +508,9 @@ class Page:
 
 _bb = {}
 
-# 線の「色」の欄（int16）: 下の 1 ビットが色（0 黒・1 白）、2 がロック、16 から上がグループの番号（0 = グループ無し）
-C_WHITE, C_LOCK = 1, 2
+# 線の「色」の欄（int16）: 下の 1 ビットが色（0 黒・1 白）、2 がロック、16 から上がグループの番号（0 = グループ無し）。
+# 読み込んだあとは、その上（C_LOOK）に PC で付けた見た目の番号も持つ
+C_WHITE, C_LOCK, C_GROUP, C_LOOK = 1, 2, 0x7FF0, ~0xFFFF
 
 
 def ink_color(col):
@@ -494,7 +518,7 @@ def ink_color(col):
 
 
 def grp(col):
-    return col >> 4
+    return (col & C_GROUP) >> 4
 
 
 def is_locked(col):
@@ -579,6 +603,7 @@ class Note:
         self.BAR = 64  # 上の帯の高さ（論理座標）
         self.top = int(self.BAR * self.S) + 2  # 紙の上端（スプライトのドット）
         self.conf = load_conf()
+        load_styles()
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
         self.paper = self.conf.get("paper", "lines")
         self.eraser = False
@@ -923,7 +948,10 @@ class Note:
         for n, raw in zip(order, raws):
             pg = Page("%s/%03d.ink" % (self.dir, n), 0, 0)
             pg.sw, pg.sh = self.SW, self.SH
+            looks = len(xopp.STYLES)
             pg.strokes = xopp.strokes(raw, g)
+            if len(xopp.STYLES) > looks:
+                save_styles()  # .ink より先に残す
             pg.rewrite()
             remove(pg.jpg())  # 画像は開いたときに描き直す
         for n in have:
@@ -1630,10 +1658,10 @@ class Note:
         if key == "group":
             gid = 1 + max([grp(c) for c, _p in self.page.strokes] + [0])
             self.sel = {"idx": idx}
-            self.set_cols(lambda c: (c & 15) | (gid << 4))
+            self.set_cols(lambda c: (c & ~C_GROUP) | (gid << 4))
         elif key == "ungroup":
             self.sel = {"idx": idx}
-            self.set_cols(lambda c: c & 15)
+            self.set_cols(lambda c: c & ~C_GROUP)
         elif key == "lock":
             self.sel = {"idx": idx}
             self.set_cols(lambda c: c | C_LOCK)
@@ -1718,7 +1746,7 @@ class Note:
                 remap.setdefault(g, base + 1 + len(remap))
                 g = remap[g]
             new = self.xform_pts(pts, (0, 0, 1.0, 0.0, off, off)) if off else pts
-            st = ((col & C_WHITE) | (g << 4), new)
+            st = ((col & (C_WHITE | C_LOOK)) | (g << 4), new)
             self.page.append(st)
             sts.append(st)
             _lcd.ink(new, ink_color(st[0]), 3)
@@ -2342,7 +2370,7 @@ def _demo_select(self):
     if os.getenv("INKNOTE_DEMO_OPS"):
         idx = self.sel["idx"]
         gid = 1 + max([grp(c) for c, _p in self.page.strokes] + [0])
-        self.set_cols(lambda c: (c & 15) | (gid << 4))
+        self.set_cols(lambda c: (c & ~C_GROUP) | (gid << 4))
         self.sel_clear()
         # グループの 1 つ（星）を触ると、全部選ばれる
         star = (W * 0.1, t + H * 0.8 - 7 * self.dpmm)

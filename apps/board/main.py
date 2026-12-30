@@ -244,6 +244,8 @@ class Board:
             i += 2 + n * 3
             if len(pts) != n * 3:
                 break
+            if n == 0:  # 手書きノートの、線の見た目の記録
+                continue
             if fw != self.SW or fh != self.SH:
                 pts = array("h", [int(pts[k] * (sx if k % 3 != 1 else sy)) for k in range(len(pts))])
             self.strokes.append((nid, col, pts))
@@ -970,6 +972,8 @@ class Board:
             i += 2 + k * 3
             if len(pts) != k * 3:
                 break
+            if k == 0:  # 手書きノートの、線の見た目の記録
+                continue
             if fw != self.SW or fh != self.SH:
                 pts = array("h", [int(pts[j] * (sx if j % 3 != 1 else sy)) for j in range(len(pts))])
             g = col >> 4

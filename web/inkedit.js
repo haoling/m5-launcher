@@ -6,6 +6,7 @@
 // NNN.ink の形（apps/inknote/main.py の Page と同じ）:
 //   "INK1", int16 sw, sh（座標の基準にした Kindle のスプライトの大きさ）、そのあと線ごとに
 //   int16 色と印（下の 1 ビットが色 0 黒・1 白、2 がロック、16 から上がグループの番号。読んだ値のまま書き戻す）, 点の数 n, (x, y, r4) * n（r4 は半径の 4 倍。どれも little endian）
+//   n が 0 の記録は、次の線の見た目の番号（PC で付けた色など）。線と一緒に持って、そのまま書き戻す
 //   座標は sw x sh の画面のドット。紙は上の帯（top = int(64 * sh / 960) + 2）より下
 //
 // 敷く画像の置き方も手書きノートと同じ（bgRect）: 紙の所に縦横比を保って収め、真ん中に置く。
@@ -67,22 +68,24 @@ function parseInk(buf) {
   const dv = new DataView(buf);
   const sw = dv.getInt16(4, true), sh = dv.getInt16(6, true);
   const strokes = [];
-  let o = 8;
+  let o = 8, look = 0;
   while (o + 4 <= u8.length) {
     const col = dv.getInt16(o, true), n = dv.getInt16(o + 2, true);
     o += 4;
     if (o + n * 6 > u8.length) break;
+    if (n === 0) { look = col; continue; }
     const pts = new Int16Array(n * 3);
     for (let i = 0; i < n * 3; i++) pts[i] = dv.getInt16(o + i * 2, true);
     o += n * 6;
-    strokes.push({ col, pts });
+    strokes.push(look ? { col, pts, look } : { col, pts });
+    look = 0;
   }
   return { sw, sh, strokes };
 }
 
 function inkBlob(page) {
   let n = 8;
-  for (const s of page.strokes) n += 4 + s.pts.length * 2;
+  for (const s of page.strokes) n += 4 + s.pts.length * 2 + (s.look ? 4 : 0);
   const buf = new ArrayBuffer(n);
   const dv = new DataView(buf);
   new Uint8Array(buf).set([73, 78, 75, 49], 0); // INK1
@@ -90,6 +93,10 @@ function inkBlob(page) {
   dv.setInt16(6, page.sh, true);
   let o = 8;
   for (const s of page.strokes) {
+    if (s.look) {
+      dv.setInt16(o, s.look, true); // 続く 2 バイト（点の数）は 0 のまま
+      o += 4;
+    }
     dv.setInt16(o, s.col, true);
     dv.setInt16(o + 2, s.pts.length / 3, true);
     o += 4;

@@ -14,11 +14,20 @@
 # - 筆圧: stroke の width に「基本の太さ 点 1 の太さ … 点 n-1 の太さ」（Xournal++ と同じ並び）
 # - 白（消しペン）は color="#ffffffff"。ロック・グループは独自の属性 m5col（.ink の色の欄そのまま）。
 #   Xournal++ で保存し直すと m5col は消える
+# - PC で付けた線の色・塗り・マーカーなど（_KEEP の属性）は「見た目」として STYLES に覚え、線の色の欄の 16 ビットより上に
+#   その番号を持たせる（0 = Kindle のペンの線）。動かす・グループにするなどで線を書き直しても、元の見た目で書く
 # - 敷く画像（NNN.bg.jpg）は background type="pixmap" で、.xopp と同じフォルダのファイルを参照する
 from array import array
 
 PAPER_STYLE = {"lines": "lined", "grid": "graph", "dots": "dotted", "plain": "plain"}
 HEAD = '<?xml version="1.0" standalone="no"?>\n<xournal creator="m5-launcher inknote" fileversion="4">\n<title>%s</title>\n'
+
+
+# 見た目（<stroke> の属性の文字列）の表。番号は 1 から。main.py が /sd/config/inkstyles.json に残す（足すだけで、消さない）
+STYLES = []
+_KEEP = ("tool", "color", "capStyle", "style", "fill", "m5role", "m5halo")
+_WHITES = ("#ffffffff", "#ffffff", "white")
+_BLACKS = ("#000000ff", "#000000", "black", "")
 
 
 class Geom:
@@ -181,6 +190,19 @@ def new_page(geom, bg_tag):
         _f(geom.sw / m), _f((geom.sh - geom.top) / m), bg_tag)
 
 
+def _style_id(a):
+    """<stroke> の属性から、見た目の番号。Kindle のペンで書いた線と同じなら 0"""
+    if (a.get("color", "").lower() in _WHITES + _BLACKS and a.get("tool", "pen") == "pen"
+            and a.get("capStyle", "round") == "round" and not any(k in a for k in _KEEP[3:])):
+        return 0
+    s = "".join([' %s="%s"' % (k, _esc(a[k])) for k in _KEEP if k in a])
+    if s not in STYLES:
+        if len(STYLES) >= 32767:
+            return 0
+        STYLES.append(s)
+    return STYLES.index(s) + 1
+
+
 def _stroke_xml(st, m, top):
     col, pts = st
     n = len(pts) // 3
@@ -192,8 +214,13 @@ def _stroke_xml(st, m, top):
     xy = ["%s %s" % (_f(pts[i * 3] / m), _f((pts[i * 3 + 1] - top) / m)) for i in range(n)]
     if n == 1:  # 点 1 つは Xournal++ が描かないので、同じ点を 2 つにする
         xy = xy * 2
-    return '<stroke tool="pen" color="%s" width="%s" capStyle="round"%s>%s</stroke>\n' % (
-        "#ffffffff" if col & 1 else "#000000ff", w, ' m5col="%d"' % col if col & ~1 else "", " ".join(xy))
+    sid = col >> 16
+    col &= 0xFFFF
+    if 0 < sid <= len(STYLES):
+        look = STYLES[sid - 1]
+    else:
+        look = ' tool="pen" color="%s" capStyle="round"' % ("#ffffffff" if col & 1 else "#000000ff")
+    return '<stroke%s width="%s"%s>%s</stroke>\n' % (look, w, ' m5col="%d"' % col if col & ~1 else "", " ".join(xy))
 
 
 def _scan(raw, geom):
@@ -223,14 +250,15 @@ def _scan(raw, geom):
         try:
             nums = [float(v) for v in raw[te + 1:ce].split()]
             ws = [float(v) for v in a.get("width", "1").split()]
-            col = int(a.get("m5col", 0))
+            col = int(a.get("m5col", 0)) & 0x7FFE
         except ValueError:
             continue
         n = len(nums) // 2
         if n == 0 or not ws:
             continue
-        if "m5col" not in a and a.get("color", "").lower() in ("#ffffffff", "white"):
-            col = 1
+        if a.get("color", "").lower() in _WHITES:
+            col |= 1
+        col |= _style_id(a) << 16
         per = ws[1:] or ws
         pts = array("h", bytes(n * 6))
         for q in range(n):
@@ -246,16 +274,29 @@ def strokes(raw, geom):
 
 def update_page(raw, sts, geom):
     """ページの線を sts に合わせる。同じ線は元の XML（色など）のまま残し、無くなった線を抜き、新しい線を最後のレイヤーに足す"""
-    m, old = _scan(raw, geom)
+    m, old = _scan(raw, geom)  # 照らし合わせには見た目の番号を使わない（番号の無い古い .ink の線も、元の色のまま残す）
+    if len(sts) >= len(old) and all(len(o[0][1]) == len(s[1]) for o, s in zip(old, sts)):
+        # 動かした・グループにしただけなら（足した線は後ろにある）、同じ場所で書き直す。文字や画像との重なりの順が変わらない
+        out = []
+        at = 0
+        for ((col, pts), a, b), st in zip(old, sts):
+            if (col & 0xFFFF, bytes(pts)) != (st[0] & 0xFFFF, bytes(st[1])):
+                out.append(raw[at:a])
+                out.append(_stroke_xml(st, m, geom.top))
+                at = b
+        out.append(raw[at:])
+        raw = "".join(out)
+        sts = sts[len(old):]
+        old = []
     count = {}
     for col, pts in sts:
-        k = (col, bytes(pts))
+        k = (col & 0xFFFF, bytes(pts))
         count[k] = count.get(k, 0) + 1
     out = []
     at = 0
     kept = {}
     for (col, pts), a, b in old:
-        k = (col, bytes(pts))
+        k = (col & 0xFFFF, bytes(pts))
         if count.get(k, 0) > kept.get(k, 0):
             kept[k] = kept.get(k, 0) + 1
             continue
@@ -267,7 +308,7 @@ def update_page(raw, sts, geom):
     for col, pts in sts:
         if not len(pts):
             continue
-        k = (col, bytes(pts))
+        k = (col & 0xFFFF, bytes(pts))
         if kept.get(k, 0) > 0:
             kept[k] -= 1
         else:
