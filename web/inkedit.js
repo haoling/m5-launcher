@@ -251,13 +251,13 @@ async function openDoc(doc) {
   const nums = new Set();
   st.frame = [DEF_W, DEF_H];
   for (const e of items) {
-    const m = /^(\d+)\.(ink|bg\.jpg)$/.exec(e.name);
-    if (m) nums.add(Number(m[1]));
+    const m = /^(\d+(?:-\d+)*)\.(ink|bg\.jpg)$/.exec(e.name);
+    if (m) nums.add(m[1]);
   }
-  st.pages = [...nums].sort((a, b) => a - b);
-  if (!st.pages.length) st.pages = [1];
+  st.pages = [...nums].sort(byPage);
+  if (!st.pages.length) st.pages = ["001"];
   // 座標の基準は、文書のどれかの .ink に合わせる（Kindle の画面の大きさ）
-  const anyInk = items.find((e) => /^\d+\.ink$/.test(e.name));
+  const anyInk = items.find((e) => /^\d+(-\d+)*\.ink$/.test(e.name));
   if (anyInk) {
     const b = await getFile(`${NOTES}/${doc}/${anyInk.name}`);
     const ink = b && parseInk(await b.arrayBuffer());
@@ -266,8 +266,13 @@ async function openDoc(doc) {
   await openPage(0);
 }
 
-const pad3 = (n) => String(n).padStart(3, "0");
-const pagePath = (num, ext) => `${NOTES}/${st.doc}/${pad3(num)}${ext}`;
+// ページの名前（001、間に足したページは 002-1）は、- で分けた数の並びとして比べる
+function byPage(a, b) {
+  const [p, q] = [a, b].map((s) => s.split("-").map(Number));
+  for (let i = 0; i < Math.max(p.length, q.length); i++) if ((p[i] ?? -1) !== (q[i] ?? -1)) return (p[i] ?? -1) - (q[i] ?? -1);
+  return 0;
+}
+const pagePath = (num, ext) => `${NOTES}/${st.doc}/${num}${ext}`;
 
 async function openPage(i) {
   await flushSave();
@@ -317,7 +322,7 @@ function pageCanvas(page) {
 }
 
 async function saveJpg(page) {
-  const path = `${NOTES}/${st.doc}/${pad3(page.num)}.jpg`;
+  const path = `${NOTES}/${st.doc}/${page.num}.jpg`;
   if (!page.strokes.length) {
     await del(path).catch(() => {});
     return;
@@ -483,7 +488,7 @@ async function saveImage() {
   const blob = await new Promise((r) => c.toBlob(r, "image/png"));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `${st.doc}-${pad3(st.page.num)}.png`;
+  a.download = `${st.doc}-${st.page.num}.png`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
@@ -547,7 +552,7 @@ async function start() {
 $("prev").onclick = () => st.cur > 0 && openPage(st.cur - 1);
 $("next").onclick = () => st.cur < st.pages.length - 1 && openPage(st.cur + 1);
 $("addPage").onclick = async () => {
-  st.pages.push((st.pages[st.pages.length - 1] || 0) + 1);
+  st.pages.push(String(parseInt(st.pages[st.pages.length - 1] || "0", 10) + 1).padStart(3, "0"));
   await openPage(st.pages.length - 1);
   status("白紙のページを足しました（書くと保存されます）");
 };

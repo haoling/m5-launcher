@@ -1,18 +1,21 @@
-# 手書きノートの .xopp を Google ドライブと同期する（Steam のクラウドセーブのように、始めるときに取り込み、終わるときに送る）
+# 手書きノートのページ（SVG）を Google ドライブと同期する（Steam のクラウドセーブのように、始めるときに取り込み、終わるときに送る）
 #
 # 相手は中継サーバ（ほかのアプリと同じ /sd/config/relay.json の url と key）。Google ドライブの認証は中継の側が持つ。
 # relay.json が無いか、中継サーバに同期の機能（inksync）が無ければ、同期しない。
 # 依頼は JWT（HS256）で ?jwt= に入れ、鍵そのものは送らない。本文を送るときは、その SHA-256 も JWT に入れる。
 # 期限を確かめられるので、最初に /health の時刻（at）で Kindle の時計とのずれを測って足す。
-#   GET  /ink/list          → {"files": {場所: {"v": 版, "id": 番号}}}（「手書きノート」フォルダの直下と 1 段下の .xopp・.jpg）
-#   GET  /ink/file path     → {"v", "data": base64}
-#   POST /ink/file path・base → {"v"}。ドライブの版が base（新しいファイルは ""、"*" は何でも）と違えば、書かずに {"conflict": 版}
+#   GET  /ink/list               → {"files": {場所: {"v": 版, "id": 番号}}}（「手書きノート」フォルダの中の <文書>/ の .svg・.jpg・.png）
+#   GET  /ink/file path          → {"v", "data": base64}
+#   POST /ink/file path・base    → {"v"}。ドライブの版が base（新しいファイルは ""）と違えば、書かずに {"conflict": 今の版}
+#   POST /ink/trash path・base   → {"trashed": true}。版が違えば何もせずに {"conflict": 今の版}（もう無ければ ""）
 #
-# 控え /sd/config/inkcloud-state.json の "docs" に、文書ごとに最後にそろったときの様子を残す:
-#   path = ドライブの「手書きノート」フォルダの中の場所、id = ドライブのファイルの番号（名前を変えても同じ）
-#   v = ドライブの版、stamp = Kindle の .xopp の [大きさ, 更新時刻]、bg = {敷いた画像: ドライブの版}
-# 両方で直していたら、Kindle の方を「<文書> (別の版)」という別の文書に分け、ドライブの方をもとの文書に取り込む。
-# どちらかで消しても、もう片方は消さない。
+# ドライブには、文書 = フォルダ、ページ = 001.svg、大きい画像 = img-<中身のハッシュ>.jpg（.png）で置く。
+# 控え /sd/config/inkcloud-state.json の "svg" に、文書ごとに path（ドライブのフォルダ）と、ページごとに最後にそろった
+# ときの様子（v・id・Kindle の SVG の [大きさ, 更新時刻]）を残す。比べるのはページごと:
+#   片方だけで直した → もう片方へ写す。両方で直した → Kindle の方を、すぐ後ろのページ（002 なら 002-1）にして、どちらも残す
+#   片方で消した → もう片方が直していなければ、そちらも消す（ドライブはゴミ箱へ）。直していれば残す
+#   文書のページが全部まとめて消えた → Kindle では消さない（フォルダを動かしただけかもしれない）
+#   フォルダの名前が変わった → Kindle の文書の名前も変える。画像は、使われなくなっても消さない
 import binascii
 import hashlib
 import json
@@ -20,7 +23,7 @@ import os
 import time
 
 import requests
-import xopp
+import inksvg
 
 CONF = "/sd/config/relay.json"
 STATE = "/sd/config/inkcloud-state.json"
@@ -58,7 +61,8 @@ class Cloud:
         self.note = note
         self.f = files
         self.conf = load(CONF)
-        self.docs = load(STATE).get("docs") or {}
+        self.docs = load(STATE).get("svg") or {}
+        self.remote = {}  # ドライブにあるファイル
         self.renamed = {}  # sync の中で、PC に合わせて名前を変えた文書 {前: 後}
         self.on = bool(self.conf.get("url") and self.conf.get("key"))
         self.offset = None  # 中継サーバの時計 - Kindle の時計（秒）
@@ -106,154 +110,209 @@ class Cloud:
 
     def save(self):
         with open(STATE + ".new", "w") as f:
-            json.dump({"docs": self.docs}, f)
+            json.dump({"svg": self.docs}, f)
         os.rename(self.f.sd_path(STATE + ".new"), self.f.sd_path(STATE))
 
-    # --- 1 つの文書
+    # --- ファイル
 
-    def local(self, doc):
-        return "%s/%s/%s.xopp" % (self.f.NOTES, doc, doc)
+    def path(self, doc, name):
+        return "%s/%s/%s" % (self.f.NOTES, doc, name)
 
-    def stamp(self, doc):
-        try:
-            st = os.stat(self.f.sd_path(self.local(doc)))
-            return [st[6], st[8]]
-        except OSError:
-            return None
+    def stamp(self, doc, name):
+        return self.f.stamp_of(self.path(doc, name + ".svg"))
 
-    def changed(self, doc):
-        now, last = self.stamp(doc), (self.docs.get(doc) or {}).get("stamp")
-        return now is not None and (not last or now[0] != last[0] or abs(now[1] - last[1]) > 2)
-
-    def fetch(self, path, dst):
+    def fetch(self, path):
         d = self.call("GET", "/ink/file", path=path)
+        return d["v"], binascii.a2b_base64(d["data"])
+
+    def store(self, dst, data):
         with open(dst + ".new", "wb") as f:
-            f.write(binascii.a2b_base64(d["data"]))
+            f.write(data)
         os.rename(self.f.sd_path(dst + ".new"), self.f.sd_path(dst))
-        return d["v"]
 
     def send(self, path, src, base):
         with open(src, "rb") as f:
-            return self.call("POST", "/ink/file", body=xopp.read_all(f), path=path, base=base)
+            data = inksvg.read_all(f)
+        d = self.call("POST", "/ink/file", body=data, path=path, base=base)
+        if d.get("conflict") == "":  # ドライブで消えている。新しいファイルとして書く
+            d = self.call("POST", "/ink/file", body=data, path=path, base="")
+        return d
 
-    def backgrounds(self, doc):
-        """この文書の .xopp が敷いている画像のうち、Kindle で扱えるもの（NNN.bg.jpg）"""
-        x = xopp.load(self.f.sd_path(self.local(doc)))
-        names = set(xopp.bg_names(x[1])) if x else ()
-        return sorted(n for n in names if n and n.endswith(".bg.jpg") and n[:-7].isdigit())
+    # --- 1 つのページ。st["pages"][名前] = {"v": 版, "id": 番号, "stamp": そのときの SVG の [大きさ, 更新時刻]}
 
-    def pull(self, doc, path, remote):
-        dir_ = self.f.NOTES + "/" + doc
-        self.f.mkdirs(dir_)
-        st = {"path": path, "id": remote[path]["id"], "bg": dict((self.docs.get(doc) or {}).get("bg") or {})}
-        st["v"] = self.fetch(path, self.local(doc))
-        st["stamp"] = self.stamp(doc)
-        head = path.rsplit("/", 1)[0] + "/" if "/" in path else ""
-        for n in self.backgrounds(doc):
-            r = remote.get(head + n)
-            if r and (r["v"] != st["bg"].get(n) or not self.f.exists(dir_ + "/" + n)):
-                st["bg"][n] = self.fetch(head + n, dir_ + "/" + n)
-        self.note.forget_stamp(doc)  # 次に開くとき（下の open_doc）に必ず読み込む
-        self.docs[doc] = st
+    def pull(self, doc, st, name, r, data=None):
+        """ドライブの方を Kindle に置く（読み込むのは、次に note.set_doc したとき）"""
+        head = st["path"] + "/"
+        v, data = (r["v"], data) if data is not None else self.fetch(head + name + ".svg")
+        for n in inksvg.hrefs(data):
+            dst = self.path(doc, "img-" + n)
+            if not self.f.exists(dst) and head + "img-" + n in self.remote:
+                self.store(dst, self.fetch(head + "img-" + n)[1])
+        self.store(self.path(doc, name + ".svg"), data)
+        st["pages"][name] = {"v": v, "id": r["id"], "stamp": self.stamp(doc, name)}
         self.save()
-        self.note.set_doc(doc)
-        for n in self.backgrounds(doc):  # ページの番号を付け直すと、画像の中身も入れ替わる
-            if self.stamp(doc) != st["stamp"]:
-                st["bg"].pop(n, None)
 
-    def push(self, doc):
+    def push(self, doc, st, name):
         """送れたら True。ドライブの方も変わっていたら、書かずに False（次の sync で分ける）"""
-        st = self.docs.get(doc) or {"path": "%s/%s.xopp" % (doc, doc), "v": "", "bg": {}}
-        head = st["path"].rsplit("/", 1)[0] + "/" if "/" in st["path"] else ""
-        now = self.stamp(doc)
-        for n in self.backgrounds(doc):
-            src = "%s/%s/%s" % (self.f.NOTES, doc, n)
-            if n not in st["bg"] and self.f.exists(src):
-                st["bg"][n] = self.send(head + n, src, "*")["v"]
-        d = self.send(st["path"], self.local(doc), st["v"])
+        head = st["path"] + "/"
+        now = self.stamp(doc, name)
+        src = self.path(doc, name + ".svg")
+        for n in inksvg.hrefs(inksvg.load(src) or b""):
+            img = head + "img-" + n
+            if img not in self.remote and self.f.exists(self.path(doc, "img-" + n)):
+                self.send(img, self.path(doc, "img-" + n), "")  # 同じ名前がもうあれば conflict = 同じ中身
+                self.remote[img] = {}
+        p = st["pages"].get(name) or {}
+        d = self.send(head + name + ".svg", src, p.get("v") or "")
         if "conflict" in d:
             return False
-        st["v"] = d["v"]
-        st["stamp"] = now
-        self.docs[doc] = st
+        st["pages"][name] = {"v": d["v"], "id": d.get("id") or p.get("id"), "stamp": now}
         self.save()
         return True
 
+    def trash(self, doc, st, name):
+        """Kindle で消したページを、ドライブでもゴミ箱へ。直されていたら False"""
+        d = self.call("POST", "/ink/trash", path=st["path"] + "/" + name + ".svg", base=st["pages"][name]["v"], body=b"{}")
+        if d.get("conflict"):
+            return False
+        del st["pages"][name]
+        self.save()
+        return True
+
+    def changed(self, doc, st, name):
+        p = st["pages"].get(name)
+        return not p or not self.f.same_stamp(self.stamp(doc, name), p.get("stamp"))
+
     # --- 全部
 
-    def free_name(self, name):
-        docs = self.f.list_docs()
-        new, k = name, 2
-        while new in docs:
-            new = "%s (%d)" % (name, k)
-            k += 1
-        return new
+    def locals(self, doc):
+        """SVG のあるページの名前"""
+        out = []
+        for n in os.listdir(self.f.sd_path(self.f.NOTES + "/" + doc)):
+            if n.endswith(".svg") and self.f.page_key(n[:-4]):
+                out.append(n[:-4])
+        return sorted(out, key=self.f.page_key)
+
+    def here(self):
+        return [d for d in self.f.list_docs() if self.f.exists(self.f.NOTES + "/" + d)]
+
+    def state(self, doc):
+        return self.docs.setdefault(doc, {"path": doc, "pages": {}})
 
     def sync(self, say):
         """始めるとき。知らせの並びを返す。つながらなければ CloudError"""
         if not self.ready():
             return []
         say("Google ドライブと同期しています…")
-        remote = self.call("GET", "/ink/list")["files"]
-        ids = dict((r["id"], p) for p, r in remote.items() if p.endswith(".xopp"))
-        notes = []
+        self.remote = self.call("GET", "/ink/list")["files"]
+        folders = {}  # フォルダ → {ページの名前: {"v", "id"}}
+        ids = {}  # 番号 → フォルダ
+        for p, r in self.remote.items():
+            d, _s, n = p.partition("/")
+            if n.endswith(".svg") and self.f.page_key(n[:-4]):
+                folders.setdefault(d, {})[n[:-4]] = r
+                ids[r["id"]] = d
         self.renamed = {}
-        here = [d for d in self.f.list_docs() if self.f.exists(self.f.NOTES + "/" + d)]
-        for doc in here:  # .xopp に書いていない直しを書く（まだ .xopp の無い文書もここでできる）
-            self.note.set_doc(doc)
-            if self.note.xdirty:
-                self.note.write_xopp()
+        here = self.here()
         for doc in list(self.docs):
             if doc not in here:  # Kindle から消えた文書は、もう一度取り込む
                 del self.docs[doc]
         for doc in here:
-            st = self.docs.get(doc)
-            path = st["path"] if st else "%s/%s.xopp" % (doc, doc)
-            if st and path not in remote and st.get("id") in ids:  # PC で名前や場所を変えた
-                path = st["path"] = ids[st["id"]]
-                name = path.split("/")[-1][:-5]
-                if name != doc and name not in self.f.list_docs():
-                    self.note.rename_doc(doc, name)
-                    self.docs[name] = self.docs.pop(doc)
-                    self.renamed[doc] = name
-                    doc = name
-                self.docs[doc]["bg"] = {}
-            r = remote.get(path)
-            if r is None:
-                if st:  # ドライブで消された。Kindle では残し、次に Kindle で直したら新しく送る
-                    st["v"] = ""
-                    st["bg"] = {}
-                    st.pop("id", None)
-                continue
-            if st:
-                st["id"] = r["id"]  # 次に PC で名前を変えたとき、同じファイルと分かるように
-            if st and r["v"] == st["v"]:
-                continue
-            if self.changed(doc):
-                other = self.free_name(doc + " (別の版)")
-                self.note.rename_doc(doc, other)
-                self.docs.pop(doc, None)
-                notes.append("「%s」は Kindle とほかの所の両方で直されていたので、Kindle の方を「%s」に分けました。" % (doc, other))
-            say("取り込んでいます: " + doc)
-            self.pull(doc, path, remote)
-        known = set(st["path"] for st in self.docs.values())
-        for path in sorted(remote):
-            if path.endswith(".xopp") and path not in known:
-                doc = self.free_name(path.split("/")[-1][:-5])
-                say("取り込んでいます: " + doc)
-                self.pull(doc, path, remote)
+            self.note.set_doc(doc)
+            if self.note.xdirty:  # SVG に書いていない直しを書く
+                self.note.write_svgs()
+            st = self.state(doc)
+            pages = st["pages"]
+            if pages and st["path"] not in folders:  # PC でフォルダの名前を変えたか
+                to = [ids[p["id"]] for p in pages.values() if p.get("id") in ids]
+                if to:
+                    st["path"] = to[0]
+                    if to[0] not in self.f.list_docs():
+                        self.note.rename_doc(doc, to[0])
+                        self.docs[to[0]] = self.docs.pop(doc)
+                        self.renamed[doc] = doc = to[0]
+            rem = folders.get(st["path"], {})
+            if pages and not any(n in rem for n in pages):
+                # 全部まとめて消えた。フォルダを動かしたか消した。Kindle では残し、次に Kindle で直したページから送る
+                for p in pages.values():
+                    p["v"] = ""
+            if self.sync_doc(doc, st, rem, say):
+                self.note.set_doc(doc)
+        known = [st["path"] for st in self.docs.values()]
+        for d in sorted(folders):
+            if d not in known:
+                doc, k = d, 2
+                while doc in self.f.list_docs() and doc in self.docs:
+                    doc, k = "%s (%d)" % (d, k), k + 1
+                self.f.mkdirs(self.f.NOTES + "/" + doc)
+                st = self.docs[doc] = {"path": d, "pages": {}}
+                self.sync_doc(doc, st, folders[d], say)
+                self.note.set_doc(doc)
         self.save()
         self.push_all(say)
-        return notes
+        return []
+
+    def sync_doc(self, doc, st, rem, say):
+        """1 つの文書の、ドライブの変化を Kindle に入れる。Kindle の SVG が変わったら True"""
+        pages = st["pages"]
+        local = self.locals(doc)
+        names = sorted(set(local) | set(pages) | set(rem), key=self.f.page_key)
+        got = False
+        for i, n in enumerate(names):
+            p, r, has = pages.get(n), rem.get(n), n in local
+            known = bool(p and p["v"])
+            if r is None:
+                if known and has and self.changed(doc, st, n):
+                    p["v"] = ""  # 向こうでは消されたが、Kindle で直している。このあと送り直す
+                elif known and has:
+                    self.note.set_doc(doc)
+                    self.note.drop_page(n)
+                    del pages[n]
+                elif p and not has:
+                    del pages[n]
+                continue
+            if known and r["v"] == p["v"]:
+                p["id"] = r["id"]  # 次に PC で名前を変えたとき、同じものと分かるように
+                if has or self.trash(doc, st, n):
+                    continue
+            say("取り込んでいます: %s（%d / %d）" % (doc, i + 1, len(names)))
+            data = None
+            if has and (not known or self.changed(doc, st, n)):  # 両方で変わった
+                v, data = self.fetch(st["path"] + "/" + n + ".svg")
+                r = {"v": v, "id": r["id"]}
+                if inksvg.load(self.path(doc, n + ".svg")) == data:
+                    pages[n] = {"v": v, "id": r["id"], "stamp": self.stamp(doc, n)}
+                    continue
+                new = self.f.after(n, names)
+                names.append(new)
+                self.note.set_doc(doc)
+                self.note.move_page(n, new)
+                self.note.split_notice(n, new)
+                pages.pop(n, None)
+            self.pull(doc, st, n, r, data)
+            got = True
+        return got
 
     def push_all(self, say):
-        """終わるとき。変わった文書を送る。ドライブの方も直されていて送らなかった文書の並びを返す"""
+        """終わるとき。変わったページを送る。ドライブの方も直されていて送らなかった文書の並びを返す"""
         left = []
-        for doc in self.f.list_docs():
-            if self.changed(doc):
-                if not self.ready():
-                    break
-                say("Google ドライブに送っています: " + doc)
-                if not self.push(doc):
-                    left.append(doc)
+        for doc in self.here():
+            st = self.state(doc)
+            local = self.locals(doc)
+            todo = [n for n in local if self.changed(doc, st, n)]
+            gone = [n for n in list(st["pages"]) if n not in local]
+            if not (todo or gone) or not self.ready():
+                continue
+            ok = True
+            for i, n in enumerate(todo):
+                say("Google ドライブに送っています: %s（%d / %d）" % (doc, i + 1, len(todo)))
+                ok = self.push(doc, st, n) and ok
+            for n in gone:
+                if not st["pages"][n]["v"]:
+                    del st["pages"][n]
+                else:
+                    ok = self.trash(doc, st, n) and ok
+            if not ok:
+                left.append(doc)
+        self.save()
         return left

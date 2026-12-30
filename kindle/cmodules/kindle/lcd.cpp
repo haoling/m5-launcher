@@ -1105,7 +1105,7 @@ static MP_DEFINE_CONST_FUN_OBJ_0(l_dither_obj, l_dither);
 // snap_save(slot=0)・snap_restore(x, y, w, h, mode=4, slot=0)・snap_free(slot=0)   スプライトの控え（2 つまで）
 // ink_clip(x, y, w, h)・ink_clip()         ink・ink2・ink_fill・item_draw を、この矩形の中だけに描く（引数なしで解く）
 // ink2(pts, lum, mode=4, alpha=255, fill=0, marker=False)   濃さ lum（0 黒〜255 白）の線を、白と黒の点の混ぜ具合で描く。
-//   alpha は不透明度、fill は囲んだ中の塗りの不透明度（0 = 塗らない）。marker なら、下の黒を残して重ねる。返すものは ink と同じ
+//   alpha は不透明度、fill は囲んだ中の塗りの不透明度（0 = 塗らない、負なら塗るだけで線は描かない）。marker なら、下の黒を残して重ねる。返すものは ink と同じ
 // text_size(str, px, bold, serif) -> (w, h)   高さ px の字で組んだ大きさ（行は px x 1.36）
 // item_text(key, str, px, bold, serif, lum, halo) -> (w, h)   字の絵を作って覚える。halo は白ふちの濃さ（-1 = 付けない）
 // item_img(key, data, w, h)                PNG・JPEG を w x h の絵にして覚える。読めなければ False
@@ -1449,8 +1449,10 @@ static mp_obj_t l_ink2(size_t n_args, const mp_obj_t *args) {
     size_t n = b.len / (sizeof(int16_t) * 3);
     uint8_t *buf = (uint8_t *)sp->getBuffer();
     int bb[4] = {SW, SH, 0, 0};
+    bool line = fill >= 0;
+    if (!line) fill = -fill;
     if (fill > 0) ink_poly(ShadePen{buf, lum, fill >= 255 ? alpha : alpha * fill / 255, marker}, p, n, bb);
-    ink_line(ShadePen{buf, lum, alpha, marker}, p, n, bb);
+    if (line) ink_line(ShadePen{buf, lum, alpha, marker}, p, n, bb);
     mark_ink(bb[0], bb[1], bb[2], bb[3], mode);
     return box_tuple(bb);
 }

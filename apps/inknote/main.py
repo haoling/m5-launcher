@@ -14,8 +14,8 @@
 # - [≡] のメニュー: 文書を選ぶ、紙の種類、ページを消す、ペンの向き合わせ、PC で見るには
 # - 文書は /sd/notes/ の下のフォルダ（ふつうのノートは /sd/notes/note）。ページは <文書>/NNN.ink（線の点の並び）に、
 #   書くたびに足していく。ページを離れるとき・終わるときに <文書>/NNN.jpg（画像）も書くので、ファイルサーバーアプリで
-#   PC から見られる。文書ごとに <文書>/<文書>.xopp（Xournal++ の形式、xopp.py）も書き出すので、PC の Xournal++ で
-#   開いて見たり書き足したりできる。Xournal++ で保存した .xopp の方が新しければ、文書を開くときに読み込んで .ink を作り直す
+#   PC から見られる。同じときに <文書>/NNN.svg（1 ページ = 1 枚の SVG。inksvg.py）も書き、これを PC とやりとりする正本にする
+#   （Google ドライブとの同期は cloud.py）。SVG の方が新しければ、文書を開くときに読み込んで .ink を作り直す
 # - 画像・PDF への書き込み: <文書>/NNN.bg.jpg があるページは、それを紙の代わりに下に敷く（紙の書き込める所に、縦横比を
 #   保って収め、真ん中に置く）。速い書き換え（A2）で書けるよう、敷いた画像は白黒の点（ディザ）にして出す。
 #   PC からは、受け取り箱の送信ページで「手書きノートで書き込む」にして送るか（<取り込み先>/inknote/<文書>.inkdoc が届き、
@@ -35,7 +35,7 @@ import M5
 import _lcd
 import cloud
 import kindle
-import xopp
+import inksvg
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -48,8 +48,9 @@ CONF = "/sd/config/inknote.json"
 # （"INK1"、int16 のスプライトの幅・高さ、線の並び）。inkclip.json に {"src": 切り取った・写したページ, "n": 線の数}
 CLIP = "/sd/config/inkclip.ink"
 CLIP_META = "/sd/config/inkclip.json"
-STYLES = "/sd/config/inkstyles.json"  # 線の色・塗り、PC で入れた文字・画像の表（xopp.STYLES）
+STYLES = "/sd/config/inkstyles.json"  # 線の色・塗り、PC で入れた文字・画像の表（inksvg.STYLES）
 CLIP_IMG = "/sd/config/inkclip-img"  # クリップボードの画像の中身
+INFO = "pages.json"  # 文書のフォルダに置く、ページの SVG を最後に読み書きしたときの様子
 INK2 = hasattr(_lcd, "ink2")  # 色を濃さで見せ、文字と画像を出せる（古い実行ファイルには無い）
 # ペンの色。名前と値はブラウザ版（haoling/ink-web の web/app.js の COLORS）と同じ
 COLORS = (("黒", "#000000"), ("赤", "#e5243f"), ("橙", "#ff8a00"), ("黄", "#ffd400"), ("緑", "#1fa84a"), ("青", "#1b74e4"),
@@ -125,11 +126,11 @@ def save_conf(c):
 
 
 def load_styles():
-    """xopp.STYLES を読む（番号は .ink に残っているので、順番を変えない）"""
+    """inksvg.STYLES を読む（番号は .ink に残っているので、順番を変えない）"""
     try:
         with open(STYLES) as f:
-            xopp.STYLES[:] = json.load(f)
-        _kept[0] = len(xopp.STYLES)
+            inksvg.STYLES[:] = json.load(f)
+        _kept[0] = len(inksvg.STYLES)
         return True
     except (OSError, ValueError):
         return False
@@ -137,7 +138,7 @@ def load_styles():
 
 def save_styles():
     with open(STYLES + ".new", "w") as f:
-        json.dump(xopp.STYLES, f)
+        json.dump(inksvg.STYLES, f)
     os.rename(sd_path(STYLES + ".new"), sd_path(STYLES))
 
 
@@ -146,25 +147,25 @@ _kept = [0]
 
 def keep_styles():
     """見た目の表が増えていたら残す（.ink より先に呼ぶ）"""
-    if len(xopp.STYLES) != _kept[0]:
+    if len(inksvg.STYLES) != _kept[0]:
         save_styles()
-        _kept[0] = len(xopp.STYLES)
+        _kept[0] = len(inksvg.STYLES)
 
 
-# 画像の中身は、文書のフォルダの img-<番号>.bin に残す。ほかの文書から貼るときは CLIP_IMG から写す
+# 画像の中身は、文書のフォルダの img-<番号>（番号は、中身のハッシュ.拡張子）に残す。ほかの文書から貼るときは CLIP_IMG から写す
 _blob_dir = [None]
 
 
 def blob_path(name):
     for d in (_blob_dir[0], CLIP_IMG):
-        p = "%s/img-%s.bin" % (d, name)
+        p = "%s/img-%s" % (d, name)
         if d and exists(p):
             return p
     return None
 
 
 def put_blob(name, chunks):
-    p = "%s/img-%s.bin" % (_blob_dir[0], name)
+    p = "%s/img-%s" % (_blob_dir[0], name)
     if exists(p):
         return
     try:
@@ -181,12 +182,12 @@ def get_blob(name):
     if not p:
         return None
     with open(p, "rb") as f:
-        return xopp.read_all(f)
+        return inksvg.read_all(f)
 
 
-xopp.put_blob, xopp.get_blob, xopp.has_blob = put_blob, get_blob, blob_path
+inksvg.put_blob, inksvg.get_blob = put_blob, get_blob
 if INK2:
-    xopp.measure = _lcd.text_size
+    inksvg.measure = _lcd.text_size
 
 
 def sd_path(p):
@@ -210,7 +211,7 @@ def remove(p):
 
 def copy_file(src, dst):
     with open(src, "rb") as f:
-        data = xopp.read_all(f)
+        data = inksvg.read_all(f)
     with open(dst, "wb") as f:
         f.write(data)
 
@@ -228,6 +229,52 @@ def list_docs():
     if DEFAULT_DOC in out:
         out.remove(DEFAULT_DOC)
     return [DEFAULT_DOC] + out
+
+
+def page_key(name):
+    """ページの名前（001、002-1、002-0-1）を並べるための数の並び。ページの名前でなければ None"""
+    k = name.split("-")
+    return tuple([int(v) for v in k]) if all(v.isdigit() for v in k) else None
+
+
+def after(name, names):
+    """name のすぐ後ろに足すページの名前"""
+    a = page_key(name)
+    later = sorted([page_key(n) for n in names if page_key(n) > a])
+    for z in range(9):
+        new = name + "-0" * z + "-1"
+        if not later or page_key(new) < later[0]:
+            return new
+    return "%s-%d" % (name, 1 + max([page_key(n)[len(a)] for n in names if page_key(n)[:len(a)] == a and len(page_key(n)) > len(a)]))
+
+
+def stamp_of(p):
+    """[大きさ, 更新時刻]。無ければ None"""
+    try:
+        st = os.stat(sd_path(p))
+        return [st[6], st[8]]
+    except OSError:
+        return None
+
+
+def same_stamp(a, b):
+    """FAT は時刻が 2 秒刻みなので、そのずれは同じとみなす"""
+    return bool(a and b) and a[0] == b[0] and abs(a[1] - b[1]) <= 2
+
+
+def same_strokes(a, b, mask):
+    """線の並びが同じか。SVG に書いて読み直すと変わる分（1 ドットの丸め、最後の点の太さ、点 1 つは 2 つになる）は同じとみなす"""
+    if len(a) != len(b):
+        return False
+    for (c, p), (d, q) in zip(a, b):
+        p = p + p if len(p) == 3 else p
+        if c & mask != d & mask or len(p) != len(q) or any(abs(p[k] - q[k]) > 1 for k in range(len(p)) if k % 3 < 2):
+            return False
+    return True
+
+
+def png_size(data):
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
 
 
 class Files:
@@ -473,20 +520,20 @@ class Pen:
 class Page:
     """1 ページの線。線は (色, array('h') の x, y, r4 の並び)。座標はスプライトのドット（geom の SW, SH）。
 
-    色の 16 ビットより上は、PC で付けた見た目の番号（xopp.STYLES）。ファイルでは、線の前に点の数が 0 の記録（番号, 0）を置く。"""
+    色の 16 ビットより上は、PC で付けた見た目の番号（inksvg.STYLES）。ファイルでは、線の前に点の数が 0 の記録（番号, 0）を置く。"""
 
     def __init__(self, path, sw, sh):
         self.path = path
         self.sw, self.sh = sw, sh
         self.strokes = []
         self.dirty_jpg = False
-        self.dirty_x = False  # .xopp を書き出し直す
+        self.dirty_x = False  # SVG を書き出し直す
         self.load()
 
     def load(self):
         try:
             with open(self.path, "rb") as f:
-                data = xopp.read_all(f)
+                data = inksvg.read_all(f)
         except OSError:
             return
         if data[:4] != b"INK1" or len(data) < 8:
@@ -666,9 +713,9 @@ class Note:
         self.BAR = 64  # 上の帯の高さ（論理座標）
         self.top = int(self.BAR * self.S) + 2  # 紙の上端（スプライトのドット）
         self.conf = load_conf()
-        if not load_styles():  # 表が無ければ、どの文書も .xopp から読み直す
-            for x in (self.conf.get("xopp") or {}).values():
-                x["v"] = 0
+        if not load_styles():  # 表が無ければ、どの文書も SVG から読み直す
+            for d in list_docs():
+                remove("%s/%s/%s" % (NOTES, d, INFO))
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
         self.paper = self.conf.get("paper", "lines")
         self.eraser = False
@@ -694,7 +741,7 @@ class Note:
         self.set_color(self.conf.get("color", 0))
         self.has_bg = False  # いまのページに画像を敷いているか（控えの slot 1 に、敷いた画像と紙の模様がある）
         self.page = None
-        self.notices = []  # .xopp のことで、画面に出す知らせ
+        self.notices = []  # SVG と同期のことで、画面に出す知らせ
         if self.single:
             self.imported = []
             self.doc = None
@@ -702,7 +749,7 @@ class Note:
             if self.dir:
                 mkdirs(self.dir)
             _blob_dir[0] = self.dir
-            self.pages, self.cur = [0], 0
+            self.pages, self.cur = [""], 0
         else:
             self.imported = import_inkdocs()
             docs = list_docs()
@@ -713,6 +760,7 @@ class Note:
         if not self.single:
             f = Files()
             f.NOTES, f.exists, f.sd_path, f.mkdirs, f.list_docs = NOTES, exists, sd_path, mkdirs, list_docs
+            f.stamp_of, f.same_stamp, f.page_key, f.after = stamp_of, same_stamp, page_key, after
             c = cloud.Cloud(self, f)
             if c.on:
                 self.cloud = c
@@ -736,32 +784,34 @@ class Note:
         self.dir = NOTES + "/" + doc
         mkdirs(self.dir)
         _blob_dir[0] = self.dir
-        self.xdirty = set()  # .xopp にまだ書いていないページの番号
-        self.xfresh = set()  # .xopp の元の中身（PC で足した文字など）も捨てて、作り直すページの番号
-        self.import_xopp()
-        self.pages = sorted(set(self.list_pages()) | set(self.xstate().get("order", [])))
-        if not self.pages:
-            self.pages = [1]
+        self.xdirty = set()  # SVG にまだ書いていないページの名前
+        self.xfresh = set()  # SVG の元の中身（知らない要素も）を捨てて、作り直すページの名前
+        self.info = self.load_info()
+        remove("%s/%s.xopp" % (self.dir, doc))  # 前の版の保存形式。同じ中身が .ink にある
+        self.import_svgs()
+        self.pages = self.list_pages() or ["001"]
         at = self.conf.get("at") or {}
         i = at.get(doc, self.conf.get("page", 0) if doc == DEFAULT_DOC else 0)
         self.cur = min(int(i), len(self.pages) - 1)
         self.conf["doc"] = doc
 
     def list_pages(self):
-        nums = set()
+        """ページの名前（001、002-1 など）の並び。順番は名前で決まる"""
+        names = set()
         try:
             for n in os.listdir(sd_path(self.dir)):
-                k = n.split(".")[0]
-                if (n.endswith(".ink") or n.endswith(".bg.jpg")) and k.isdigit():
-                    nums.add(int(k))
+                k, _d, ext = n.partition(".")
+                if ext in ("ink", "bg.jpg", "svg") and page_key(k):
+                    names.add(k)
         except OSError:
             pass
-        return sorted(nums)
+        return sorted(names, key=lambda k: (page_key(k), k))
+
+    def file(self, name, ext):
+        return "%s/%s.%s" % (self.dir, name, ext)
 
     def page_path(self, i):
-        if self.single:
-            return self.single
-        return "%s/%03d.ink" % (self.dir, self.pages[i])
+        return self.single if self.single else self.file(self.pages[i], "ink")
 
     def open_page(self, i):
         self.paste_n = 0
@@ -774,7 +824,7 @@ class Note:
         self.cur = i
         self.page = Page(self.page_path(i), self.SW, self.SH)
         if self.page.strokes and not self.single and not exists(self.page.jpg()):
-            self.page.dirty_jpg = True  # .xopp から読み込んだページ（画像がまだ無い）
+            self.page.dirty_jpg = True  # SVG から読み込んだページ（画像がまだ無い）
         self.undo = []
         if not self.single:
             at = self.conf.get("at") or {}
@@ -795,26 +845,32 @@ class Note:
             p.dirty_x = False
             self.xdirty.add(self.pages[self.cur])
         if not self.single and self.page is not None and self.xdirty:
-            self.write_xopp()
+            self.write_svgs()
 
     # --- Google ドライブとの同期（cloud.py）
 
     def rename_doc(self, old, new):
         os.rename(sd_path(NOTES + "/" + old), sd_path(NOTES + "/" + new))
-        d = NOTES + "/" + new
-        if exists("%s/%s.xopp" % (d, old)):
-            os.rename(sd_path("%s/%s.xopp" % (d, old)), sd_path("%s/%s.xopp" % (d, new)))
-        for k in ("xopp", "at"):
-            m = self.conf.get(k) or {}
-            if old in m:
-                m[new] = m.pop(old)
+        m = self.conf.get("at") or {}
+        if old in m:
+            m[new] = m.pop(old)
         self.xdirty = set()
         save_conf(self.conf)
 
-    def forget_stamp(self, doc):
-        x = (self.conf.get("xopp") or {}).get(doc)
-        if x:
-            x["stamp"] = None
+    def move_page(self, old, new):
+        """ページの名前を変える"""
+        for ext in ("ink", "jpg", "bg.jpg", "svg"):
+            if exists(self.file(old, ext)):
+                os.rename(sd_path(self.file(old, ext)), sd_path(self.file(new, ext)))
+        if old in self.info:
+            self.info[new] = self.info.pop(old)
+        self.save_info()
+
+    def drop_page(self, name):
+        for ext in ("ink", "jpg", "bg.jpg", "svg"):
+            remove(self.file(name, ext))
+        self.info.pop(name, None)
+        self.save_info()
 
     def say(self, text):
         """待っている間に出す（触らなくても次へ進む）"""
@@ -867,204 +923,171 @@ class Note:
             k += 1
         self.set_doc(name)
 
-    # --- Xournal++ の .xopp（PC とやりとりする正本。xopp.py）
+    # --- ページの SVG（PC とやりとりする正本。inksvg.py）
     #
-    # 最後に読み書きしたときの様子を inknote.json の "xopp" に文書ごとに残す:
-    #   stamp = .xopp の [大きさ, 更新時刻]。違っていれば PC で直されている
-    #   order = .xopp のページの順の、ページの番号（NNN）。ink = そのうち線があったもの
-    #   at = 読み書きした時刻。これより新しい .ink は、まだ .xopp に書いていない（途中で止まった・PC の編集ページで直した）
-
-    def xopp_path(self):
-        return "%s/%s.xopp" % (self.dir, self.doc)
+    # 最後に読み書きしたときの様子を <文書>/pages.json に、ページの名前ごとに残す:
+    #   stamp = SVG の [大きさ, 更新時刻]。違っていれば PC で直されている
+    #   at = 読み書きした時刻。これより新しい .ink は、まだ SVG に書いていない（途中で止まった・PC の編集ページで直した）
+    #   ink = 線があったか、paper = 紙の種類、w・h = 大きさ（ポイント）、bg = 敷いた画像の番号（中身は NNN.bg.jpg にも置く）、
+    #   href = SVG が指す画像、img = 文字のほかの、置いた画像
 
     def geom(self):
-        return xopp.Geom(self.SW, self.SH, self.top, self.dpmm * 25.4)
+        return inksvg.Geom(self.SW, self.SH, self.top, self.dpmm * 25.4)
 
-    def xstate(self):
-        x = (self.conf.get("xopp") or {}).get(self.doc)
-        return x if isinstance(x, dict) else {}
-
-    def xopp_stamp(self):
+    def load_info(self):
         try:
-            st = os.stat(sd_path(self.xopp_path()))
-            return [st[6], st[8]]
-        except OSError:
-            return None
+            with open(self.dir + "/" + INFO) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
-    def xopp_changed(self):
-        """最後に読み書きしたあとで .xopp が変わったか。FAT は時刻が 2 秒刻みなので、そのずれは同じとみなす"""
-        now, last = self.xopp_stamp(), self.xstate().get("stamp")
-        if now is None:
-            return False
-        return not last or now[0] != last[0] or abs(now[1] - last[1]) > 2
+    def save_info(self):
+        p = self.dir + "/" + INFO
+        with open(p + ".new", "w") as f:
+            json.dump(self.info, f)
+        os.rename(sd_path(p + ".new"), sd_path(p))
 
-    def save_xstate(self, order):
-        xs = self.conf.get("xopp") or {}
-        xs[self.doc] = {"stamp": self.xopp_stamp(), "order": order, "at": int(time.time()), "v": 2,
-                        "ink": [n for n in order if exists("%s/%03d.ink" % (self.dir, n))]}
-        self.conf["xopp"] = xs
-        save_conf(self.conf)
+    def stamp(self, name):
+        return stamp_of(self.file(name, "svg"))
 
-    def stale_pages(self):
-        """.xopp に書いていない直しがあるページ"""
-        x = self.xstate()
-        out = set()
-        for n in self.list_pages():
-            try:
-                if os.stat(sd_path("%s/%03d.ink" % (self.dir, n)))[8] > x.get("at", 0) or n not in x.get("order", []):
-                    out.add(n)
-            except OSError:
-                pass  # 画像だけのページ（線がまだ無い）
-        return out | set(n for n in x.get("ink", []) if not exists("%s/%03d.ink" % (self.dir, n)))
+    def stale(self, name):
+        """SVG に書いていない直しがあるか"""
+        i = self.info.get(name) or {}
+        ink = stamp_of(self.file(name, "ink"))
+        return bool(ink) != bool(i.get("ink")) or bool(ink and ink[1] > i.get("at", 0)) or \
+            exists(self.file(name, "bg.jpg")) != bool(i.get("bg"))
 
-    def bg_name(self, n):
-        name = "%03d.bg.jpg" % n
-        return name if exists(self.dir + "/" + name) else None
+    def set_info(self, name, raw, strokes):
+        i = inksvg.page_info(raw)
+        i.update(stamp=self.stamp(name), at=int(time.time()), ink=bool(strokes), img=list(inksvg.items_used(strokes)))
+        self.info[name] = i
 
-    def write_xopp(self, restyle=False):
-        """変わったページ（xdirty）だけを .xopp に書く。restyle なら、無地・罫線などの紙の模様も今のものにする"""
-        path = self.xopp_path()
-        if self.xopp_changed():
-            self.set_aside()  # 開いている間に PC で直された。上書きせず、別の文書にとっておく
+    def write_svgs(self):
+        """変わったページ（xdirty）を SVG に書く"""
         g = self.geom()
         try:
-            base = xopp.load(path) if self.xopp_stamp() else None
-            order = self.xstate().get("order", [])
-            old = {}
-            if base and len(base[1]) == len(order):
-                names = xopp.bg_names(base[1])
-                for i, n in enumerate(order):
-                    raw = base[1][i]
-                    if names[i] and names[i] == self.bg_name(n):  # Xournal++ が PC の絶対パスや clone にしたものを戻す
-                        raw = xopp.set_bg(raw, xopp.pixmap_tag(names[i]))
-                    old[n] = raw
-            elif base:
-                raise ValueError("page order")
-            out = []
-            for n in self.pages:
-                raw = old.get(n)
-                if raw is None or n in self.xfresh:
-                    bg = self.bg_name(n)
-                    raw = xopp.new_page(g, xopp.pixmap_tag(bg) if bg else xopp.solid_tag(self.paper))
-                elif restyle and xopp.is_solid(raw):
-                    raw = xopp.set_bg(raw, xopp.solid_tag(self.paper))
-                if n in self.xdirty or n in self.xfresh or n not in old:
-                    raw = xopp.update_page(raw, Page("%s/%03d.ink" % (self.dir, n), self.SW, self.SH).strokes, g)
-                out.append(raw)
-            head, tail = (base[0], base[2]) if base else ((xopp.HEAD % xopp._esc(self.doc)).encode(), b"</xournal>\n")
-            xopp.save(path, (head, out, tail))
-            os.rename(sd_path(path + ".new"), sd_path(path))
+            for n in sorted(self.xdirty):
+                path = self.file(n, "svg")
+                i = self.info.get(n) or {}
+                raw = None if n in self.xfresh else inksvg.load(path)
+                sts = Page(self.file(n, "ink"), self.SW, self.SH).strokes
+                bg = self.file(n, "bg.jpg")
+                bg = self.keep_bg(bg, i.get("bg")) if exists(bg) else None
+                if not sts and not bg and self.stamp(n) is None:
+                    continue  # 足しただけの白紙
+                kind = i.get("paper") or self.paper
+                if raw is None:
+                    raw = inksvg.new_page(g, self.doc, kind, bg)
+                else:
+                    now = inksvg.page_info(raw)
+                    if now["bg"] != bg or not bg and now["paper"] != kind:
+                        raw = inksvg.set_paper(raw, kind, bg)
+                inksvg.save(path, inksvg.update_page(raw, sts, g))
+                raw = None
+                os.rename(sd_path(path + ".new"), sd_path(path))
+                self.set_info(n, inksvg.load(path), sts)
         except (OSError, MemoryError, ValueError) as e:
-            print("inknote: xopp write", repr(e))
+            print("inknote: svg write", repr(e))
             return
         self.xdirty = set()
         self.xfresh = set()
-        self.save_xstate(list(self.pages))
+        self.save_info()
 
-    def add_looks(self):
-        """色・文字・画像を扱う前の版が読み込んだ文書: .xopp から .ink に足す（Kindle で書いた分はそのまま）"""
-        doc = xopp.load(self.xopp_path())
-        order = self.xstate().get("order", [])
-        if doc is None or len(doc[1]) != len(order):
-            return
-        g = self.geom()
-        for n, raw in zip(order, doc[1]):
-            pg = Page("%s/%03d.ink" % (self.dir, n), self.SW, self.SH)
-            new = xopp.merge(raw, pg.strokes, g)
-            if [st[0] for st in new] != [st[0] for st in pg.strokes]:
-                pg.strokes = new
-                pg.rewrite()
-                remove(pg.jpg())
-        if self.xdirty:  # まだ .xopp に書いていない分は、このあと書く
-            self.xstate()["v"] = 2
-            save_conf(self.conf)
-        else:
-            self.save_xstate(order)
+    def keep_bg(self, path, name):
+        """敷いた画像（NNN.bg.jpg）の番号。中身を img-<番号> にも置く（SVG が指す）"""
+        if name and exists("%s/img-%s" % (self.dir, name)):
+            return name
+        with open(path, "rb") as f:
+            data = inksvg.read_all(f)
+        name = inksvg.blob_name(data, "png" if data[:4] == b"\x89PNG" else "jpg")
+        with open("%s/img-%s" % (self.dir, name), "wb") as f:
+            f.write(data)
+        return name
 
-    def set_aside(self):
-        """いまの .xopp（PC で直されたもの）を、敷いた画像と一緒に「<文書> (別の版)」という別の文書へ移す"""
-        k, new = 2, self.doc + " (別の版)"
-        while exists(NOTES + "/" + new):
-            new = "%s (別の版 %d)" % (self.doc, k)
-            k += 1
-        d = NOTES + "/" + new
-        mkdirs(d)
-        os.rename(sd_path(self.xopp_path()), sd_path("%s/%s.xopp" % (d, new)))
-        for n in self.list_pages():
-            if self.bg_name(n):
-                copy_file(self.dir + "/" + self.bg_name(n), d + "/" + self.bg_name(n))
-        self.notices.append("「%s」は Kindle と PC の両方で直されていたので、PC の方を「%s」に分けました。" % (self.doc, new))
-        print("inknote: conflict", self.doc, "->", new)
-
-    def import_xopp(self):
-        """PC（Xournal++）で直した .xopp があれば読み込んで、ページ（.ink）を作り直す"""
-        stale = self.stale_pages()
-        if not self.xopp_changed():
-            self.xdirty = stale
-            if self.xstate() and self.xstate().get("v", 0) < 2:
-                self.add_looks()
-            return
-        if stale and self.list_pages():  # Kindle の側にも、.xopp に入っていない直しがある
-            self.set_aside()
-            self.xdirty = set(self.list_pages())
-            return
-        path = self.xopp_path()
-        doc = xopp.load(path)
-        if doc is None:
-            self.notices.append("「%s」の .xopp を読めませんでした。" % self.doc)
-            return
-        head, raws, tail = doc
-        g = self.geom()
-        names = xopp.bg_names(raws)
-        order = self.xstate().get("order", [])
-        have = self.list_pages()
-        if not order and all(nm is None or nm == self.bg_name(i + 1) for i, nm in enumerate(names)):
-            order = list(range(1, len(raws) + 1))
-        if len(order) != len(raws) or any(self.bg_name(n) != nm and (nm is None or exists(self.dir + "/" + nm))
-                                          for n, nm in zip(order, names)):
-            # PC でページを足した・消した・並べ替えた: 1 から番号を付け直し、敷いた画像も一緒に動かす
-            order = list(range(1, len(raws) + 1))
-            for i, nm in enumerate(names):
-                if nm and exists(self.dir + "/" + nm):
-                    copy_file(self.dir + "/" + nm, "%s/mv-%03d.jpg" % (self.dir, i + 1))
-            for n in have:
-                if self.bg_name(n):  # 消したページの画像は、ページとして出ない名前で残す
-                    os.rename(sd_path(self.dir + "/" + self.bg_name(n)), sd_path("%s/old-%03d.bg.jpg" % (self.dir, n)))
-            for n in order:
-                mv = "%s/mv-%03d.jpg" % (self.dir, n)
-                if exists(mv):
-                    os.rename(sd_path(mv), sd_path("%s/%03d.bg.jpg" % (self.dir, n)))
-                    raws[n - 1] = xopp.set_bg(raws[n - 1], xopp.pixmap_tag("%03d.bg.jpg" % n))
-            xopp.save(path, (head, raws, tail))
-            os.rename(sd_path(path + ".new"), sd_path(path))
-        used = set()
-        for n, raw in zip(order, raws):
-            pg = Page("%s/%03d.ink" % (self.dir, n), 0, 0)
-            pg.sw, pg.sh = self.SW, self.SH
-            pg.strokes = xopp.strokes(raw, g)
-            used |= xopp.items_used(pg.strokes)
+    def import_svgs(self):
+        """PC で直した SVG を読み込んで、ページ（.ink）を作り直す"""
+        names = self.list_pages()
+        n_new = 0
+        for name in names:
+            st = self.stamp(name)
+            if st is None:
+                self.xdirty.add(name)
+                continue
+            i = self.info.get(name)
+            if i and same_stamp(st, i.get("stamp")):
+                if self.stale(name):
+                    self.xdirty.add(name)
+                continue
+            raw = inksvg.load(self.file(name, "svg"))
+            if raw is None:
+                self.notices.append("「%s」のページ %s の SVG を読めませんでした。" % (self.doc, name))
+                continue
+            sts = inksvg.strokes(raw, self.geom())
+            old = Page(self.file(name, "ink"), self.SW, self.SH).strokes
+            if self.stale(name) and old and not same_strokes(old, sts, -1 if i else 0xFFFF):  # 控えが無いときは、見た目の番号は比べない
+                # Kindle の側にも、SVG に入っていない直しがある。Kindle の方を、すぐ後ろのページにする
+                new = after(name, names)
+                for ext in ("ink", "bg.jpg"):
+                    if exists(self.file(name, ext)):
+                        os.rename(sd_path(self.file(name, ext)), sd_path(self.file(new, ext)))
+                self.xdirty.add(new)
+                self.split_notice(name, new)
+            pg = Page(self.file(name, "ink"), 0, 0)
+            pg.sw, pg.sh, pg.strokes = self.SW, self.SH, sts
             pg.rewrite()
             remove(pg.jpg())  # 画像は開いたときに描き直す
-        for n in have:
-            if n not in order:
-                remove("%s/%03d.ink" % (self.dir, n))
-                remove("%s/%03d.jpg" % (self.dir, n))
-        for n in os.listdir(sd_path(self.dir)):  # どのページにも無くなった画像
-            if n.startswith("img-") and n[4:-4] not in used:
+            self.set_info(name, raw, sts)
+            raw = None
+            self.place_bg(name)
+            n_new += 1
+        gone = [n for n in self.info if n not in names]
+        for n in gone:
+            del self.info[n]
+        if n_new or gone:
+            self.save_info()
+            if not self.xdirty:
+                self.clean_images()
+            print("inknote: imported", self.doc, n_new, "pages")
+
+    def place_bg(self, name):
+        """SVG の敷いた画像を NNN.bg.jpg にも置く（PC の編集ページも使う）"""
+        bg, dst = self.info[name]["bg"], self.file(name, "bg.jpg")
+        src = bg and "%s/img-%s" % (self.dir, bg)
+        if not bg:
+            remove(dst)
+        elif exists(src):
+            copy_file(src, dst)
+
+    def split_notice(self, name, new):
+        self.notices.append("「%s」のページ %s は Kindle とほかの所の両方で直されていたので、Kindle の方をすぐ後ろのページ %s にしました。"
+                            % (self.doc, name, new))
+
+    def clean_images(self):
+        """どのページにも無くなった画像を消す"""
+        used = set()
+        for i in self.info.values():
+            used |= set(i.get("href") or ()) | set(i.get("img") or ())
+            used.add(i.get("bg"))
+        for n in os.listdir(sd_path(self.dir)):
+            if n.startswith("img-") and n[4:] not in used:
                 remove(self.dir + "/" + n)
-        self.save_xstate(order)
-        print("inknote: imported", path, len(raws), "pages")
 
     # --- 描く
 
+    def page_paper(self):
+        """いまのページの紙の種類"""
+        return self.paper if self.single else (self.info.get(self.pages[self.cur]) or {}).get("paper") or self.paper
+
     def paper_lines(self, x0, y0, x1, y1):
         """紙の模様を (x0, y0)-(x1, y1) の範囲だけ描く（スプライトのドット）。白黒だけ（A2 で出せる）。"""
-        step = int(self.dpmm * (5 if self.paper in ("grid", "dots") else 8))
-        if self.paper == "plain" or step < 4:
+        paper = self.page_paper()
+        step = int(self.dpmm * (5 if paper in ("grid", "dots") else 8))
+        if paper == "plain" or step < 4:
             return
         top = self.top + step
         y_first = top + max(0, (y0 - top + step - 1) // step) * step
-        if self.paper == "dots":
+        if paper == "dots":
             x_first = step + max(0, (x0 - step + step - 1) // step) * step
             y = y_first
             while y <= y1:
@@ -1083,7 +1106,7 @@ class Note:
                 _lcd.ink_fill(x, y, 1, 1, BLACK, 3)
                 x += 4
             y += step
-        if self.paper == "grid":
+        if paper == "grid":
             x = step + max(0, (x0 - step + step - 1) // step) * step
             while x <= x1:
                 y = max(self.top, y0)
@@ -1097,41 +1120,34 @@ class Note:
     def draw_st(self, st, mode, quick=False):
         """線・文字・画像を 1 つ描く。描いた範囲 (x, y, w, h) を返す。quick なら、覚えていない大きさの画像は枠だけにする"""
         col, pts = st
-        look = xopp.look_of(col)
+        look = inksvg.look_of(col)
         if look is None or not INK2:
             if look and look[0] != "stroke":
                 return (0, 0, 0, 0)
             return _lcd.ink(pts, ink_color(col), mode)
         kind, a, body = look
         if kind == "stroke":
-            lum, al = xopp.shade(a.get("color", ""))
-            marker = a.get("tool") == "highlighter"
-            try:
-                fill = min(255, max(0, int(a.get("fill", 0))))
-            except ValueError:
-                fill = 0
+            lum, al, marker = a["lum"], a["al"], a["marker"]
             if marker:
                 lum, al = lum + (255 - lum) * (255 - al) // 255, 255
-            return _lcd.ink2(pts, 255 if col & C_WHITE else scale_shade(lum, marker), mode, al, fill, marker)
-        x0, y0, x1, y1 = xopp.item_box(pts)
+            if a["fill"]:
+                _lcd.ink2(pts, 255 if a["flum"] >= 250 else scale_shade(a["flum"], marker), mode, al, -a["fill"], marker)
+            return _lcd.ink2(pts, 255 if col & C_WHITE else scale_shade(lum, marker), mode, al, 0, marker)
+        x0, y0, x1, y1 = inksvg.item_box(pts)
         if kind == "text":
-            px = xopp.text_px(body, pts)
+            px = inksvg.text_px(body, pts)
             k = (col >> 16, y1 - y0, 0)
         else:
             k = (col >> 16, x1 - x0, y1 - y0)
         key = self.item_keys.setdefault(k, len(self.item_keys) + 1)
-        al = 255
+        al = a["al"]
         ok = _lcd.item_has(key)
         if kind == "text":
-            lum, al = xopp.shade(a.get("color", ""))
             if not ok:
-                halo = -1 if a.get("m5halo") != "1" else 0 if lum >= 250 else 255
-                ok = _lcd.item_text(key, body, px, *(xopp.font_kind(a.get("font", "")) + (255 if lum >= 250 else scale_shade(lum), halo)))
+                lum, halo = a["lum"], a["halo"]
+                ok = _lcd.item_text(key, body, px, a["bold"], a["serif"], 255 if lum >= 250 else scale_shade(lum),
+                                    halo if halo < 0 else 255 if halo >= 128 else 0)
         else:
-            try:
-                al = min(255, max(0, int(a.get("m5alpha", 255))))
-            except ValueError:
-                pass
             if not ok and not quick and key not in self.item_bad:
                 try:
                     data = get_blob(body)
@@ -1231,9 +1247,13 @@ class Note:
         """敷く画像（元の大きさ ow x oh）を置く所 (x, y, w, h)。紙の書き込める所に縦横比を保って収め、真ん中に置く。
         PC の編集ページ（web/inkedit.js の bgRect）と同じ計算"""
         aw, ah = self.SW, self.SH - self.top
+        i = {} if self.single else self.info.get(self.pages[self.cur]) or {}
+        if i.get("w") and i.get("h"):  # 紙と縦横比の違うページは、線と同じ左上に寄せた枠の中
+            m = self.geom().scale(i["w"], i["h"])
+            aw, ah = min(aw, i["w"] * m), min(ah, i["h"] * m)
         s = min(aw / ow, ah / oh)
         w, h = max(1, int(ow * s + 0.5)), max(1, int(oh * s + 0.5))
-        return (aw - w) // 2, self.top + (ah - h) // 2, w, h
+        return int(aw - w) // 2, self.top + int(ah - h) // 2, w, h
 
     def draw_bg(self):
         """ページに画像（NNN.bg.jpg）があれば下に敷き、白黒の点にして、控え（slot 1）に写す。敷いたら True"""
@@ -1244,7 +1264,15 @@ class Note:
             return False
         try:
             with open(path, "rb") as f:
-                data = xopp.read_all(f)
+                data = inksvg.read_all(f)
+            if data[:2] != b"\xff\xd8":  # PNG
+                w, h = png_size(data)
+                x, y, w, h = self.bg_rect(w, h)
+                if not INK2 or not _lcd.item_img(-1, data, w, h):
+                    raise ValueError("image")
+                _lcd.item_draw(-1, x, y, 255, 1)
+                _lcd.snap_save(1)
+                return True
             _w, _h, ow, oh = _lcd.jpg_load(BG_KEY, data, self.SW, self.SH - self.top)
             del data
             x, y, w, h = self.bg_rect(ow, oh)
@@ -1272,7 +1300,7 @@ class Note:
         """(x, y) に触れた線を、白で塗って消す（離したときに消した所を描き直す）。"""
         rr = r4 // 4
         for i, (col, pts) in enumerate(self.page.strokes):
-            if i in hits or is_locked(col) or xopp.is_item(col):  # 文字と画像は、選択してから消す
+            if i in hits or is_locked(col) or inksvg.is_item(col):  # 文字と画像は、選択してから消す
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if x < bx0 - rr or x > bx1 + rr or y < by0 - rr or y > by1 + rr:
@@ -1346,7 +1374,7 @@ class Note:
 
     def set_color(self, i):
         self.color_i = i if INK2 and 0 <= i < len(COLORS) else 0
-        self.col = xopp.pen_col(COLORS[self.color_i][1])
+        self.col = inksvg.pen_col(COLORS[self.color_i][1])
 
     def tool_label(self):
         for k, short, _name in TOOLS:
@@ -1605,7 +1633,7 @@ class Note:
         rr = int(2.5 * self.dpmm)
         for i in range(len(self.page.strokes) - 1, -1, -1):
             col, pts = self.page.strokes[i]
-            if xopp.is_item(col):
+            if inksvg.is_item(col):
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if bx0 - rr <= x <= bx1 + rr and by0 - rr <= y <= by1 + rr and stroke_hit(pts, x, y, rr):
@@ -1616,8 +1644,8 @@ class Note:
         """(x, y) が枠の中にある、文字か画像の番号（上にあるものから）。無ければ None"""
         for i in range(len(self.page.strokes) - 1, -1, -1):
             col, pts = self.page.strokes[i]
-            if xopp.is_item(col):
-                x0, y0, x1, y1 = xopp.item_box(pts)
+            if inksvg.is_item(col):
+                x0, y0, x1, y1 = inksvg.item_box(pts)
                 if x0 <= x <= x1 and y0 <= y <= y1:
                     return i
         return None
@@ -1704,12 +1732,12 @@ class Note:
     def xform_st(self, st, xf):
         """線・文字・画像 1 つを動かす。文字と画像は回せないので、真ん中の位置だけを回す"""
         col, pts = st
-        if not xopp.is_item(col):
+        if not inksvg.is_item(col):
             return col, self.xform_pts(pts, xf)
         import math
 
         cx, cy, sc, ang, dx, dy = xf
-        x0, y0, x1, y1 = xopp.item_box(pts)
+        x0, y0, x1, y1 = inksvg.item_box(pts)
         mx, my = ((x0 + x1) / 2 - cx) * sc, ((y0 + y1) / 2 - cy) * sc
         ca, sa = math.cos(ang), math.sin(ang)
         w, h = max(4, round((x1 - x0) * sc)), max(4, round((y1 - y0) * sc))
@@ -1868,9 +1896,7 @@ class Note:
             c = self.pick_menu([(v, k) for k, v in COLORS])
             self.draw_all()
             if c:
-                fills = all((xopp.look_of(k) or (0, {}))[1].get("m5role") == "fill" for k in cols)
-                self.sel = {"idx": idx}
-                self.set_cols(lambda k: xopp.recolor(k, c, fills))
+                self.set_cols(lambda k: inksvg.recolor(k, c))
                 self.repaint_strokes([self.page.strokes[i] for i in idx])
         elif key == "copy":
             self.clip_put(idx)
@@ -1919,14 +1945,14 @@ class Note:
                 f.write(Page._rec(st))
         os.rename(sd_path(CLIP + ".new"), sd_path(CLIP))
         mkdirs(CLIP_IMG)
-        used = xopp.items_used(sts)
+        used = inksvg.items_used(sts)
         for n in os.listdir(sd_path(CLIP_IMG)):
-            if n[4:-4] not in used:
+            if n[4:] not in used:
                 remove(CLIP_IMG + "/" + n)
         for n in used:
             src = blob_path(n)
             if src and not src.startswith(CLIP_IMG):
-                copy_file(src, "%s/img-%s.bin" % (CLIP_IMG, n))
+                copy_file(src, "%s/img-%s" % (CLIP_IMG, n))
         with open(CLIP_META, "w") as f:
             json.dump({"src": self.page.path, "n": len(sts)}, f)
         self.paste_n = 0
@@ -1950,10 +1976,10 @@ class Note:
             src = None
         self.paste_n = getattr(self, "paste_n", 0) + (1 if src == self.page.path else 0)
         off = int(5 * self.dpmm) * self.paste_n
-        for n in xopp.items_used(clip.strokes):
+        for n in inksvg.items_used(clip.strokes):
             src = blob_path(n)
             if src and src.startswith(CLIP_IMG):
-                copy_file(src, "%s/img-%s.bin" % (self.dir, n))
+                copy_file(src, "%s/img-%s" % (self.dir, n))
         base = max([grp(c) for c, _p in self.page.strokes] + [0])
         remap = {}
         sts = []
@@ -2087,7 +2113,8 @@ class Note:
             if self.cur < len(self.pages) - 1:
                 self.open_page(self.cur + 1)
             elif self.page.strokes:
-                self.pages.append(self.pages[-1] + 1)
+                self.pages.append("%03d" % (page_key(self.pages[-1])[0] + 1))
+                self.info[self.pages[-1]] = {"paper": self.page_paper()}
                 self.open_page(len(self.pages) - 1)
         elif key == "tools":
             self.palette()
@@ -2120,11 +2147,11 @@ class Note:
 
     def menu(self):
         lcd = M5.Lcd
-        paper_name = dict(PAPERS).get(self.paper, "罫線")
+        paper_name = dict(PAPERS).get(self.page_paper(), "罫線")
         items = ([("paste", "貼り付け")] if self.clip_has() else []) + \
             ([] if self.single else [("doc", "文書: %s（押すと選ぶ）" % self.doc)]) + \
             ([("sync", "いま Google ドライブと同期する")] if self.cloud else []) + \
-            [("paper", "紙: %s（押すと変わる）" % paper_name),
+            [("paper", "このページの紙: %s（押すと変わる）" % paper_name),
                  ("delete", "このページを消す"),
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
                  ("help", "PC で見るには"),
@@ -2166,11 +2193,17 @@ class Note:
                 break
             if key == "paper":
                 keys = [k for k, _n in PAPERS]
-                self.paper = keys[(keys.index(self.paper) + 1) % len(keys)] if self.paper in keys else "lines"
+                now = self.page_paper()
+                self.paper = keys[(keys.index(now) + 1) % len(keys)] if now in keys else "lines"  # 次に足すページにも使う
                 self.conf["paper"] = self.paper
                 save_conf(self.conf)
                 self.page.dirty_jpg = bool(self.page.strokes)
-                self.write_xopp(restyle=True)
+                if not self.single:
+                    name = self.pages[self.cur]
+                    self.info.setdefault(name, {})["paper"] = self.paper
+                    if self.stamp(name) or self.page.strokes:
+                        self.xdirty.add(name)
+                        self.write_svgs()
                 self.draw_all()
                 return self.menu()
             if key == "sync":
@@ -2189,11 +2222,10 @@ class Note:
                 self.calibrate()
                 break
             if key == "help":
-                self.message("ページは microSD の notes/%s/ に、001.jpg のような画像でも残ります。"
-                             "ファイルサーバーアプリを起動して、PC のブラウザで http://<出ている IP>/web/inkedit.html を開くと、"
-                             "PC でも見たり書き込んだりできます。そこから画像や PDF に書き込む文書も作れます。"
-                             "notes/%s/%s.xopp は Xournal++（無料）で開けて、書き足して保存したものは次に開いたときに"
-                             "読み込みます。" % (self.doc, self.doc, self.doc))
+                self.message("ページは microSD の notes/%s/ に、001.svg のような SVG と、001.jpg のような画像で残ります。"
+                             "どちらも PC のブラウザで開けます。ファイルサーバーアプリを起動して、PC のブラウザで "
+                             "http://<出ている IP>/web/inkedit.html を開くと、PC でも見たり書き込んだりできます。"
+                             "そこから画像や PDF に書き込む文書も作れます。" % self.doc)
                 break
             break
         self.draw_all()
@@ -2264,9 +2296,8 @@ class Note:
         p.strokes = []
         p.rewrite()
         if len(self.pages) > 1:
-            del self.pages[self.cur]
+            self.drop_page(self.pages.pop(self.cur))
             self.page = None
-            self.write_xopp()
             self.open_page(min(self.cur, len(self.pages) - 1))
         else:
             if not self.single:
