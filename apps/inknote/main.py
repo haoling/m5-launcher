@@ -2038,10 +2038,11 @@ class Note:
                 new[i] = (col, pts)
         return new
 
-    def with_vars(self, sts, p, v):
-        """部品 p（parts_all のもの）の値を v にする（sts を書き換える）"""
-        col, pts = sts[p[1]]
-        sts[p[1]] = (inksvg.with_json(col, parts.set_vars(inksvg.part_json(col), p[2]["vars"], v)), pts)
+    def with_values(self, sts, ps, vs):
+        """部品 ps（parts_all）の値を vs（{番目: {鍵: 値}}）にする（sts を書き換える）"""
+        for k, v in vs.items():
+            col, pts = sts[ps[k][1]]
+            sts[ps[k][1]] = (inksvg.with_json(col, parts.with_values(inksvg.part_json(col), v)), pts)
 
     def set_strokes(self, new):
         """線の並びを new にし、変わった所を描き直す。変わったら True"""
@@ -2085,13 +2086,13 @@ class Note:
             r = parts.tap([p[2] for p in ps], k, self, now)
             if r:
                 new = list(old)
-                self.with_vars(new, ps[k], r[0])
+                self.with_values(new, ps, r[0])
                 new = self.refreshed(new, now)
                 if r[1]:
                     after = self.next_strokes(new, now)
         except parts.Bad as e:
             print("inknote: part", e)
-            self.message("この部品は動かせませんでした。")
+            self.message("この部品は動かせませんでした。\n%s" % e)
             self.asked = True
             new = None
         if self.asked:
@@ -2108,10 +2109,8 @@ class Note:
         if self.single:
             raise parts.Bad("1 ページだけ開いている")
         ps = self.parts_all(sts)
-        vs = parts.next_vars([p[2] for p in ps], now)
         new = list(sts)
-        for p, v in zip(ps, vs):
-            self.with_vars(new, p, v)
+        self.with_values(new, ps, parts.next_values([p[2] for p in ps], now))
         gs = set(grp(c) for c, _p in sts if inksvg.is_part(c))
         return self.refreshed([st for st in new if is_locked(st[0]) or grp(st[0]) in gs], now)
 
@@ -2190,6 +2189,10 @@ class Note:
 
     def confirm(self, text):
         return self.box(text, [[("いいえ", False), ("はい", True)]])
+
+    def pick(self, text, names):
+        """names から 1 つ選んでもらう。やめたら None"""
+        return self.box(text, [[(n, n)] for n in names] + [[("やめる", None)]])
 
     def ask(self, text, now):
         """数を入れてもらう。やめたら None。始めに押した数字は、今の値を置き換える"""
