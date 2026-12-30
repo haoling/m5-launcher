@@ -751,6 +751,8 @@ class Note:
             if isinstance(op, dict) and op.get("path"):
                 self.single = op["path"]
         self.item_keys = {}  # 文字・画像の絵（見た目の番号と大きさ → _lcd.item_* の番号）
+        if INK2:
+            _lcd.item_clear()  # アプリはランチャーと同じプロセスで動くので、前に開いたときの絵が同じ番号で残っている
         self.item_bad = set()  # 出せなかった画像
         self.set_color(self.conf.get("color", 0))
         self.has_bg = False  # いまのページに画像を敷いているか（控えの slot 1 に、敷いた画像と紙の模様がある）
