@@ -56,7 +56,7 @@ class Response:
             pass
 
 
-def request(method, url, data=None, json=None, headers=None, **_):
+def request(method, url, data=None, json=None, headers=None, timeout=None, **_):
     global _n
     import json as _json
 
@@ -69,6 +69,8 @@ def request(method, url, data=None, json=None, headers=None, **_):
     _n += 1
     base = "%s/req%d" % (TMP, _n)
     cmd = ["curl", "-sS", "--connect-timeout", "20", "-X", _q(method), "-o", _q(base + ".body"), "-D", _q(base + ".hdr")]
+    if timeout:  # 全体でかけてよい秒数
+        cmd += ["--max-time", str(timeout)]
     h = dict(headers or {})
     if json is not None:
         data = _json.dumps(json).encode()

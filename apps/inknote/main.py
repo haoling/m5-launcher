@@ -32,6 +32,7 @@ from array import array
 
 import M5
 import _lcd
+import cloud
 import kindle
 import xopp
 
@@ -39,6 +40,7 @@ BLACK = 0x000000
 WHITE = 0xFFFFFF
 NOTES = "/sd/notes"
 DEFAULT_DOC = "note"
+NEW_DOC = "/new"  # 文書の一覧の「＋ 新しいノート」
 INBOX_CONF = "/sd/config/inbox.json"
 CONF = "/sd/config/inknote.json"
 # クリップボード（アプリを閉じても残る。付箋ボードなど、ほかのアプリとも共有する）。形式は .ink と同じ
@@ -156,14 +158,36 @@ def list_docs():
     return [DEFAULT_DOC] + out
 
 
-def import_inkdocs():
-    """受け取り箱で届いた <取り込み先>/inknote/*.inkdoc（tar）を /sd/notes/<文書>/ へ展開する。展開した文書の名前の並び"""
+class Files:
+    """cloud.py に渡す、ファイルの小物"""
+
+
+def inbox_dir():
+    """受け取り箱の取り込み先"""
     try:
         with open(INBOX_CONF) as f:
             dest = json.load(f).get("dest") or "/books"
     except (OSError, ValueError):
         dest = "/books"
-    src = "/sd/" + dest.strip("/") + "/inknote"
+    return "/sd/" + dest.strip("/")
+
+
+def take_cloud_conf():
+    """受け取り箱で届いた inkcloud.json（Google ドライブとの同期の設定）を /sd/config へ移す。移したら True"""
+    for d in (inbox_dir(), inbox_dir() + "/inknote"):
+        p = d + "/inkcloud.json"
+        if exists(p):
+            c = cloud.load(p)
+            if c.get("url") and c.get("key"):
+                copy_file(p, cloud.CONF)
+                remove(p)
+                return True
+    return False
+
+
+def import_inkdocs():
+    """受け取り箱で届いた <取り込み先>/inknote/*.inkdoc（tar）を /sd/notes/<文書>/ へ展開する。展開した文書の名前の並び"""
+    src = inbox_dir() + "/inknote"
     try:
         names = [n for n in os.listdir(sd_path(src)) if n.endswith(".inkdoc")]
     except OSError:
@@ -604,6 +628,16 @@ class Note:
             doc = self.imported[0] if self.imported else self.conf.get("doc", DEFAULT_DOC)
             self.doc = doc if doc in docs else DEFAULT_DOC
             self.set_doc(self.doc)
+        self.cloud = None
+        if not self.single:
+            fresh = take_cloud_conf()
+            f = Files()
+            f.NOTES, f.exists, f.sd_path, f.mkdirs, f.list_docs = NOTES, exists, sd_path, mkdirs, list_docs
+            c = cloud.Cloud(self, f)
+            if c.on:
+                self.cloud = c
+                if fresh:
+                    self.notices.append("Google ドライブとの同期を設定しました。")
         self.undo = []
         path = find_pen()
         self.pen = None
@@ -683,6 +717,74 @@ class Note:
             self.xdirty.add(self.pages[self.cur])
         if not self.single and self.page is not None and self.xdirty:
             self.write_xopp()
+
+    # --- Google ドライブとの同期（cloud.py）
+
+    def rename_doc(self, old, new):
+        os.rename(sd_path(NOTES + "/" + old), sd_path(NOTES + "/" + new))
+        d = NOTES + "/" + new
+        if exists("%s/%s.xopp" % (d, old)):
+            os.rename(sd_path("%s/%s.xopp" % (d, old)), sd_path("%s/%s.xopp" % (d, new)))
+        for k in ("xopp", "at"):
+            m = self.conf.get(k) or {}
+            if old in m:
+                m[new] = m.pop(old)
+        self.xdirty = set()
+        save_conf(self.conf)
+
+    def forget_stamp(self, doc):
+        x = (self.conf.get("xopp") or {}).get(doc)
+        if x:
+            x["stamp"] = None
+
+    def say(self, text):
+        """待っている間に出す（触らなくても次へ進む）"""
+        from launcher import gfx
+
+        gfx.modal(text)
+
+    def cloud_sync(self):
+        """始めるとき・「いま同期する」。開いていた文書に戻す（ページは開かない）"""
+        if not self.cloud:
+            return
+        doc = self.doc
+        self.leave_page()
+        self.page = None
+        try:
+            self.notices += self.cloud.sync(self.say)
+        except cloud.CloudError as e:
+            self.say("%s。Kindle にある分を開きます。" % e)
+            time.sleep(1.5)
+        self.set_doc(self.cloud.renamed.get(doc, doc))
+
+    def cloud_push(self):
+        """終わるとき"""
+        if not self.cloud:
+            return
+        try:
+            left = self.cloud.push_all(self.say)
+            if left:
+                self.say("「%s」は Google ドライブの方も直されています。次に開いたときに、両方を残して分けます。" % "」「".join(left))
+                time.sleep(2)
+        except cloud.CloudError as e:
+            self.say("%s。次に手書きノートを開いたときに送ります。" % e)
+            time.sleep(1.5)
+
+    def new_doc(self):
+        """日付の名前の、新しい文書を作って移る"""
+        tmp = "/tmp/inknote-date"
+        os.system("date +%%Y-%%m-%%d >%s 2>/dev/null" % tmp)  # Kindle の時間帯での日付
+        try:
+            with open(tmp) as f:
+                day = f.read().strip()
+        except OSError:
+            day = ""
+        day = day or "ノート"
+        name, k = day, 2
+        while name in list_docs():
+            name = "%s (%d)" % (day, k)
+            k += 1
+        self.set_doc(name)
 
     # --- Xournal++ の .xopp（PC とやりとりする正本。xopp.py）
     #
@@ -779,10 +881,10 @@ class Note:
         self.save_xstate(list(self.pages))
 
     def set_aside(self):
-        """いまの .xopp（PC で直されたもの）を、敷いた画像と一緒に「<文書> (PC)」という別の文書へ移す"""
-        k, new = 2, self.doc + " (PC)"
+        """いまの .xopp（PC で直されたもの）を、敷いた画像と一緒に「<文書> (別の版)」という別の文書へ移す"""
+        k, new = 2, self.doc + " (別の版)"
         while exists(NOTES + "/" + new):
-            new = "%s (PC %d)" % (self.doc, k)
+            new = "%s (別の版 %d)" % (self.doc, k)
             k += 1
         d = NOTES + "/" + new
         mkdirs(d)
@@ -1782,6 +1884,7 @@ class Note:
         paper_name = dict(PAPERS).get(self.paper, "罫線")
         items = ([("paste", "貼り付け")] if self.clip_has() else []) + \
             ([] if self.single else [("doc", "文書: %s（押すと選ぶ）" % self.doc)]) + \
+            ([("sync", "いま Google ドライブと同期する")] if self.cloud else []) + \
             [("paper", "紙: %s（押すと変わる）" % paper_name),
                  ("delete", "このページを消す"),
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
@@ -1811,9 +1914,13 @@ class Note:
                 break
             key = items[(ty - y0) // ih][0]
             if key == "doc":
+                self.draw_all()  # メニューを消してから一覧を出す
                 doc = self.pick_doc()
-                if doc and doc != self.doc:
-                    self.set_doc(doc)
+                if doc == NEW_DOC or doc and doc != self.doc:
+                    if doc == NEW_DOC:
+                        self.new_doc()
+                    else:
+                        self.set_doc(doc)
                     self.open_page(self.cur)
                     self.show_notices()
                     return
@@ -1827,6 +1934,11 @@ class Note:
                 self.write_xopp(restyle=True)
                 self.draw_all()
                 return self.menu()
+            if key == "sync":
+                self.cloud_sync()
+                self.open_page(self.cur)
+                self.show_notices()
+                return
             if key == "delete":
                 self.delete_page()
                 return
@@ -1848,9 +1960,9 @@ class Note:
         self.draw_all()
 
     def pick_doc(self):
-        """文書の一覧を出して選んでもらう。選んだ名前か None（やめた）"""
+        """文書の一覧を出して選んでもらう。選んだ名前か NEW_DOC か None（やめた）"""
         lcd = M5.Lcd
-        docs = list_docs()
+        docs = [NEW_DOC] + list_docs()
         x, w, ih = 60, self.W - 120, 72
         y0 = self.BAR + 20
         per = max(1, (self.H - y0 - 40) // ih - 1)  # 1 行は「前へ・次へ・やめる」
@@ -1867,7 +1979,7 @@ class Note:
                 yy = y0 + i * ih
                 if i:
                     lcd.fillRect(x + 12, yy, w - 24, 2, BLACK)
-                label = ("● " if d == self.doc else "") + ("ノート" if d == DEFAULT_DOC else d)
+                label = ("● " if d == self.doc else "") + {NEW_DOC: "＋ 新しいノート", DEFAULT_DOC: "ノート"}.get(d, d)
                 lcd.drawString(label, x + 24, yy + (ih - 24) // 2)
             yy = y0 + len(shown) * ih
             lcd.fillRect(x, yy, w, 2, BLACK)
@@ -2009,6 +2121,7 @@ class Note:
     def run(self):
         if self.pen and not self.pen.calibrated:
             self.calibrate()
+        self.cloud_sync()
         self.open_page(self.cur)
         if self.imported:
             self.message("届いた文書を取り込みました: " + "、".join(self.imported))
@@ -2289,6 +2402,7 @@ def main():
     finally:
         try:
             note.leave_page()
+            note.cloud_push()
         finally:
             if note.pen:
                 note.pen.close()
