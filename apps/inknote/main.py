@@ -16,6 +16,8 @@
 #   書くたびに足していく。ページを離れるとき・終わるときに <文書>/NNN.jpg（画像）も書くので、ファイルサーバーアプリで
 #   PC から見られる。同じときに <文書>/NNN.svg（1 ページ = 1 枚の SVG。inksvg.py）も書き、これを PC とやりとりする正本にする
 #   （Google ドライブとの同期は cloud.py）。SVG の方が新しければ、文書を開くときに読み込んで .ink を作り直す
+# - 部品（チェックを入れると時刻が入る、残りの数を出す、など）: PC のブラウザ版で置き、指で触ると動く（parts.py）。ペンでは、
+#   ふつうに書ける。ペンの無い Kindle では、選択の道具のときに触ると動く
 # - 画像・PDF への書き込み: <文書>/NNN.bg.jpg があるページは、それを紙の代わりに下に敷く（紙の書き込める所に、縦横比を
 #   保って収め、真ん中に置く）。速い書き換え（A2）で書けるよう、敷いた画像は白黒の点（ディザ）にして出す。
 #   PC からは、受け取り箱の送信ページで「手書きノートで書き込む」にして送るか（<取り込み先>/inknote/<文書>.inkdoc が届き、
@@ -36,6 +38,7 @@ import _lcd
 import cloud
 import kindle
 import inksvg
+import parts
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -126,20 +129,17 @@ def save_conf(c):
 
 
 def load_styles():
-    """inksvg.STYLES を読む（番号は .ink に残っているので、順番を変えない）"""
+    """inksvg.STYLES を読む（番号は .ink に残っているので、順番を変えない）。1 行に 1 つの JSON の文字列。足すときは後ろに書くだけ"""
     try:
-        with open(STYLES) as f:
-            inksvg.STYLES[:] = json.load(f)
-        _kept[0] = len(inksvg.STYLES)
+        with open(STYLES, "rb") as f:
+            data = inksvg.read_all(f)
+        old = data[:1] == b"["  # 前の版は、全体が 1 つの並び
+        lines = data.split(b"\n")
+        inksvg.STYLES[:] = json.loads(data) if old else [json.loads(x) for x in lines[:-1]]
+        _kept[0] = -1 if old or lines[-1] else len(inksvg.STYLES)  # 書きかけで止まった行があれば、次に全部書き直す
         return True
     except (OSError, ValueError):
         return False
-
-
-def save_styles():
-    with open(STYLES + ".new", "w") as f:
-        json.dump(inksvg.STYLES, f)
-    os.rename(sd_path(STYLES + ".new"), sd_path(STYLES))
 
 
 _kept = [0]
@@ -147,9 +147,16 @@ _kept = [0]
 
 def keep_styles():
     """見た目の表が増えていたら残す（.ink より先に呼ぶ）"""
-    if len(inksvg.STYLES) != _kept[0]:
-        save_styles()
-        _kept[0] = len(inksvg.STYLES)
+    n = _kept[0]
+    if len(inksvg.STYLES) == n:
+        return
+    p = STYLES if n > 0 else STYLES + ".new"
+    with open(p, "ab" if n > 0 else "wb") as f:
+        for s in inksvg.STYLES[max(0, n):]:
+            f.write(json.dumps(s).encode() + b"\n")
+    if n <= 0:
+        os.rename(sd_path(p), sd_path(STYLES))
+    _kept[0] = len(inksvg.STYLES)
 
 
 # 画像の中身は、文書のフォルダの img-<番号>（番号は、中身のハッシュ.拡張子）に残す。ほかの文書から貼るときは CLIP_IMG から写す
@@ -557,6 +564,7 @@ class Page:
                 pts = array("h", [int(pts[k] * (sx if k % 3 == 0 else sy)) for k in range(len(pts))])
             self.strokes.append(((col & 0x7FFF) | (look << 16), pts))
             look = 0
+        self.strokes = inksvg.drop_orphans(self.strokes)
 
     def _header(self):
         return b"INK1" + bytes(array("h", [self.sw, self.sh]))
@@ -1122,10 +1130,12 @@ class Note:
         col, pts = st
         look = inksvg.look_of(col)
         if look is None or not INK2:
-            if look and look[0] != "stroke":
+            if look and (look[0] != "stroke" or look[1]["hide"]):
                 return (0, 0, 0, 0)
             return _lcd.ink(pts, ink_color(col), mode)
         kind, a, body = look
+        if a["hide"] or kind == "text" and not body.strip():
+            return (0, 0, 0, 0)
         if kind == "stroke":
             lum, al, marker = a["lum"], a["al"], a["marker"]
             if marker:
@@ -1299,8 +1309,9 @@ class Note:
     def erase_at(self, x, y, r4, hits):
         """(x, y) に触れた線を、白で塗って消す（離したときに消した所を描き直す）。"""
         rr = r4 // 4
+        keep = set(grp(c) for c, _p in self.page.strokes if inksvg.is_part(c))
         for i, (col, pts) in enumerate(self.page.strokes):
-            if i in hits or is_locked(col) or inksvg.is_item(col):  # 文字と画像は、選択してから消す
+            if i in hits or is_locked(col) or inksvg.is_item(col) or grp(col) in keep:  # 文字と画像と部品は、選択してから消す
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if x < bx0 - rr or x > bx1 + rr or y < by0 - rr or y > by1 + rr:
@@ -1322,11 +1333,14 @@ class Note:
         self.page.rewrite()
         self.undo.append(("del", removed))
         self.repaint_strokes([s for _i, s in removed])
+        self.parts_refresh()
 
     def repaint_strokes(self, strokes):
         x0 = y0 = 1 << 20
         x1 = y1 = -1
-        for _col, pts in strokes:
+        for col, pts in strokes:
+            if inksvg.is_part(col):
+                continue
             a, b, c, d = bbox(pts)
             x0, y0, x1, y1 = min(x0, a), min(y0, b), max(x1, c), max(y1, d)
         if x1 >= 0:
@@ -1341,6 +1355,11 @@ class Note:
         if not self.undo:
             return
         kind, data = self.undo.pop()
+        if kind == "all":
+            self.page.strokes, old = data, self.page.strokes
+            self.page.rewrite()
+            self.repaint_changed(old)
+            return
         if kind == "cols":
             for i, col in data:
                 self.page.strokes[i] = (col, self.page.strokes[i][1])
@@ -1366,6 +1385,7 @@ class Note:
                 self.page.strokes.insert(i, st)
             self.page.rewrite()
             self.repaint_strokes([s for _i, s in data])
+        self.parts_refresh()
 
     # --- 図形とスタンプ
     #
@@ -1562,6 +1582,8 @@ class Note:
         x0 = y0 = 1 << 20
         x1 = y1 = -1
         for i in idx:
+            if inksvg.is_part(self.page.strokes[i][0]):
+                continue
             a, b, c, d = bbox(self.page.strokes[i][1])
             x0, y0, x1, y1 = min(x0, a), min(y0, b), max(x1, c), max(y1, d)
         m = int(2 * self.dpmm)
@@ -1633,7 +1655,7 @@ class Note:
         rr = int(2.5 * self.dpmm)
         for i in range(len(self.page.strokes) - 1, -1, -1):
             col, pts = self.page.strokes[i]
-            if inksvg.is_item(col):
+            if inksvg.is_item(col) or inksvg.hidden(col):
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if bx0 - rr <= x <= bx1 + rr and by0 - rr <= y <= by1 + rr and stroke_hit(pts, x, y, rr):
@@ -1644,19 +1666,18 @@ class Note:
         """(x, y) が枠の中にある、文字か画像の番号（上にあるものから）。無ければ None"""
         for i in range(len(self.page.strokes) - 1, -1, -1):
             col, pts = self.page.strokes[i]
-            if inksvg.is_item(col):
+            if inksvg.is_item(col) and not inksvg.hidden(col):
                 x0, y0, x1, y1 = inksvg.item_box(pts)
                 if x0 <= x <= x1 and y0 <= y <= y1:
                     return i
         return None
 
-    def sel_begin(self, x, y):
+    def sel_begin(self, x, y, mode=None):
         sel = self.sel
         self.drag = None
         if sel:
             hs, hr = self.sel_handles(sel["box"])
-            mode = None
-            for k, (hx, hy) in hs.items():
+            for k, (hx, hy) in hs.items() if mode is None else ():
                 if (x - hx) ** 2 + (y - hy) ** 2 <= (hr * 1.6) ** 2:
                     mode = k
             x0, y0, x1, y1 = sel["box"]
@@ -1678,6 +1699,10 @@ class Note:
                 self.drag = {"mode": mode, "x0": x, "y0": y, "x": x, "y": y, "t": 0, "box": None, "old": old}
                 return
             self.sel_clear()
+        g = 0 if self.pen else self.part_at(x, y)
+        if g:  # ペンの無い Kindle: 触って離せば部品が動き、引きずれば移動する
+            self.drag = {"mode": "part", "g": g, "x": x, "y": y}
+            return
         i = self.sel_pick(x, y)
         if i is not None:
             self.sel_show(self.with_groups([i]))
@@ -1690,7 +1715,9 @@ class Note:
     def sel_bbox_of(self, sts):
         x0 = y0 = 1 << 20
         x1 = y1 = -1
-        for _c, pts in sts:
+        for col, pts in sts:
+            if inksvg.is_part(col):
+                continue
             a, b, c, d = bbox(pts)
             x0, y0, x1, y1 = min(x0, a), min(y0, b), max(x1, c), max(y1, d)
         return x0 - 4, y0 - 4, x1 + 4, y1 + 4
@@ -1732,6 +1759,8 @@ class Note:
     def xform_st(self, st, xf):
         """線・文字・画像 1 つを動かす。文字と画像は回せないので、真ん中の位置だけを回す"""
         col, pts = st
+        if inksvg.is_part(col):
+            return st
         if not inksvg.is_item(col):
             return col, self.xform_pts(pts, xf)
         import math
@@ -1753,6 +1782,11 @@ class Note:
     def sel_move(self, x, y):
         d = self.drag
         if not d or d["mode"] == "picked":
+            return
+        if d["mode"] == "part":
+            if (x - d["x"]) ** 2 + (y - d["y"]) ** 2 > (2.5 * self.dpmm) ** 2:
+                self.sel_show([i for i, st in enumerate(self.page.strokes) if grp(st[0]) == d["g"]])
+                self.sel_begin(d["x"], d["y"], "move")
             return
         now = time.ticks_ms()
         if d["mode"] == "lasso":
@@ -1781,6 +1815,9 @@ class Note:
         d, self.drag = self.drag, None
         if not d or d["mode"] == "picked":
             return
+        if d["mode"] == "part":
+            self.part_tap(d["g"])
+            return
         if d["mode"] == "lasso":
             self.undo_preview(d["box"])
             _lcd.snap_free()
@@ -1788,7 +1825,7 @@ class Note:
             idx = []
             if len(poly) >= 3:
                 for i, (_c, pts) in enumerate(self.page.strokes):
-                    n = len(pts) // 3
+                    n = 0 if inksvg.hidden(_c) else len(pts) // 3
                     inside = sum(1 for k in range(n) if point_in_poly(pts[k * 3], pts[k * 3 + 1], poly))
                     if n and inside * 10 >= n * 6:
                         idx.append(i)
@@ -1829,6 +1866,7 @@ class Note:
         self.page.rewrite()
         self.undo.append(("del", removed))
         self.repaint_strokes([st for _i, st in removed])
+        self.parts_refresh()
 
     # --- 選んだ線の操作（グループ・ロック・複製・別のページへ）
 
@@ -1850,6 +1888,8 @@ class Note:
         old = []
         for i in self.sel["idx"]:
             col, pts = self.page.strokes[i]
+            if inksvg.is_part(col):
+                continue
             old.append((i, col))
             self.page.strokes[i] = (fn(col), pts)
         self.page.rewrite()
@@ -1863,7 +1903,10 @@ class Note:
         grouped = len(gs) == 1 and 0 not in gs
         locked = self.sel_locked()
         items = []
-        if len(idx) > 1 or grouped:
+        part = any(inksvg.is_part(c) for c in cols)
+        if part and grouped:
+            items.append(("plain", "部品をやめて、ふつうの線と文字にする"))
+        elif not part and (len(idx) > 1 or grouped):  # 部品は、ほかのものと 1 つのグループにはできない
             items.append(("ungroup", "グループを解く") if grouped else ("group", "グループにする"))
         items.append(("unlock", "ロックを解く") if locked else ("lock", "ロックする（選ぶだけにする）"))
         if INK2 and not locked:
@@ -1886,6 +1929,14 @@ class Note:
         elif key == "ungroup":
             self.sel = {"idx": idx}
             self.set_cols(lambda c: c & ~C_GROUP)
+        elif key == "plain":
+            old = self.page.strokes
+            self.page.strokes = [st if i not in idx else (st[0] & ~C_GROUP, st[1]) for i, st in enumerate(old)
+                                 if i not in idx or not inksvg.hidden(st[0])]  # 動きと、隠れているものは消える
+            self.page.rewrite()
+            self.undo.append(("all", old))
+            self.parts_refresh()
+            idx = [i for i, st in enumerate(self.page.strokes) if any(st[1] is old[k][1] for k in idx)]
         elif key == "lock":
             self.sel = {"idx": idx}
             self.set_cols(lambda c: c | C_LOCK)
@@ -1933,6 +1984,233 @@ class Note:
         if not (x <= tx < x + w and y0 <= ty < y0 + ih * len(items)):
             return None
         return items[(ty - y0) // ih][0]
+
+    # --- 部品（触ると動くもの。parts.py）
+
+    def parts_all(self, sts=None):
+        """線の並び sts（無ければこのページ）の、動かせる部品 [(グループの番号, 動きのある番号, parts.load の結果), ...]"""
+        sts = self.page.strokes if sts is None else sts
+        out = {}
+        for i, (col, _p) in enumerate(sts):
+            if inksvg.is_part(col):
+                p = parts.load(inksvg.part_json(col))
+                if p:
+                    out[grp(col)] = (grp(col), i, p)
+        live = set(grp(c) for c, _p in sts if not inksvg.is_part(c)) if out else ()
+        return [out[g] for g in sorted(out) if g in live]
+
+    def part_at(self, x, y):
+        """(x, y) にある部品のグループの番号。無ければ 0"""
+        gs = [p[0] for p in self.parts_all()]
+        for pad in (0, 2.5 * self.dpmm):  # 指は太いので、外側も少しだけ当たりにする
+            for g in reversed(gs):
+                b = self.sel_bbox_of([st for st in self.page.strokes if grp(st[0]) == g and not inksvg.hidden(st[0])])
+                if b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad:
+                    return g
+        return 0
+
+    def now(self):
+        """(年, 月, 日, 時, 分)。Kindle の時間帯"""
+        tmp = "/tmp/inknote-date"
+        os.system("date '+%%Y %%m %%d %%H %%M' >%s 2>/dev/null" % tmp)
+        try:
+            with open(tmp) as f:
+                v = [int(x) for x in f.read().split()]
+        except (OSError, ValueError):
+            v = []
+        return v if len(v) == 5 else time.localtime()[:5]
+
+    def refreshed(self, old, now):
+        """部品の値から、見せる・隠すと文字を計算し直した線の並び"""
+        ps = self.parts_all(old)
+        new = list(old)
+        view = {p[0]: v for p, v in zip(ps, parts.views([p[2] for p in ps], now)) if v}
+        for i, (col, pts) in enumerate(old if view else ()):
+            v = view.get(grp(col))
+            k = v and inksvg.el_id(col)
+            if not k:
+                continue
+            if k in v[0]:
+                col = inksvg.with_shown(col, v[0][k])
+            if k in v[1]:
+                col, pts = inksvg.with_text((col, pts), v[1][k])
+            if (col, pts) != old[i]:
+                new[i] = (col, pts)
+        return new
+
+    def with_vars(self, sts, p, v):
+        """部品 p（parts_all のもの）の値を v にする（sts を書き換える）"""
+        col, pts = sts[p[1]]
+        sts[p[1]] = (inksvg.with_json(col, parts.set_vars(inksvg.part_json(col), p[2]["vars"], v)), pts)
+
+    def set_strokes(self, new):
+        """線の並びを new にし、変わった所を描き直す。変わったら True"""
+        old = self.page.strokes
+        if new == old:
+            return False
+        self.page.strokes = new
+        self.page.rewrite()
+        self.repaint_changed(old)
+        return True
+
+    def parts_refresh(self):
+        self.set_strokes(self.refreshed(self.page.strokes, self.now))
+
+    def repaint_changed(self, old):
+        """old から変わったものの所を描き直す"""
+        keep = set(id(st) for st in old) & set(id(st) for st in self.page.strokes)
+        for sts in (old, self.page.strokes):
+            for st in sts:
+                if id(st) not in keep and not inksvg.hidden(st[0]):
+                    x0, y0, x1, y1 = self.sel_bbox_of([st])
+                    self.repaint(x0, y0, x1, y1, 2)
+        self.flush()
+
+    def part_tap(self, g):
+        """部品 g を触った"""
+        self.poly_commit()
+        self.sel_clear()
+        ps = self.parts_all()
+        k = [p[0] for p in ps].index(g)
+        self.asked = False
+        at = []
+
+        def now():
+            at[:] = at or [self.now()]  # 触っている間は同じ時刻にする
+            return at[0]
+
+        old = self.page.strokes
+        new = after = None
+        try:
+            r = parts.tap([p[2] for p in ps], k, self, now)
+            if r:
+                new = list(old)
+                self.with_vars(new, ps[k], r[0])
+                new = self.refreshed(new, now)
+                if r[1]:
+                    after = self.next_strokes(new, now)
+        except parts.Bad as e:
+            print("inknote: part", e)
+            self.message("この部品は動かせませんでした。")
+            self.asked = True
+            new = None
+        if self.asked:
+            self.draw_all()  # 聞いた箱を消す
+        if new is None:
+            return
+        if self.set_strokes(new):
+            self.undo.append(("all", old))
+        if after is not None:
+            self.add_next(after)
+
+    def next_strokes(self, sts, now):
+        """次のページの線の並び。写すのは部品とロックしたものだけで、部品は next を動かした後の値にする"""
+        if self.single:
+            raise parts.Bad("1 ページだけ開いている")
+        ps = self.parts_all(sts)
+        vs = parts.next_vars([p[2] for p in ps], now)
+        new = list(sts)
+        for p, v in zip(ps, vs):
+            self.with_vars(new, p, v)
+        gs = set(grp(c) for c, _p in sts if inksvg.is_part(c))
+        return self.refreshed([st for st in new if is_locked(st[0]) or grp(st[0]) in gs], now)
+
+    def add_next(self, sts):
+        """すぐ後ろに、大きさ・紙・敷いた画像が同じで、線が sts のページを足して開く"""
+        name = self.pages[self.cur]
+        new = "%03d" % (page_key(name)[0] + 1) if self.cur == len(self.pages) - 1 else after(name, self.pages)
+        self.leave_page()  # いまのページの SVG を書く。それを元にする
+        g = self.geom()
+        raw = inksvg.load(self.file(name, "svg"))
+        try:
+            pg = Page(self.file(new, "ink"), self.SW, self.SH)
+            pg.strokes = sts
+            pg.rewrite()
+            if exists(self.file(name, "bg.jpg")):
+                copy_file(self.file(name, "bg.jpg"), self.file(new, "bg.jpg"))
+            self.info[new] = {"paper": self.page_paper()}
+            if raw is not None:
+                path = self.file(new, "svg")
+                inksvg.save(path, inksvg.update_page(inksvg.only_known(raw, g), sts, g))
+                os.rename(sd_path(path + ".new"), sd_path(path))
+                self.set_info(new, inksvg.load(path), sts)
+            else:
+                self.xdirty.add(new)
+            self.save_info()
+        except (OSError, MemoryError, ValueError) as e:
+            print("inknote: next page", repr(e))
+            self.drop_page(new)
+            self.message("次のページを作れませんでした。")
+            self.draw_all()
+            return
+        raw = None
+        self.pages.insert(self.cur + 1, new)
+        self.open_page(self.cur + 1)
+
+    def box(self, text, rows, now=None):
+        """文と、ボタンの並び rows（[[(名前, 鍵), ...], ...]）の箱を出し、押したボタンの鍵を返す（箱の外は、待ち続ける）"""
+        from launcher import gfx
+
+        lcd = M5.Lcd
+        self.asked = True
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        w, bh = min(560, self.W - 80), 84
+        lines = gfx.wrap(text, w - 48)[:8]
+        h = 32 + 36 * len(lines) + (60 if now is not None else 0) + 16 + bh * len(rows) + 16
+        x, y0 = (self.W - w) // 2, (self.H - h) // 2
+        lcd.startWrite()
+        lcd.fillRect(x - 4, y0 - 4, w + 8, h + 8, BLACK)
+        lcd.fillRect(x, y0, w, h, WHITE)
+        lcd.setTextColor(BLACK, WHITE)
+        y = y0 + 32
+        for t in lines:
+            lcd.drawString(t, x + 24, y)
+            y += 36
+        if now is not None:
+            lcd.drawCenterString(now or "0", self.W // 2, y + 12)
+            lcd.fillRect(x + 24, y + 48, w - 48, 2, BLACK)
+            y += 60
+        y += 16
+        cells = []
+        for row in rows:
+            cw = (w - 32) // len(row)
+            for i, (name, key) in enumerate(row):
+                cx = x + 16 + cw * i
+                lcd.fillRect(cx + 4, y + 4, cw - 8, bh - 8, BLACK)
+                lcd.fillRect(cx + 6, y + 6, cw - 12, bh - 12, WHITE)
+                lcd.drawCenterString(name, cx + cw // 2, y + (bh - 24) // 2)
+                cells.append((cx, y, cw, bh, key))
+            y += bh
+        lcd.endWrite()
+        while True:
+            tx, ty = self.wait_tap()
+            for cx, cy, cw, ch, key in cells:
+                if cx <= tx < cx + cw and cy <= ty < cy + ch:
+                    return key
+
+    def confirm(self, text):
+        return self.box(text, [[("いいえ", False), ("はい", True)]])
+
+    def ask(self, text, now):
+        """数を入れてもらう。やめたら None。始めに押した数字は、今の値を置き換える"""
+        s, fresh = parts.show(now), True
+        rows = [[(c, c) for c in r] for r in ("789", "456", "123", "0.")] + [[("やめる", "no"), ("1 字消す", "del"), ("決める", "ok")]]
+        rows[3].append(("−", "-"))
+        while True:
+            k = self.box(text, rows, s)
+            if k == "no":
+                return None
+            if k == "ok":
+                return s
+            if k == "del":
+                s = "" if fresh else s[:-1]
+            elif k == "-":
+                s = s[1:] if s[:1] == "-" else "-" + s
+            else:
+                s = "" if fresh else s
+                if len(s) < 12 and not (k == "." and "." in s):
+                    s += k
+            fresh = False
 
     # --- クリップボード
 
@@ -1995,6 +2273,7 @@ class Note:
             self.draw_st(st, 3)
         self.undo.append(("add", sts))
         self.flush()
+        self.parts_refresh()
         n = len(self.page.strokes)
         self.tool = "select"
         self.conf["tool"] = "select"
@@ -2406,7 +2685,8 @@ class Note:
             self.demo()
         pen = self.pen
         stroke = None  # 書いている線: [色, array, 消しゴムか, 消した線]
-        last_touch = False
+        last_touch = raw_touch = False
+        near_at = time.ticks_ms() - 1000  # ペンが近くにあった時刻
         while True:
             if pen:
                 got = False
@@ -2435,9 +2715,29 @@ class Note:
                         self.press(key)
                 elif not pen:
                     stroke = self.finger_draw(x, y)
+                elif not raw_touch and time.ticks_diff(time.ticks_ms(), near_at) > 500:
+                    self.finger_tap(x, y)
+                    down = M5.Touch.getCount() > 0
+            if pen and pen.near:
+                near_at = time.ticks_ms()
             last_touch = down
+            raw_touch = M5.Touch.getCount() > 0
             if not pen:
                 time.sleep_ms(10)
+
+    def finger_tap(self, x, y):
+        """ペンのある Kindle: 紙を指で短く触ったときだけ、そこの部品を動かす。手のひらは、長い・動く・ペンが近づく、で見分ける"""
+        t = time.ticks_ms()
+        while M5.Touch.getCount() > 0:
+            dx, dy = (M5.Touch.getX() - x) * self.S, (M5.Touch.getY() - y) * self.S
+            self.pen.read(10)
+            if self.pen.near or M5.Touch.getCount() > 1 or time.ticks_diff(time.ticks_ms(), t) > 700 or \
+                    dx * dx + dy * dy > (3 * self.dpmm) ** 2:
+                return
+            M5.update()
+        g = self.part_at(int(x * self.S), int(y * self.S))
+        if g:
+            self.part_tap(g)
 
     def pen_step(self, stroke):
         pen = self.pen
