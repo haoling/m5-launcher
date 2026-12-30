@@ -16,8 +16,8 @@
 #   書くたびに足していく。ページを離れるとき・終わるときに <文書>/NNN.jpg（画像）も書くので、ファイルサーバーアプリで
 #   PC から見られる。同じときに <文書>/NNN.svg（1 ページ = 1 枚の SVG。inksvg.py）も書き、これを PC とやりとりする正本にする
 #   （Google ドライブとの同期は cloud.py）。SVG の方が新しければ、文書を開くときに読み込んで .ink を作り直す
-# - 部品（チェックを入れると時刻が入る、残りの数を出す、など）: PC のブラウザ版で置き、指で触ると動く（parts.py）。ペンでは、
-#   ふつうに書ける。ペンの無い Kindle では、選択の道具のときに触ると動く
+# - 部品（チェックを入れると時刻が入る、残りの数を出す、など）: PC のブラウザ版で置き、指で触ると動く（parts.py）。
+#   部品のあるページは、部品を触ることと、手書き欄（ink:id="area" の四角の中）に書くことだけができる（Note.form）
 # - 画像・PDF への書き込み: <文書>/NNN.bg.jpg があるページは、それを紙の代わりに下に敷く（紙の書き込める所に、縦横比を
 #   保って収め、真ん中に置く）。速い書き換え（A2）で書けるよう、敷いた画像は白黒の点（ディザ）にして出す。
 #   PC からは、受け取り箱の送信ページで「手書きノートで書き込む」にして送るか（<取り込み先>/inknote/<文書>.inkdoc が届き、
@@ -679,6 +679,12 @@ def stroke_hit(pts, x, y, rr):
     return False
 
 
+def extent(pts):
+    """線の点の囲み (x0, y0, x1, y1)。太さは含めない"""
+    xs, ys = [[pts[i] for i in range(k, len(pts), 3)] for k in (0, 1)]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def bbox(pts):
     """線の囲み (x0, y0, x1, y1)。線の点は書き終えたら変えないので、覚えておく。"""
     k = id(pts)
@@ -781,6 +787,7 @@ class Note:
             except OSError as e:
                 print("inknote: pen open failed", e)
         self.buttons = []
+        self._form = None
 
     # --- ページの出し入れ
 
@@ -1229,6 +1236,9 @@ class Note:
         right = [("操作" if self.sel else "≡", "menu", False), ("戻す", "undo", False),
                  ("削除", "delsel", False) if self.sel and not self.sel_locked() else ("消", "eraser", self.eraser),
                  (self.tool_label(), "tools", False)]
+        form = None if self.sel else self.form()
+        if form and not form[0]:  # 書ける所が無い
+            right = right[:2]
         x = W - gap
         for label, key, on in right:
             x -= bw
@@ -1309,13 +1319,18 @@ class Note:
     def erase_at(self, x, y, r4, hits):
         """(x, y) に触れた線を、白で塗って消す（離したときに消した所を描き直す）。"""
         rr = r4 // 4
-        keep = set(grp(c) for c, _p in self.page.strokes if inksvg.is_part(c))
+        form = self.form()
         for i, (col, pts) in enumerate(self.page.strokes):
-            if i in hits or is_locked(col) or inksvg.is_item(col) or grp(col) in keep:  # 文字と画像と部品は、選択してから消す
+            if i in hits or is_locked(col) or inksvg.is_item(col) or form and grp(col):  # 文字と画像は、選択してから消す
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if x < bx0 - rr or x > bx1 + rr or y < by0 - rr or y > by1 + rr:
                 continue
+            if form:  # 手書き欄に収まる線だけ
+                m = 1.5 * self.dpmm
+                x0, y0, x1, y1 = extent(pts)
+                if not any(a - m <= x0 and b - m <= y0 and x1 <= c + m and y1 <= d + m for a, b, c, d in form[0]):
+                    continue
             if stroke_hit(pts, x, y, rr):
                 hits[i] = True
                 big = array("h", pts)
@@ -1397,6 +1412,8 @@ class Note:
         self.col = inksvg.pen_col(COLORS[self.color_i][1])
 
     def tool_label(self):
+        if self.form():
+            return "ペン"
         for k, short, _name in TOOLS:
             if k == self.tool:
                 return short
@@ -1643,7 +1660,7 @@ class Note:
         if not self.sel:
             return
         d = self.sel["drawn"]
-        self.sel = None
+        self.sel = self._form = None
         if d:
             _lcd.snap_restore(d[0], d[1], d[2], d[3], 2)
         _lcd.snap_free()
@@ -1699,10 +1716,6 @@ class Note:
                 self.drag = {"mode": mode, "x0": x, "y0": y, "x": x, "y": y, "t": 0, "box": None, "old": old}
                 return
             self.sel_clear()
-        g = 0 if self.pen else self.part_at(x, y)
-        if g:  # ペンの無い Kindle: 触って離せば部品が動き、引きずれば移動する
-            self.drag = {"mode": "part", "g": g, "x": x, "y": y}
-            return
         i = self.sel_pick(x, y)
         if i is not None:
             self.sel_show(self.with_groups([i]))
@@ -1814,9 +1827,6 @@ class Note:
     def sel_end(self):
         d, self.drag = self.drag, None
         if not d or d["mode"] == "picked":
-            return
-        if d["mode"] == "part":
-            self.part_tap(d["g"])
             return
         if d["mode"] == "lasso":
             self.undo_preview(d["box"])
@@ -1999,15 +2009,73 @@ class Note:
         live = set(grp(c) for c, _p in sts if not inksvg.is_part(c)) if out else ()
         return [out[g] for g in sorted(out) if g in live]
 
-    def part_at(self, x, y):
-        """(x, y) にある部品のグループの番号。無ければ 0"""
-        gs = [p[0] for p in self.parts_all()]
-        for pad in (0, 2.5 * self.dpmm):  # 指は太いので、外側も少しだけ当たりにする
-            for g in reversed(gs):
-                b = self.sel_bbox_of([st for st in self.page.strokes if grp(st[0]) == g and not inksvg.hidden(st[0])])
-                if b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad:
+    def form(self):
+        """部品のあるページなら (手書き欄の四角の並び, 触れる部品の [(グループの番号, 四角), ...])、無ければ None。
+        部品のあるページは、部品を触ることと、手書き欄に書くことだけができる（直すのは PC で）"""
+        sts = self.page.strokes
+        f = self._form
+        if f and f[0] is sts and f[1] == len(sts):
+            return f[2]
+        r = None
+        if any(inksvg.is_part(c) for c, _p in sts):
+            ps = dict((p[0], p[2]) for p in self.parts_all())
+            areas, own = [], {}
+            for col, pts in sts:
+                g = grp(col)
+                if g not in ps or inksvg.is_part(col) or inksvg.hidden(col):
+                    continue
+                if inksvg.el_id(col) == "area":
+                    areas.append(extent(pts))
+                    ps[g] = {}  # 手書き欄のある部品は、触っても動かない
+                own.setdefault(g, []).append((col, pts))
+            r = areas, [(g, self.sel_bbox_of(own[g])) for g in sorted(own) if ps[g].get("tap")]
+        self._form = [sts, len(sts), r]
+        return r
+
+    def area_at(self, x, y):
+        for a in self.form()[0]:
+            if a[0] <= x <= a[2] and a[1] <= y <= a[3]:
+                return a
+        return None
+
+    def part_at(self, x, y, pad=2.5):
+        """(x, y) にある、触れる部品のグループの番号。無ければ 0。pad は、外側も当たりにする幅（mm。指は太いので）"""
+        form = self.form()
+        for m in (0, pad * self.dpmm) if form else ():
+            for g, b in reversed(form[1]):
+                if b[0] - m <= x <= b[2] + m and b[1] - m <= y <= b[3] + m:
                     return g
         return 0
+
+    def form_step(self, stroke, x, y, er, pressure):
+        """部品のあるページで、ペンか指が (x, y) にある。手書き欄の中なら書き（消し）、ほかで軽く触って離せば部品が動く。
+        stroke は書いている線か、["idle", 始まりの x, y, 時刻, 動いたか]"""
+        idle = stroke is None or stroke[0] == "idle"
+        if stroke is None:
+            stroke = ["idle", x, y, time.ticks_ms(), not self.part_at(x, y, 0) and self.area_at(x, y) is not None]
+        elif idle and (x - stroke[1]) ** 2 + (y - stroke[2]) ** 2 > (3 * self.dpmm) ** 2:
+            stroke[4] = True
+        a = self.area_at(x, y)
+        if idle:
+            if not stroke[4] or a is None:
+                return stroke
+            stroke = [1 if er else 0, array("h"), er, {}, a]
+        if not stroke[2]:
+            x0, y0, x1, y1 = stroke[4]
+            if not (x0 <= x <= x1 and y0 <= y <= y1):  # 欄の外へ出た: 縁までの線にして終わる
+                pts = stroke[1]
+                px, py = pts[-3], pts[-2]
+                t = 1.0
+                for v, w, lo, hi in ((px, x, x0, x1), (py, y, y0, y1)):
+                    if w < lo:
+                        t = min(t, (lo - v) / (w - v))
+                    elif w > hi:
+                        t = min(t, (hi - v) / (w - v))
+                self.add_point(stroke, int(px + (x - px) * t), int(py + (y - py) * t), pressure)
+                self.end_stroke(stroke)
+                return ["idle", x, y, 0, True]
+        self.add_point(stroke, x, y, pressure)
+        return stroke
 
     def now(self):
         """(年, 月, 日, 時, 分)。Kindle の時間帯"""
@@ -2290,7 +2358,8 @@ class Note:
         x0, w = 24, self.W - 48
         y0 = self.BAR + 12
         cw, ch = (w - 24) // len(TOOLS), 72
-        rows_y = [y0 + 44 + (ch + 56) * i for i in range(4 if INK2 else 3)]
+        form = self.form()  # 部品のあるページでは、太さと色だけ
+        rows_y = [y0 + 44 + (ch + 56) * i for i in ((0, 0, 0, 1) if form else (0, 1, 2, 3))[:4 if INK2 else 3]]
         h = rows_y[-1] + ch + 20 - y0
         sw = (w - 24) // len(STAMPS)
         while True:
@@ -2299,9 +2368,10 @@ class Note:
             lcd.fillRect(x0, y0, w, h, WHITE)
             lcd.setFont(lcd.FONTS.EFontJA24)
             lcd.setTextColor(BLACK, WHITE)
-            lcd.drawString("道具", x0 + 16, y0 + 10)
             lcd.drawString("太さ", x0 + 16, rows_y[1] - 34)
-            lcd.drawString("スタンプ", x0 + 16, rows_y[2] - 34)
+            if not form:
+                lcd.drawString("道具", x0 + 16, y0 + 10)
+                lcd.drawString("スタンプ", x0 + 16, rows_y[2] - 34)
             if INK2:
                 lcd.drawString("色（Kindle では濃さで見せます）", x0 + 16, rows_y[3] - 34)
             cells = []
@@ -2315,12 +2385,12 @@ class Note:
                     lcd.drawCenterString(label, cx + (cwid - 6) // 2, cy + (ch - 24) // 2)
                 cells.append((cx, cy, cwid - 6, ch, key))
 
-            for i, (k, _short, name) in enumerate(TOOLS):
+            for i, (k, _short, name) in enumerate(() if form else TOOLS):
                 cell(x0 + 12 + i * cw, rows_y[0], cw, name if len(name) <= 3 else name[:3], ("tool", k), k == self.tool)
             ww = (w - 24) // 3
             for i, (name, _r) in enumerate(WIDTHS):
                 cell(x0 + 12 + i * ww, rows_y[1], ww, name, ("width", i), i == self.width_i)
-            for i in range(len(STAMPS)):
+            for i in range(0 if form else len(STAMPS)):
                 cell(x0 + 12 + i * sw, rows_y[2], sw, "", ("stamp", i), i == self.stamp_i and self.tool == "stamp")
             if INK2:
                 cc = (w - 24) // len(COLORS)
@@ -2430,7 +2500,8 @@ class Note:
     def menu(self):
         lcd = M5.Lcd
         paper_name = dict(PAPERS).get(self.page_paper(), "罫線")
-        items = ([("paste", "貼り付け")] if self.clip_has() else []) + \
+        form = self.form()
+        items = ([("paste", "貼り付け")] if self.clip_has() and not form else []) + \
             ([] if self.single else [("doc", "文書: %s（押すと選ぶ）" % self.doc)]) + \
             ([("sync", "いま Google ドライブと同期する")] if self.cloud else []) + \
             [("paper", "このページの紙: %s（押すと変わる）" % paper_name),
@@ -2440,6 +2511,8 @@ class Note:
                  ("close", "閉じる")]
         if self.single:
             items = [it for it in items if it[0] not in ("delete", "help")]
+        if form:
+            items = [it for it in items if it[0] != "paper"]
         x, w, ih = 60, self.W - 120, 84
         y0 = self.BAR + 20
         lcd.startWrite()
@@ -2494,6 +2567,10 @@ class Note:
                 self.show_notices()
                 return
             if key == "delete":
+                if form:
+                    self.draw_all()
+                    if not self.confirm("このページを消しますか？"):
+                        break
                 self.delete_page()
                 return
             if key == "paste":
@@ -2760,7 +2837,12 @@ class Note:
                         pen.read(50)
                     self.press(key)
                 return None
-            er = self.eraser or pen.rubber or pen.side
+        er = self.eraser or pen.rubber or pen.side
+        if self.form():
+            if stroke is None:
+                self.sel_clear()
+            return self.form_step(stroke, x, max(y, self.top), er, pen.pressure())
+        if stroke is None:
             if er:
                 self.sel_clear()
             if not er and self.tool != "pen":
@@ -2794,6 +2876,12 @@ class Note:
         pts.extend((x, y, r4))
 
     def end_stroke(self, stroke):
+        if stroke[0] == "idle":
+            _i, x, y, t, moved = stroke
+            g = 0 if moved or time.ticks_diff(time.ticks_ms(), t) > 1000 else self.part_at(x, y)
+            if g:
+                self.part_tap(g)
+            return
         if stroke[0] == "shape":
             self.shape_end()
             return
@@ -2802,11 +2890,25 @@ class Note:
             return
         if len(stroke[1]) >= 3:
             st = (self.col, stroke[1])
+            form = self.form()
             self.page.append(st)
+            if form:
+                self._form[1] += 1  # 部品は変わっていない
             self.undo.append(("add", st))
 
     def finger_draw(self, x, y):
         """ペンの無い Kindle: 指で書く（論理座標を画面のドットにする）。"""
+        if self.form():
+            self.sel_clear()
+            stroke = None
+            while M5.Touch.getCount() > 0:
+                x, y = int(M5.Touch.getX() * self.S), int(M5.Touch.getY() * self.S)
+                stroke = self.form_step(stroke, x, max(self.top, y), self.eraser, None)
+                self.flush()
+                M5.update()
+            if stroke:
+                self.end_stroke(stroke)
+            return None
         stroke = [1 if self.eraser else 0, array("h"), self.eraser, {}]
         if self.eraser:
             self.sel_clear()
