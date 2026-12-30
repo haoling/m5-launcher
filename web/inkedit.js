@@ -6,6 +6,7 @@
 // NNN.ink の形（apps/inknote/main.py の Page と同じ）:
 //   "INK1", int16 sw, sh（座標の基準にした Kindle のスプライトの大きさ）、そのあと線ごとに
 //   int16 色と印（下の 1 ビットが色 0 黒・1 白、2 がロック、16 から上がグループの番号。読んだ値のまま書き戻す）, 点の数 n, (x, y, r4) * n（r4 は半径の 4 倍。どれも little endian）
+//   n が 0 の記録は、次の線の見た目の番号（PC で付けた色など）。線と一緒に持って、そのまま書き戻す
 //   座標は sw x sh の画面のドット。紙は上の帯（top = int(64 * sh / 960) + 2）より下
 //
 // 敷く画像の置き方も手書きノートと同じ（bgRect）: 紙の所に縦横比を保って収め、真ん中に置く。
@@ -67,22 +68,24 @@ function parseInk(buf) {
   const dv = new DataView(buf);
   const sw = dv.getInt16(4, true), sh = dv.getInt16(6, true);
   const strokes = [];
-  let o = 8;
+  let o = 8, look = 0;
   while (o + 4 <= u8.length) {
     const col = dv.getInt16(o, true), n = dv.getInt16(o + 2, true);
     o += 4;
     if (o + n * 6 > u8.length) break;
+    if (n === 0) { look = col; continue; }
     const pts = new Int16Array(n * 3);
     for (let i = 0; i < n * 3; i++) pts[i] = dv.getInt16(o + i * 2, true);
     o += n * 6;
-    strokes.push({ col, pts });
+    strokes.push(look ? { col, pts, look } : { col, pts });
+    look = 0;
   }
   return { sw, sh, strokes };
 }
 
 function inkBlob(page) {
   let n = 8;
-  for (const s of page.strokes) n += 4 + s.pts.length * 2;
+  for (const s of page.strokes) n += 4 + s.pts.length * 2 + (s.look ? 4 : 0);
   const buf = new ArrayBuffer(n);
   const dv = new DataView(buf);
   new Uint8Array(buf).set([73, 78, 75, 49], 0); // INK1
@@ -90,6 +93,10 @@ function inkBlob(page) {
   dv.setInt16(6, page.sh, true);
   let o = 8;
   for (const s of page.strokes) {
+    if (s.look) {
+      dv.setInt16(o, s.look, true); // 続く 2 バイト（点の数）は 0 のまま
+      o += 4;
+    }
     dv.setInt16(o, s.col, true);
     dv.setInt16(o + 2, s.pts.length / 3, true);
     o += 4;
@@ -154,7 +161,11 @@ function paperLines(c, sw, sh, paper) {
     for (let x = step; x < sw; x += step) for (let y = top - (top % 4); y < sh; y += 4) if (y >= top) c.fillRect(x, y, 1, 1);
 }
 
+// 文字・画像は、枠の 4 つの角を点に持つ白い線として入っている。ここには出せないので、描かず、消しもしない
+const isItem = (s) => !!s.look && s.col & 1 && s.pts.length === 12;
+
 function drawStroke(c, s) {
+  if (isItem(s)) return;
   const p = s.pts;
   c.strokeStyle = c.fillStyle = s.col & 1 ? "#fff" : "#000"; // 下の 1 ビットが色。2 はロック、16 から上はグループ
   c.lineCap = "round";
@@ -240,13 +251,13 @@ async function openDoc(doc) {
   const nums = new Set();
   st.frame = [DEF_W, DEF_H];
   for (const e of items) {
-    const m = /^(\d+)\.(ink|bg\.jpg)$/.exec(e.name);
-    if (m) nums.add(Number(m[1]));
+    const m = /^(\d+(?:-\d+)*)\.(ink|bg\.jpg)$/.exec(e.name);
+    if (m) nums.add(m[1]);
   }
-  st.pages = [...nums].sort((a, b) => a - b);
-  if (!st.pages.length) st.pages = [1];
+  st.pages = [...nums].sort(byPage);
+  if (!st.pages.length) st.pages = ["001"];
   // 座標の基準は、文書のどれかの .ink に合わせる（Kindle の画面の大きさ）
-  const anyInk = items.find((e) => /^\d+\.ink$/.test(e.name));
+  const anyInk = items.find((e) => /^\d+(-\d+)*\.ink$/.test(e.name));
   if (anyInk) {
     const b = await getFile(`${NOTES}/${doc}/${anyInk.name}`);
     const ink = b && parseInk(await b.arrayBuffer());
@@ -255,8 +266,13 @@ async function openDoc(doc) {
   await openPage(0);
 }
 
-const pad3 = (n) => String(n).padStart(3, "0");
-const pagePath = (num, ext) => `${NOTES}/${st.doc}/${pad3(num)}${ext}`;
+// ページの名前（001、間に足したページは 002-1）は、- で分けた数の並びとして比べる
+function byPage(a, b) {
+  const [p, q] = [a, b].map((s) => s.split("-").map(Number));
+  for (let i = 0; i < Math.max(p.length, q.length); i++) if ((p[i] ?? -1) !== (q[i] ?? -1)) return (p[i] ?? -1) - (q[i] ?? -1);
+  return 0;
+}
+const pagePath = (num, ext) => `${NOTES}/${st.doc}/${num}${ext}`;
 
 async function openPage(i) {
   await flushSave();
@@ -306,7 +322,7 @@ function pageCanvas(page) {
 }
 
 async function saveJpg(page) {
-  const path = `${NOTES}/${st.doc}/${pad3(page.num)}.jpg`;
+  const path = `${NOTES}/${st.doc}/${page.num}.jpg`;
   if (!page.strokes.length) {
     await del(path).catch(() => {});
     return;
@@ -351,7 +367,7 @@ function eraseAt(x, y, r4) {
   const rr = r4 / 4;
   const top = topOf(st.page.sh);
   st.page.strokes.forEach((s, i) => {
-    if (cur.hits.has(i) || s.col & 2) return; // ロックした線は消さない
+    if (cur.hits.has(i) || s.col & 2 || isItem(s)) return; // ロックした線は消さない
     const p = s.pts;
     for (let k = 0; k < p.length; k += 3) {
       const d = rr + p[k + 2] / 4;
@@ -472,7 +488,7 @@ async function saveImage() {
   const blob = await new Promise((r) => c.toBlob(r, "image/png"));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `${st.doc}-${pad3(st.page.num)}.png`;
+  a.download = `${st.doc}-${st.page.num}.png`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
@@ -536,7 +552,7 @@ async function start() {
 $("prev").onclick = () => st.cur > 0 && openPage(st.cur - 1);
 $("next").onclick = () => st.cur < st.pages.length - 1 && openPage(st.cur + 1);
 $("addPage").onclick = async () => {
-  st.pages.push((st.pages[st.pages.length - 1] || 0) + 1);
+  st.pages.push(String(parseInt(st.pages[st.pages.length - 1] || "0", 10) + 1).padStart(3, "0"));
   await openPage(st.pages.length - 1);
   status("白紙のページを足しました（書くと保存されます）");
 };

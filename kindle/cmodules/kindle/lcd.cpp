@@ -19,8 +19,14 @@
 
 #include <setjmp.h>
 
+#include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <lgfx/v1/LGFXBase.hpp>
 #include <lgfx/v1/LGFX_Sprite.hpp>
+#include <lgfx/utility/lgfx_pngle.h>
 
 extern "C" {
 #include "py/obj.h"
@@ -1053,19 +1059,22 @@ static mp_obj_t l_jpg_draw(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_jpg_draw_obj, 9, 9, l_jpg_draw);
 
+namespace {
+const uint8_t BAYER[8][8] = {
+    {0, 32, 8, 40, 2, 34, 10, 42},  {48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38},
+    {60, 28, 52, 20, 62, 30, 54, 22}, {3, 35, 11, 43, 1, 33, 9, 41},  {51, 19, 59, 27, 49, 17, 57, 25},
+    {15, 47, 7, 39, 13, 45, 5, 37}, {63, 31, 55, 23, 61, 29, 53, 21},
+};
+}  // namespace
+
 // dither(): スプライト全体を白と黒だけにする（組織的ディザ 8x8）。灰色の絵を、灰色を出せない速い書き換え（DU / A2）で
 // 出すため（flush は灰色が 1 画素でもあると GL16 に落とす）。ほぼ白・ほぼ黒は、点が散らないようにそのまま白・黒にする
 static mp_obj_t l_dither(void) {
     need();
-    static const uint8_t bayer[8][8] = {
-        {0, 32, 8, 40, 2, 34, 10, 42},  {48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38},
-        {60, 28, 52, 20, 62, 30, 54, 22}, {3, 35, 11, 43, 1, 33, 9, 41},  {51, 19, 59, 27, 49, 17, 57, 25},
-        {15, 47, 7, 39, 13, 45, 5, 37}, {63, 31, 55, 23, 61, 29, 53, 21},
-    };
     uint8_t *px = (uint8_t *)sp->getBuffer();
     for (int y = 0; y < SH; y++) {
         uint8_t th[8];
-        for (int i = 0; i < 8; i++) th[i] = (uint8_t)(34 + bayer[y & 7][i] * 3);  // 34〜223
+        for (int i = 0; i < 8; i++) th[i] = (uint8_t)(34 + BAYER[y & 7][i] * 3);  // 34〜223
         uint8_t *row = px + (size_t)y * SW * CB;
         if (CB == 1) {
             for (int x = 0; x < SW; x++) row[x] = row[x] > th[x & 7] ? 0xFF : 0x00;
@@ -1094,8 +1103,16 @@ static MP_DEFINE_CONST_FUN_OBJ_0(l_dither_obj, l_dither);
 // geom() -> (SW, SH, PW, PH)              スプライトの大きさと、論理座標の画面の大きさ
 // ink_fill(x, y, w, h, color, mode=3)     スプライトの回転なしのドットの矩形を塗る
 // snap_save(slot=0)・snap_restore(x, y, w, h, mode=4, slot=0)・snap_free(slot=0)   スプライトの控え（2 つまで）
+// ink_clip(x, y, w, h)・ink_clip()         ink・ink2・ink_fill・item_draw を、この矩形の中だけに描く（引数なしで解く）
+// ink2(pts, lum, mode=4, alpha=255, fill=0, marker=False)   濃さ lum（0 黒〜255 白）の線を、白と黒の点の混ぜ具合で描く。
+//   alpha は不透明度、fill は囲んだ中の塗りの不透明度（0 = 塗らない、負なら塗るだけで線は描かない）。marker なら、下の黒を残して重ねる。返すものは ink と同じ
+// text_size(str, px, bold, serif) -> (w, h)   高さ px の字で組んだ大きさ（行は px x 1.36）
+// item_text(key, str, px, bold, serif, lum, halo) -> (w, h)   字の絵を作って覚える。halo は白ふちの濃さ（-1 = 付けない）
+// item_img(key, data, w, h)                PNG・JPEG を w x h の絵にして覚える。読めなければ False
+// item_has(key)・item_draw(key, x, y, alpha=255, mode=3)・item_clear()   覚えた絵を、白と黒の点にして置く（合わせて 32MB まで）
 // save_jpg(path, x, y, w, h, quality=90)  スプライトの回転なしのドットの矩形を JPEG に書く（ノートのページを PC で見る）
 
+extern "C++" {  // テンプレートを使うため
 namespace {
 
 inline void ink_px(uint8_t *buf, int x, int y, uint32_t c) {
@@ -1109,35 +1126,301 @@ inline void ink_px(uint8_t *buf, int x, int y, uint32_t c) {
     }
 }
 
+// 描いてよい範囲（ink_clip）。cx1 が負なら全体
+int cx0 = 0, cy0 = 0, cx1 = -1, cy1 = -1;
+void clip_box(int &x0, int &y0, int &x1, int &y1) {  // x1・y1 は「次のドット」
+    int a = 0, b = 0, c = SW, d = SH;
+    if (cx1 >= 0) {
+        if (cx0 > a) a = cx0;
+        if (cy0 > b) b = cy0;
+        if (cx1 < c) c = cx1;
+        if (cy1 < d) d = cy1;
+    }
+    if (x0 < a) x0 = a;
+    if (y0 < b) y0 = b;
+    if (x1 > c) x1 = c;
+    if (y1 > d) y1 = d;
+}
+
+// 濃さ lum・不透明度 alpha の 1 ドット。場所で決まる模様なので、何度重ねて描いても同じになる
+inline void shade_px(uint8_t *buf, int x, int y, int lum, int alpha, bool marker) {
+    if (alpha < 255 && alpha <= BAYER[(x + 3) & 7][(y + 5) & 7] * 4 + 1) return;
+    bool white = lum > 34 + BAYER[y & 7][x & 7] * 3;  // dither() と同じ
+    if (white && marker) return;
+    size_t o = ((size_t)y * SW + x) * CB;
+    memset(buf + o, white ? 0xFF : 0x00, CB);
+}
+
+void mark_ink(int x0, int y0, int x1, int y1, int mode) {
+    if (x0 >= x1 || y0 >= y1) return;
+    if (x0 < dx0) dx0 = x0;
+    if (y0 < dy0) dy0 = y0;
+    if (x1 > dx1) dx1 = x1;
+    if (y1 > dy1) dy1 = y1;
+    if (!pending_mode || mode < pending_mode) pending_mode = mode;
+}
+
+mp_obj_t box_tuple(const int bb[4]) {
+    mp_obj_t t[4] = {mp_obj_new_int(bb[0]), mp_obj_new_int(bb[1]), mp_obj_new_int(bb[2] > bb[0] ? bb[2] - bb[0] : 0),
+                     mp_obj_new_int(bb[3] > bb[1] ? bb[3] - bb[1] : 0)};
+    return mp_obj_new_tuple(4, t);
+}
+
+struct SolidPen {
+    uint8_t *buf;
+    uint32_t c;
+    inline void operator()(int x, int y) const { ink_px(buf, x, y, c); }
+};
+struct ShadePen {
+    uint8_t *buf;
+    int lum, alpha;
+    bool marker;
+    inline void operator()(int x, int y) const { shade_px(buf, x, y, lum, alpha, marker); }
+};
+
 // (x0, y0) 半径 r0 から (x1, y1) 半径 r1 までの、太さの変わる線（両端は丸）。描いた範囲を bb に足す
-void ink_seg(uint8_t *buf, float x0, float y0, float r0, float x1, float y1, float r1, uint32_t c, int bb[4]) {
+template <class Pen>
+void ink_seg(const Pen &pen, float x0, float y0, float r0, float x1, float y1, float r1, int bb[4]) {
     float rm = r0 > r1 ? r0 : r1;
     int bx0 = (int)floorf((x0 < x1 ? x0 : x1) - rm), by0 = (int)floorf((y0 < y1 ? y0 : y1) - rm);
     int bx1 = (int)ceilf((x0 > x1 ? x0 : x1) + rm), by1 = (int)ceilf((y0 > y1 ? y0 : y1) + rm);
-    if (bx0 < 0) bx0 = 0;
-    if (by0 < 0) by0 = 0;
-    if (bx1 > SW - 1) bx1 = SW - 1;
-    if (by1 > SH - 1) by1 = SH - 1;
-    if (bx0 > bx1 || by0 > by1) return;
+    bx1++;
+    by1++;
+    clip_box(bx0, by0, bx1, by1);
+    if (bx0 >= bx1 || by0 >= by1) return;
     float dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
-    for (int y = by0; y <= by1; y++) {
+    for (int y = by0; y < by1; y++) {
         float py = y + 0.5f - y0;
-        for (int x = bx0; x <= bx1; x++) {
+        for (int x = bx0; x < bx1; x++) {
             float px = x + 0.5f - x0;
             float t = l2 > 0 ? (px * dx + py * dy) / l2 : 0;
             if (t < 0) t = 0;
             if (t > 1) t = 1;
             float ex = px - t * dx, ey = py - t * dy, r = r0 + (r1 - r0) * t;
-            if (ex * ex + ey * ey <= r * r) ink_px(buf, x, y, c);
+            if (ex * ex + ey * ey <= r * r) pen(x, y);
         }
     }
     if (bx0 < bb[0]) bb[0] = bx0;
     if (by0 < bb[1]) bb[1] = by0;
-    if (bx1 + 1 > bb[2]) bb[2] = bx1 + 1;
-    if (by1 + 1 > bb[3]) bb[3] = by1 + 1;
+    if (bx1 > bb[2]) bb[2] = bx1;
+    if (by1 > bb[3]) bb[3] = by1;
+}
+
+template <class Pen>
+void ink_line(const Pen &pen, const int16_t *p, size_t n, int bb[4]) {
+    for (size_t i = 0; i < n; i++) {
+        size_t j = i ? i - 1 : 0;
+        if (i == 0 && n > 1) continue;
+        ink_seg(pen, p[j * 3], p[j * 3 + 1], p[j * 3 + 2] / 4.0f, p[i * 3], p[i * 3 + 1], p[i * 3 + 2] / 4.0f, bb);
+    }
+}
+
+// 折れ線を閉じた形の中を塗る（巻き数が 0 でない所。Xournal++・ブラウザと同じ）
+template <class Pen>
+void ink_poly(const Pen &pen, const int16_t *p, size_t n, int bb[4]) {
+    int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20);
+    for (size_t i = 0; i < n; i++) {
+        int x = p[i * 3], y = p[i * 3 + 1];
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    clip_box(x0, y0, x1, y1);
+    if (n < 3 || x0 >= x1 || y0 >= y1) return;
+    std::vector<std::pair<float, int>> xs;
+    for (int y = y0; y < y1; y++) {
+        float yc = y + 0.5f;
+        xs.clear();
+        for (size_t i = 0; i < n; i++) {
+            size_t j = i + 1 < n ? i + 1 : 0;
+            float ay = p[i * 3 + 1], by = p[j * 3 + 1];
+            if ((ay <= yc) == (by <= yc)) continue;
+            float ax = p[i * 3], bx = p[j * 3];
+            xs.push_back({ax + (yc - ay) * (bx - ax) / (by - ay), ay < by ? 1 : -1});
+        }
+        std::sort(xs.begin(), xs.end());
+        int wind = 0;
+        for (size_t k = 0; k + 1 < xs.size(); k++) {
+            wind += xs[k].second;
+            if (!wind) continue;
+            int a = (int)ceilf(xs[k].first - 0.5f), b = (int)ceilf(xs[k + 1].first - 0.5f);
+            if (a < x0) a = x0;
+            if (b > x1) b = x1;
+            for (int x = a; x < b; x++) pen(x, y);
+        }
+    }
+    if (x0 < bb[0]) bb[0] = x0;
+    if (y0 < bb[1]) bb[1] = y0;
+    if (x1 > bb[2]) bb[2] = x1;
+    if (y1 > bb[3]) bb[3] = y1;
+}
+
+// 字と画像の絵（濃さと不透明度を 1 ドット 1 バイトずつ）
+struct Item {
+    long key = 0;
+    int w = 0, h = 0, pad = 0;
+    std::vector<uint8_t> v, a;
+    uint32_t used = 0;
+};
+std::vector<Item *> items;
+size_t item_bytes = 0;
+uint32_t item_tick = 0;
+
+Item *item_find(long key) {
+    for (Item *i : items) {
+        if (i->key == key) {
+            i->used = ++item_tick;
+            return i;
+        }
+    }
+    return nullptr;
+}
+void item_drop(size_t k) {
+    item_bytes -= items[k]->v.size() * 2;
+    delete items[k];
+    items.erase(items.begin() + k);
+}
+Item *item_new(long key, int w, int h, int pad) {
+    for (size_t k = 0; k < items.size(); k++) {
+        if (items[k]->key == key) {
+            item_drop(k);
+            break;
+        }
+    }
+    size_t need = (size_t)w * h * 2;
+    while (!items.empty() && item_bytes + need > ((size_t)32 << 20)) {
+        size_t lru = 0;
+        for (size_t k = 1; k < items.size(); k++) {
+            if (items[k]->used < items[lru]->used) lru = k;
+        }
+        item_drop(lru);
+    }
+    Item *i = new Item();
+    i->key = key;
+    i->w = w;
+    i->h = h;
+    i->pad = pad;
+    i->v.assign((size_t)w * h, 0);
+    i->a.assign((size_t)w * h, 0);
+    i->used = ++item_tick;
+    item_bytes += need;
+    items.push_back(i);
+    return i;
+}
+constexpr int ITEM_MAX = 6000;  // 1 辺のドット数の上限
+
+// 画像を元の大きさのまま、濃さと不透明度に展開する（M5GFX の drawPng は、灰色のスプライトでは透けた所が正しく出ない）
+struct Pic {
+    int w = 0, h = 0;
+    std::vector<uint8_t> v, a;
+    const uint8_t *src = nullptr;
+    size_t len = 0, pos = 0;
+    bool start(int iw, int ih) {
+        if (iw < 1 || ih < 1 || (int64_t)iw * ih > 24000000) return false;
+        w = iw;
+        h = ih;
+        v.assign((size_t)w * h, 255);
+        a.assign((size_t)w * h, 0);
+        return true;
+    }
+};
+
+uint32_t pic_read(void *u, uint8_t *buf, uint32_t n) {
+    Pic *p = (Pic *)u;
+    if (n > p->len - p->pos) n = (uint32_t)(p->len - p->pos);
+    if (buf) memcpy(buf, p->src + p->pos, n);
+    p->pos += n;
+    return n;
+}
+void pic_row(void *u, uint32_t x, uint32_t y, uint_fast8_t div_x, size_t n, const uint8_t *q) {
+    Pic *p = (Pic *)u;
+    if ((int)y >= p->h) return;
+    for (; n; n--, x += div_x, q += 4) {
+        if ((int)x >= p->w) return;
+        size_t o = (size_t)y * p->w + x;
+        p->a[o] = q[0];
+        p->v[o] = (uint8_t)((q[1] * 77 + q[2] * 151 + q[3] * 28) >> 8);
+    }
+}
+bool pic_png(Pic &p, const uint8_t *d, size_t n) {
+    pngle_t *g = lgfx_pngle_new();
+    if (!g) return false;
+    p.src = d;
+    p.len = n;
+    bool ok = lgfx_pngle_prepare(g, pic_read, &p) >= 0 && p.start((int)lgfx_pngle_get_width(g), (int)lgfx_pngle_get_height(g)) &&
+              lgfx_pngle_decomp(g, pic_row) >= 0;
+    lgfx_pngle_destroy(g);
+    return ok;
+}
+bool pic_jpg(Pic &p, const uint8_t *d, size_t n) {
+    jpeg_decompress_struct c;
+    JErr e;
+    c.err = jpeg_std_error(&e.pub);
+    e.pub.error_exit = jerr_exit;
+    e.pub.output_message = jerr_out;
+    if (setjmp(e.jb)) {
+        jpeg_destroy_decompress(&c);
+        return false;
+    }
+    jpeg_create_decompress(&c);
+    jpeg_mem_src(&c, (const unsigned char *)d, (unsigned long)n);
+    jpeg_read_header(&c, TRUE);
+    c.out_color_space = JCS_GRAYSCALE;
+    jpeg_start_decompress(&c);
+    if (!p.start((int)c.output_width, (int)c.output_height)) {
+        jpeg_destroy_decompress(&c);
+        return false;
+    }
+    while (c.output_scanline < c.output_height) {
+        JSAMPROW row = p.v.data() + (size_t)c.output_scanline * p.w;
+        jpeg_read_scanlines(&c, &row, 1);
+    }
+    memset(p.a.data(), 255, p.a.size());
+    jpeg_finish_decompress(&c);
+    jpeg_destroy_decompress(&c);
+    return true;
+}
+
+// 字の組み方はブラウザ版（haoling/ink-web の web/render.js）と同じ: 1 行目の基線が 1.07、行の高さが 1.36（字の大きさに対して）
+constexpr float TEXT_BASE = 1.07f, TEXT_LINE = 1.36f;
+
+void text_font(lgfx::LGFX_Sprite &t, float px, bool bold, bool serif) {
+    const lgfx::IFont *f = load_vlw(42, false, serif, bold);
+    if (!f) f = load_vlw(42, false, false, bold);
+    if (!f) f = load_vlw(42);
+    t.setFont(f ? f : (const lgfx::IFont *)&fonts::efontJA_24);
+    t.setTextSize(px / (f ? 42 : 24));
+    t.setTextWrap(false);
+}
+
+// 行ごとに f(行の文字列, 何行目) を呼ぶ。行の数を返す
+template <class F>
+int each_line(const char *s, F f) {
+    int n = 0;
+    while (true) {
+        const char *e = strchr(s, '\n');
+        std::string line = e ? std::string(s, e - s) : std::string(s);
+        f(line.c_str(), n++);
+        if (!e) return n;
+        s = e + 1;
+    }
+}
+
+void text_measure(const char *s, float px, bool bold, bool serif, int *w, int *h) {
+    lgfx::LGFX_Sprite t;
+    text_font(t, px, bold, serif);
+    float mw = px * 0.3f;
+    int n = each_line(s, [&](const char *line, int) {
+        float lw = t.textWidth(line);
+        if (lw > mw) mw = lw;
+    });
+    *w = (int)ceilf(mw);
+    *h = (int)ceilf(n * px * TEXT_LINE);
 }
 
 }  // namespace
+}  // extern "C++"
 
 static mp_obj_t l_ink(size_t n_args, const mp_obj_t *args) {
     need();
@@ -1149,23 +1432,184 @@ static mp_obj_t l_ink(size_t n_args, const mp_obj_t *args) {
     size_t n = b.len / (sizeof(int16_t) * 3);
     uint8_t *buf = (uint8_t *)sp->getBuffer();
     int bb[4] = {SW, SH, 0, 0};
-    for (size_t i = 0; i < n; i++) {
-        size_t j = i ? i - 1 : 0;
-        if (i == 0 && n > 1) continue;
-        ink_seg(buf, p[j * 3], p[j * 3 + 1], p[j * 3 + 2] / 4.0f, p[i * 3], p[i * 3 + 1], p[i * 3 + 2] / 4.0f, c, bb);
-    }
-    if (bb[0] < bb[2] && bb[1] < bb[3]) {
-        if (bb[0] < dx0) dx0 = bb[0];
-        if (bb[1] < dy0) dy0 = bb[1];
-        if (bb[2] > dx1) dx1 = bb[2];
-        if (bb[3] > dy1) dy1 = bb[3];
-        if (!pending_mode || mode < pending_mode) pending_mode = mode;
-    }
-    mp_obj_t t[4] = {mp_obj_new_int(bb[0]), mp_obj_new_int(bb[1]), mp_obj_new_int(bb[2] > bb[0] ? bb[2] - bb[0] : 0),
-                     mp_obj_new_int(bb[3] > bb[1] ? bb[3] - bb[1] : 0)};
-    return mp_obj_new_tuple(4, t);
+    ink_line(SolidPen{buf, c}, p, n, bb);
+    mark_ink(bb[0], bb[1], bb[2], bb[3], mode);
+    return box_tuple(bb);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_ink_obj, 2, 3, l_ink);
+
+static mp_obj_t l_ink2(size_t n_args, const mp_obj_t *args) {
+    need();
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(args[0], &b, MP_BUFFER_READ);
+    int lum = I(args[1]);
+    int mode = n_args > 2 ? I(args[2]) : 4, alpha = n_args > 3 ? I(args[3]) : 255, fill = n_args > 4 ? I(args[4]) : 0;
+    bool marker = n_args > 5 && mp_obj_is_true(args[5]);
+    const int16_t *p = (const int16_t *)b.buf;
+    size_t n = b.len / (sizeof(int16_t) * 3);
+    uint8_t *buf = (uint8_t *)sp->getBuffer();
+    int bb[4] = {SW, SH, 0, 0};
+    bool line = fill >= 0;
+    if (!line) fill = -fill;
+    if (fill > 0) ink_poly(ShadePen{buf, lum, fill >= 255 ? alpha : alpha * fill / 255, marker}, p, n, bb);
+    if (line) ink_line(ShadePen{buf, lum, alpha, marker}, p, n, bb);
+    mark_ink(bb[0], bb[1], bb[2], bb[3], mode);
+    return box_tuple(bb);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_ink2_obj, 2, 6, l_ink2);
+
+static mp_obj_t l_ink_clip(size_t n_args, const mp_obj_t *args) {
+    if (n_args < 4) {
+        cx1 = cy1 = -1;
+        return mp_const_none;
+    }
+    cx0 = I(args[0]);
+    cy0 = I(args[1]);
+    int w = I(args[2]), h = I(args[3]);
+    cx1 = cx0 + w < 0 || w <= 0 ? 0 : cx0 + w;
+    cy1 = cy0 + h < 0 || h <= 0 ? 0 : cy0 + h;
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_ink_clip_obj, 0, 4, l_ink_clip);
+
+static mp_obj_t l_text_size(size_t n_args, const mp_obj_t *args) {
+    int w, h;
+    text_measure(mp_obj_str_get_str(args[0]), (float)mp_obj_get_float(args[1]), mp_obj_is_true(args[2]), mp_obj_is_true(args[3]), &w, &h);
+    mp_obj_t t[2] = {mp_obj_new_int(w), mp_obj_new_int(h)};
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_text_size_obj, 4, 4, l_text_size);
+
+static mp_obj_t l_item_text(size_t n_args, const mp_obj_t *args) {
+    long key = mp_obj_get_int_truncated(args[0]);
+    const char *s = mp_obj_str_get_str(args[1]);
+    float px = (float)mp_obj_get_float(args[2]);
+    bool bold = mp_obj_is_true(args[3]), serif = mp_obj_is_true(args[4]);
+    int lum = I(args[5]), halo = I(args[6]);
+    int w, h;
+    text_measure(s, px, bold, serif, &w, &h);
+    mp_obj_t t[2] = {mp_obj_new_int(w), mp_obj_new_int(h)};
+    float hr = halo >= 0 ? px * 0.13f : 0;  // 白ふちの太さ（ブラウザ版は、太さ 0.26 の線で縁取る）
+    int pad = (int)ceilf(hr) + 2;
+    int W = w + pad * 2, H = h + pad * 2;
+    if (W > ITEM_MAX || H > ITEM_MAX) return mp_const_none;
+    lgfx::LGFX_Sprite c;
+    c.setColorDepth(lgfx::grayscale_8bit);
+    if (!c.createSprite(W, H)) mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("item_text"));
+    c.fillScreen(0x000000u);
+    text_font(c, px, bold, serif);
+    c.setTextColor(0xFFFFFFu);
+    c.setTextDatum(lgfx::baseline_left);
+    each_line(s, [&](const char *line, int i) { c.drawString(line, pad, pad + (int)lroundf(px * (TEXT_BASE + TEXT_LINE * i))); });
+    const uint8_t *g = (const uint8_t *)c.getBuffer();
+    Item *it = item_new(key, W, H, pad);
+    if (halo >= 0) {
+        // ふちは、字のドットを半径 hr の丸で太らせたもの。横の広がりを行ごとに決めて重ねる
+        int R = (int)ceilf(hr);
+        std::vector<int> d(W);  // その行で、字のドットまでの左右の近さ
+        for (int y = 0; y < H; y++) {
+            const uint8_t *row = g + (size_t)y * W;
+            int near = 1 << 20;
+            for (int x = 0; x < W; x++) {
+                near = row[x] >= 128 ? 0 : near + 1;
+                d[x] = near;
+            }
+            near = 1 << 20;
+            for (int x = W - 1; x >= 0; x--) {
+                near = row[x] >= 128 ? 0 : near + 1;
+                if (near < d[x]) d[x] = near;
+            }
+            for (int dy = -R; dy <= R; dy++) {
+                int yy = y + dy;
+                if (yy < 0 || yy >= H || dy * dy > hr * hr) continue;
+                int reach = (int)sqrtf(hr * hr - dy * dy);
+                uint8_t *a = it->a.data() + (size_t)yy * W, *v = it->v.data() + (size_t)yy * W;
+                for (int x = 0; x < W; x++) {
+                    if (d[x] <= reach) {
+                        a[x] = 255;
+                        v[x] = (uint8_t)halo;
+                    }
+                }
+            }
+        }
+    }
+    for (size_t i = 0; i < (size_t)W * H; i++) {
+        if (g[i] >= 128) {
+            it->a[i] = 255;
+            it->v[i] = (uint8_t)lum;
+        }
+    }
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_item_text_obj, 7, 7, l_item_text);
+
+static mp_obj_t l_item_img(size_t n_args, const mp_obj_t *args) {
+    long key = mp_obj_get_int_truncated(args[0]);
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(args[1], &b, MP_BUFFER_READ);
+    const uint8_t *d = (const uint8_t *)b.buf;
+    int w = I(args[2]), h = I(args[3]);
+    if (w < 1 || h < 1 || w > ITEM_MAX || h > ITEM_MAX || b.len < 24) return mp_const_false;
+    Pic pic;
+    bool ok = false;
+    if (d[0] == 0x89 && d[1] == 'P') ok = pic_png(pic, d, b.len);
+    else if (d[0] == 0xFF && d[1] == 0xD8) ok = pic_jpg(pic, d, b.len);
+    if (!ok) return mp_const_false;
+    Item *it = item_new(key, w, h, 0);
+    for (int y = 0; y < h; y++) {
+        int y0 = (int)((int64_t)y * pic.h / h), y1 = (int)((int64_t)(y + 1) * pic.h / h);
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < w; x++) {
+            int x0 = (int)((int64_t)x * pic.w / w), x1 = (int)((int64_t)(x + 1) * pic.w / w);
+            if (x1 <= x0) x1 = x0 + 1;
+            // 縮めるときは、入る範囲の平均（不透明度で重みを付ける）
+            uint32_t sv = 0, sa = 0;
+            for (int j = y0; j < y1; j++) {
+                for (int i = x0; i < x1; i++) {
+                    size_t o = (size_t)j * pic.w + i;
+                    sa += pic.a[o];
+                    sv += pic.v[o] * pic.a[o] / 255u;
+                }
+            }
+            size_t o = (size_t)y * w + x;
+            it->a[o] = (uint8_t)(sa / ((uint32_t)(x1 - x0) * (y1 - y0)));
+            uint32_t v = sa ? sv * 255u / sa : 255;
+            it->v[o] = (uint8_t)(v > 255 ? 255 : v);
+        }
+    }
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_item_img_obj, 4, 4, l_item_img);
+
+static mp_obj_t l_item_has(mp_obj_t k) { return mp_obj_new_bool(item_find(mp_obj_get_int_truncated(k)) != nullptr); }
+static MP_DEFINE_CONST_FUN_OBJ_1(l_item_has_obj, l_item_has);
+
+static mp_obj_t l_item_draw(size_t n_args, const mp_obj_t *args) {
+    need();
+    Item *it = item_find(mp_obj_get_int_truncated(args[0]));
+    if (!it) return mp_const_none;
+    int x = I(args[1]) - it->pad, y = I(args[2]) - it->pad;
+    int alpha = n_args > 3 ? I(args[3]) : 255, mode = n_args > 4 ? I(args[4]) : 3;
+    int bb[4] = {x, y, x + it->w, y + it->h};
+    clip_box(bb[0], bb[1], bb[2], bb[3]);
+    uint8_t *buf = (uint8_t *)sp->getBuffer();
+    for (int j = bb[1]; j < bb[3]; j++) {
+        size_t o = (size_t)(j - y) * it->w;
+        for (int i = bb[0]; i < bb[2]; i++) {
+            int a = it->a[o + i - x];
+            if (a) shade_px(buf, i, j, it->v[o + i - x], alpha >= 255 ? a : a * alpha / 255, false);
+        }
+    }
+    mark_ink(bb[0], bb[1], bb[2], bb[3], mode);
+    return box_tuple(bb);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_item_draw_obj, 3, 5, l_item_draw);
+
+static mp_obj_t l_item_clear(void) {
+    while (!items.empty()) item_drop(items.size() - 1);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(l_item_clear_obj, l_item_clear);
 
 // ink_fill(x, y, w, h, color, mode=3): スプライトの回転なしのドットの矩形を塗る（ノートのページの描き直し）
 static mp_obj_t l_ink_fill(size_t n_args, const mp_obj_t *args) {
@@ -1173,10 +1617,10 @@ static mp_obj_t l_ink_fill(size_t n_args, const mp_obj_t *args) {
     int x = I(args[0]), y = I(args[1]), w = I(args[2]), h = I(args[3]);
     uint32_t c = color(args[4]);
     int mode = n_args > 5 ? I(args[5]) : 3;
-    if (x < 0) { w += x; x = 0; }
-    if (y < 0) { h += y; y = 0; }
-    if (x + w > SW) w = SW - x;
-    if (y + h > SH) h = SH - y;
+    int ex = x + w, ey = y + h;
+    clip_box(x, y, ex, ey);
+    w = ex - x;
+    h = ey - y;
     if (w <= 0 || h <= 0) return mp_const_none;
     uint8_t *buf = (uint8_t *)sp->getBuffer();
     for (int j = y; j < y + h; j++) {
@@ -1477,6 +1921,14 @@ static const mp_rom_map_elem_t lcd_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_snapshot), MP_ROM_PTR(&l_snapshot_obj)},
     {MP_ROM_QSTR(MP_QSTR_ink), MP_ROM_PTR(&l_ink_obj)},
     {MP_ROM_QSTR(MP_QSTR_ink_fill), MP_ROM_PTR(&l_ink_fill_obj)},
+    {MP_ROM_QSTR(MP_QSTR_ink2), MP_ROM_PTR(&l_ink2_obj)},
+    {MP_ROM_QSTR(MP_QSTR_ink_clip), MP_ROM_PTR(&l_ink_clip_obj)},
+    {MP_ROM_QSTR(MP_QSTR_text_size), MP_ROM_PTR(&l_text_size_obj)},
+    {MP_ROM_QSTR(MP_QSTR_item_text), MP_ROM_PTR(&l_item_text_obj)},
+    {MP_ROM_QSTR(MP_QSTR_item_img), MP_ROM_PTR(&l_item_img_obj)},
+    {MP_ROM_QSTR(MP_QSTR_item_has), MP_ROM_PTR(&l_item_has_obj)},
+    {MP_ROM_QSTR(MP_QSTR_item_draw), MP_ROM_PTR(&l_item_draw_obj)},
+    {MP_ROM_QSTR(MP_QSTR_item_clear), MP_ROM_PTR(&l_item_clear_obj)},
     {MP_ROM_QSTR(MP_QSTR_snap_save), MP_ROM_PTR(&l_snap_save_obj)},
     {MP_ROM_QSTR(MP_QSTR_snap_restore), MP_ROM_PTR(&l_snap_restore_obj)},
     {MP_ROM_QSTR(MP_QSTR_snap_free), MP_ROM_PTR(&l_snap_free_obj)},
