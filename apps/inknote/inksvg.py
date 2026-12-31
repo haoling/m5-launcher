@@ -38,6 +38,7 @@ TEXT_BASE = 1.07  # 文字の上端から 1 行目の足まで
 TEXT_HALO = 0.26  # 文字の白ふちの線の太さ
 INLINE = 32768  # これより大きい画像は別のファイルにする
 ITEM = 1  # 文字・画像の色の欄に立てるビット（白）
+PROGRAM = b'ink:role="program"'  # ページのプログラム（部品の動き。blockrun.py）
 STYLES = []  # 見た目の表（足すだけ。main.py が残す）
 
 
@@ -291,14 +292,33 @@ def new_page(geom, title, kind, bg=None):
         NS, _f(w), _f(h), _f(w), _f(h), _esc(title))).encode()] + _paper(w, h, kind, bg) + [b"</svg>\n"])
 
 
+def _own_text(raw, te, z):
+    """'>' が te、中身の終わりが z の要素の、直下の文字だけ（ほかのソフトが足した要素は飛ばす。書き直すと消える）"""
+    body = b""
+    k = te + 1
+    for _n, b0, _te, _z, b1 in _elements(raw, k):
+        body += raw[k:b0]
+        k = b1
+    return _unesc(str(body + raw[k:z], "utf-8"))
+
+
+def program(raw):
+    """ページのプログラム（部品の動き）の JSON の文字列。無ければ None"""
+    if raw.find(PROGRAM) >= 0:
+        for name, a, te, z, _e in _elements(raw, _root(raw)[1]):
+            if name == "metadata" and z >= 0 and raw.find(PROGRAM, a, te) >= 0:
+                return _own_text(raw, te, z)
+    return None
+
+
 def only_known(raw, geom):
-    """知らない要素を除いたページ（次のページへ写すとき。題名・紙・丸文字の字体と、読める線・文字・画像・部品だけにする）"""
+    """知らない要素を除いたページ（次のページへ写すとき。題名・紙・丸文字の字体・プログラムと、読める線・文字・画像・部品だけにする）"""
     known = set(a for _st, a, _e in _scan(raw, geom)[1])
     out = []
     at = 0
     for name, a, te, _z, e in _elements(raw, _root(raw)[1]):
-        role = b'ink:role="paper"' if name == "g" else b'ink:role="font"'
-        if not (a in known or name == "title" or name in ("g", "style") and raw.find(role, a, te) >= 0):
+        role = b'ink:role="paper"' if name == "g" else PROGRAM if name == "metadata" else b'ink:role="font"'
+        if not (a in known or name == "title" or name in ("g", "style", "metadata") and raw.find(role, a, te) >= 0):
             out.append(raw[at:a])
             at = e
     return b"".join(out + [raw[at:]])
@@ -792,12 +812,7 @@ def _scan(raw, geom, save=False):
                 bodies[im[0]] = [memoryview(raw)[im[2]:im[3]]]
             elif name == "metadata" and 0 < int(d.get("ink:group", 0)) < 2048:
                 keep = [(k, v) for k, v in pairs if k not in ("ink:group", "ink:locked")]
-                body = b""
-                k = te + 1  # 直下の文字だけを読む（ほかのソフトが足した要素は飛ばす。値が変わって書き直すと消える）
-                for _n, b0, _te, _z, b1 in _elements(raw, k):
-                    body += raw[k:b0]
-                    k = b1
-                col = (_add_style(_item_style("metadata", keep, _unesc(str(body + raw[k:z], "utf-8")))) << 16) | ITEM
+                col = (_add_style(_item_style("metadata", keep, _own_text(raw, te, z))) << 16) | ITEM
                 pts = _frame(0, 0, 0, 0, 4)
             else:
                 continue

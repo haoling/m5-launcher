@@ -289,12 +289,12 @@ def _date(v):
 
 
 def load(s):
-    """JSON の文字列 → 部品。動かせないものなら None"""
+    """JSON の文字列 → 部品。動かせないものなら None。v 3 は名前と値だけで、動きはページのプログラム（blockrun.py）にある"""
     try:
         p = json.loads(s)
     except ValueError:
         return None
-    return p if isinstance(p, dict) and _is_num(p.get("v")) and p["v"] == 2 else None
+    return p if isinstance(p, dict) and _is_num(p.get("v")) and p["v"] in (2, 3) else None
 
 
 def _text(p, k):
@@ -517,6 +517,12 @@ def views(parts, now):
     return out
 
 
+def changes(old, new):
+    """部品の並び old と new の、違う値（tap の返事と同じ形。無くなった鍵は None）"""
+    return {i: d for i, d in enumerate([{k: q.get(k) for k in ("value", "at", "view") if q.get(k) != p.get(k)}
+                                        for p, q in zip(old, new)]) if d}
+
+
 def _lines(s):
     """空白の続きで分ける（前と後ろの空白も 1 つ残る）"""
     out = [""]
@@ -605,14 +611,20 @@ def _members(s, i):
 
 
 def with_values(s, new):
-    """JSON の文字列 s の、いちばん外の {鍵: 値} を new に変える"""
+    """JSON の文字列 s の、いちばん外の {鍵: 値} を new に変える。値が None の鍵は消す"""
     at, end = _members(s, s.find("{"))
     edits = []
     add = ""
     for k in sorted(new):
         v = json.dumps(new[k])
-        if k not in at:
-            if new[k] != "":
+        if new[k] is None:
+            if k in at:  # 前の「,」から消す。いちばん前の鍵なら、後ろの「,」まで
+                x, y = s.rfind(json.dumps(k), 0, at[k][0]), at[k][1]
+                b, f = s[:x].rstrip(), s[y:].lstrip()
+                x, y = (len(b) - 1, y) if b[-1] == "," else (x, len(s) - len(f) + (f[0] == ","))
+                edits.append((x, y, ""))
+        elif k not in at:
+            if new[k] != "" or k == "view":
                 add += "," + json.dumps(k) + ":" + v
         elif s[at[k][0]:at[k][1]] != v and json.loads(s[at[k][0]:at[k][1]]) != new[k]:
             edits.append((at[k][0], at[k][1], v))
