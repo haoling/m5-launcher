@@ -2179,7 +2179,7 @@ class Note:
         view = {p[0]: v for p, v in zip(ps, parts.views([p[2] for p in ps], now)) if v}
         for g, _i, p in ps:
             if p["v"] == 3:
-                view[g] = {"mark": p.get("value", 0) not in (0, "")}, {"v": blockrun.text_of(p), "label": blockrun.show(p.get("name"))}
+                view[g] = {"mark": p.get("value", 0) not in (0, "")}, {"v": blockrun.text_of(p), "label": blockrun.label_of(p)}
         for i, (col, pts) in enumerate(old if view else ()):
             v = view.get(grp(col))
             k = v and inksvg.el_id(col)

@@ -26,7 +26,7 @@ class Quit(Exception):  # 「やめる」。変えたものを全部捨てる
 # ---------------------------------------------------------------- 動かす前の検査
 # 1 行に 1 つの文だけ、呼べるのは下の関数だけ、「.」と「[ ]」は使えない。だから、部品の値を変えることと聞くことしかできない。
 
-SYNC = ("値", "入れる", "チェックの数", "合計", "押した時刻", "今", "日数", "日後", "つなぐ", "四捨五入", "切り上げ", "切り捨て", "整数", "余り", "やめる", "range")
+SYNC = ("値", "入れる", "見せる", "チェックの数", "合計", "押した時刻", "今", "日数", "日後", "つなぐ", "四捨五入", "切り上げ", "切り捨て", "整数", "余り", "やめる", "range")
 ASKS = ("聞く", "数を聞く", "選ぶ")
 WORDS = ("and", "or", "not", "if", "else", "True", "False", "None", "await")
 OPS2 = ("==", "!=", "<=", ">=", "//")
@@ -107,6 +107,8 @@ def _expr(ts, names, live):
                     raise Trouble("「" + t + "」の後ろに ( がありません")
                 if t in ASKS and (k == 0 or ts[k - 1][1] != "await"):
                     raise Trouble("「" + t + "」の前に await がありません")
+                if t == "見せる" and live:
+                    raise Trouble("「見せる」は、「何かが変わるたびに」の中で使います")
                 if (t in ASKS or t == "次のページ") and not live:
                     raise Trouble("「" + t + "」は、「何かが変わるたびに」の中では使えません")
             elif call or t not in names:
@@ -292,9 +294,16 @@ def groups(p):
 
 def text_of(p):
     """数と文字の部品が見せる文字（ink:id が v のもの）。値が空なら、前と後ろの言葉の代わりに empty を出す"""
+    if p.get("view") is not None:  # 「見せる」で決めた文字
+        return " ".join(show(p["view"]).split("\n"))
     s = show(p.get("value", 0))
     s = (p.get("pre") or "") + s + (p.get("post") or "") if s else p.get("empty") or ""
     return " ".join(s.split("\n"))
+
+
+def label_of(p):
+    """チェックとボタンの、横や中の文字（ink:id が label のもの）"""
+    return " ".join((p.get("label") or p.get("name") or "").split("\n"))
 
 
 def _days(y, m, d):  # 日付 → 通し番号
@@ -357,7 +366,7 @@ class Form:
         self.code = checked(code)
         env = {
             "押されたとき": self._on, "変わるたびに": self.each.append, "_値": tidy, "_回": self._turn,
-            "値": self.get, "入れる": self.put, "チェックの数": self.count, "合計": self.total, "押した時刻": self.time,
+            "値": self.get, "入れる": self.put, "見せる": self.view, "チェックの数": self.count, "合計": self.total, "押した時刻": self.time,
             "今": self.today, "日数": self.span, "日後": self.after, "つなぐ": self.join, "四捨五入": self.round,
             "切り上げ": lambda x: tidy(-_floor(-num(x))), "切り捨て": lambda x: tidy(_floor(num(x))), "整数": lambda x: tidy(_floor(num(x))),
             "余り": lambda a, b: tidy(num(a) % num(b)), "やめる": self.quit, "聞く": self.confirm, "数を聞く": self.number, "選ぶ": self.pick, "次のページ": self.page,
@@ -423,6 +432,8 @@ class Form:
         return self.parts
 
     def _each(self):
+        for p in self.parts:
+            p.pop("view", None)
         for f in self.each:
             f()
 
@@ -452,6 +463,9 @@ class Form:
             if p.get("value") != w or isinstance(p.get("value"), str) != isinstance(w, str):
                 p["value"] = w
                 p["at"] = _form("yyyy/MM/dd HH:mm", self.now)
+
+    def view(self, name, v):
+        self.find(name)["view"] = show(tidy(v))
 
     def _in(self, g):
         l = [p for p in self.parts if g in groups(p) and p.get("kind") != "area"]
