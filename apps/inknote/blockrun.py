@@ -26,11 +26,11 @@ class Quit(Exception):  # 「やめる」。変えたものを全部捨てる
 # ---------------------------------------------------------------- 動かす前の検査
 # 1 行に 1 つの文だけ、呼べるのは下の関数だけ、「.」と「[ ]」は使えない。だから、部品の値を変えることと聞くことしかできない。
 
-SYNC = ("値", "入れる", "チェックの数", "合計", "押した時刻", "今", "日数", "日後", "つなぐ", "四捨五入", "切り上げ", "切り捨て", "整数", "やめる", "range")
+SYNC = ("値", "入れる", "チェックの数", "合計", "押した時刻", "今", "日数", "日後", "つなぐ", "四捨五入", "切り上げ", "切り捨て", "整数", "余り", "やめる", "range")
 ASKS = ("聞く", "数を聞く", "選ぶ")
 WORDS = ("and", "or", "not", "if", "else", "True", "False", "None", "await")
 OPS2 = ("==", "!=", "<=", ">=", "//")
-OPS1 = "+-*/%<>(),"
+OPS1 = "+-*/<>(),"  # % は、文字に使うと書式になって止まらなくなるので、通さない
 HEADS = ("if", "elif", "else", "while", "for")
 
 
@@ -291,9 +291,10 @@ def groups(p):
 
 
 def text_of(p):
-    """数と文字の部品が見せる文字（ink:id が v のもの）。前と後ろの言葉は、値が空なら付けない"""
+    """数と文字の部品が見せる文字（ink:id が v のもの）。値が空なら、前と後ろの言葉の代わりに empty を出す"""
     s = show(p.get("value", 0))
-    return " ".join(((p.get("pre") or "") + s + (p.get("post") or "")).split("\n")) if s else ""
+    s = (p.get("pre") or "") + s + (p.get("post") or "") if s else p.get("empty") or ""
+    return " ".join(s.split("\n"))
 
 
 def _days(y, m, d):  # 日付 → 通し番号
@@ -359,7 +360,7 @@ class Form:
             "値": self.get, "入れる": self.put, "チェックの数": self.count, "合計": self.total, "押した時刻": self.time,
             "今": self.today, "日数": self.span, "日後": self.after, "つなぐ": self.join, "四捨五入": self.round,
             "切り上げ": lambda x: tidy(-_floor(-num(x))), "切り捨て": lambda x: tidy(_floor(num(x))), "整数": lambda x: tidy(_floor(num(x))),
-            "やめる": self.quit, "聞く": self.confirm, "数を聞く": self.number, "選ぶ": self.pick, "次のページ": self.page,
+            "余り": lambda a, b: tidy(num(a) % num(b)), "やめる": self.quit, "聞く": self.confirm, "数を聞く": self.number, "選ぶ": self.pick, "次のページ": self.page,
         }
         self._try(lambda: exec(self.code, env))
 
@@ -438,20 +439,22 @@ class Form:
         return l[0]
 
     def get(self, name):
-        v = self.find(name).get("value", 0)
+        p = self.find(name)
+        v = p.get("value", 0)
+        if v == "" and p.get("kind") == "number":
+            return 0  # まだ入れていない数
         return v if isinstance(v, str) else tidy(v)
 
     def put(self, name, v):
-        p = self.find(name)
         v = tidy(v)
-        if p.get("kind") == "number":
-            v = num(v)
-        if p.get("value") != v or isinstance(p.get("value"), str) != isinstance(v, str):
-            p["value"] = v
-            p["at"] = _form("yyyy/MM/dd HH:mm", self.now)
+        for p in self._in(name[5:]) if name[:5] == "まとまり:" else [self.find(name)]:
+            w = num(v) if p.get("kind") == "number" and v != "" else v
+            if p.get("value") != w or isinstance(p.get("value"), str) != isinstance(w, str):
+                p["value"] = w
+                p["at"] = _form("yyyy/MM/dd HH:mm", self.now)
 
     def _in(self, g):
-        l = [p for p in self.parts if g in groups(p)]
+        l = [p for p in self.parts if g in groups(p) and p.get("kind") != "area"]
         if not l:
             raise Trouble("「" + show(g) + "」というまとまりの部品がありません")
         return l
