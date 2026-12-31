@@ -289,12 +289,12 @@ def _date(v):
 
 
 def load(s):
-    """JSON の文字列 → 部品。動かせないものなら None"""
+    """JSON の文字列 → 部品。動かせないものなら None。v 3 は名前と値だけで、動きはページのプログラム（blockrun.py）にある"""
     try:
         p = json.loads(s)
     except ValueError:
         return None
-    return p if isinstance(p, dict) and _is_num(p.get("v")) and p["v"] == 2 else None
+    return p if isinstance(p, dict) and _is_num(p.get("v")) and p["v"] in (2, 3) else None
 
 
 def _text(p, k):
@@ -515,6 +515,12 @@ def views(parts, now):
             print("inknote: part", repr(e))
             out.append(None)
     return out
+
+
+def changes(old, new):
+    """部品の並び old と new の、違う値（tap の返事と同じ形）"""
+    return {i: d for i, d in enumerate([{k: q.get(k, 0 if k == "value" else "") for k in ("value", "at") if q.get(k) != p.get(k)}
+                                        for p, q in zip(old, new)]) if d}
 
 
 def _lines(s):

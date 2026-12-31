@@ -39,6 +39,7 @@ import cloud
 import kindle
 import inksvg
 import parts
+import blockrun
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -714,6 +715,56 @@ def bbox(pts):
 # ---------------------------------------------------------------- ノート
 
 
+BLOCK_MS = 5000  # プログラムを 1 回動かしてよい時間
+
+
+class Blocks(blockrun.Form):
+    """ページのプログラムを動かす（部品 v 3）。中身は ink-web と同じ blockrun.py で、聞く箱と時間切れだけをここで足す"""
+
+    def __init__(self, code, ps, note):
+        self.ends = time.ticks_add(time.ticks_ms(), BLOCK_MS)
+        blockrun.Form.__init__(self, code, ps, BlockUi(note, self))
+
+    def _turn(self):  # 繰り返しのたびに呼ばれる
+        blockrun.Form._turn(self)
+        if time.ticks_diff(self.ends, time.ticks_ms()) < 0:
+            raise blockrun.Trouble("時間がかかりすぎるので、止めました")
+
+    def tap(self, i):
+        """i 番目を押す。(前のページの部品, 新しいページの部品か None)。やめたら None"""
+        try:
+            self.press(i).send(None)  # 聞く関数はどれも答えが出るまで戻らないので、1 回で終わりまで動く
+        except StopIteration as e:
+            return e.value
+        raise blockrun.Trouble("動かせませんでした")
+
+
+class BlockUi:
+    """blockrun の ui。答えを待っていた時間は、時間切れに数えない"""
+
+    def __init__(self, note, run):
+        self.note = note
+        self.run = run
+
+    def now(self):
+        return self.note.now()
+
+    def _ask(self, f, *a):
+        left = time.ticks_diff(self.run.ends, time.ticks_ms())
+        v = f(*a)
+        self.run.ends = time.ticks_add(time.ticks_ms(), left)
+        return v
+
+    async def confirm(self, text):
+        return self._ask(self.note.confirm, text)
+
+    async def number(self, text, now):
+        return self._ask(self.note.ask, text, now)
+
+    async def pick(self, text, names):
+        return self._ask(self.note.pick, text, names)
+
+
 class Note:
     def __init__(self):
         M5.Lcd.setRotation(0)
@@ -789,7 +840,7 @@ class Note:
             except OSError as e:
                 print("inknote: pen open failed", e)
         self.buttons = []
-        self._form = None
+        self._form = self._prog = None
 
     # --- ページの出し入れ
 
@@ -2030,9 +2081,40 @@ class Note:
                     areas.append(extent(pts))
                     ps[g] = {}  # 手書き欄のある部品は、触っても動かない
                 own.setdefault(g, []).append((col, pts))
-            r = areas, [(g, self.sel_bbox_of(own[g])) for g in sorted(own) if ps[g].get("tap")]
+            live = self.live_blocks(ps)
+            r = areas, [(g, self.sel_bbox_of(own[g])) for g in sorted(own) if ps[g].get("tap") or g in live]
         self._form = [sts, len(sts), r]
         return r
+
+    def program(self):
+        """このページのプログラム（Python）。無ければ空。読めなければ blockrun.Trouble"""
+        if self._prog is None or self._prog[0] is not self.page:
+            raw = None if self.single else inksvg.load(self.file(self.pages[self.cur], "svg"))
+            s = raw and inksvg.program(raw)
+            code = ""
+            if s:
+                try:
+                    d = json.loads(s)
+                    code = d["code"] if d["v"] == 3 else None
+                except (ValueError, KeyError, TypeError):
+                    code = None
+            self._prog = self.page, code if code is None or isinstance(code, str) else None
+        if self._prog[1] is None:
+            raise blockrun.Trouble("プログラムを読めません")
+        return self._prog[1]
+
+    def live_blocks(self, ps):
+        """ps（{グループの番号: 部品}）のうち、プログラムに「押されたとき」のある部品の番号。
+        プログラムがおかしければ、触ったときに訳を出せるように、名前のある部品を全部返す"""
+        gs = [g for g in sorted(ps) if ps[g].get("v") == 3]
+        if not gs:
+            return ()
+        try:
+            run = Blocks(self.program(), [ps[g] for g in gs], self)
+            return [g for i, g in enumerate(gs) if run.handlers(i)]
+        except blockrun.Trouble as e:
+            print("inknote: program", e)
+            return [g for g in gs if ps[g].get("name")]
 
     def area_at(self, x, y):
         for a in self.form()[0]:
@@ -2095,6 +2177,9 @@ class Note:
         ps = self.parts_all(old)
         new = list(old)
         view = {p[0]: v for p, v in zip(ps, parts.views([p[2] for p in ps], now)) if v}
+        for g, _i, p in ps:
+            if p["v"] == 3:
+                view[g] = {"mark": p.get("value", 0) not in (0, "")}, {"v": blockrun.text_of(p), "label": blockrun.show(p.get("name"))}
         for i, (col, pts) in enumerate(old if view else ()):
             v = view.get(grp(col))
             k = v and inksvg.el_id(col)
@@ -2153,14 +2238,18 @@ class Note:
         old = self.page.strokes
         new = after = None
         try:
-            r = parts.tap([p[2] for p in ps], k, self, now)
+            if ps[k][2]["v"] == 3:
+                new, after = self.blocks_tap(ps, k, now)
+                r = None
+            else:
+                r = parts.tap([p[2] for p in ps], k, self, now)
             if r:
                 new = list(old)
                 self.with_values(new, ps, r[0])
                 new = self.refreshed(new, now)
                 if r[1]:
                     after = self.next_strokes(new, now)
-        except parts.Bad as e:
+        except (parts.Bad, blockrun.Trouble) as e:
             print("inknote: part", e)
             self.message("この部品は動かせませんでした。\n%s" % e)
             self.asked = True
@@ -2174,6 +2263,28 @@ class Note:
         if after is not None:
             self.add_next(after)
 
+    def blocks_tap(self, ps, k, now):
+        """v 3 の部品 ps[k] を押した後の (このページの線の並び, 次のページの線の並び)。無いものは None"""
+        ps3 = [p for p in ps if p[2]["v"] == 3]
+        was = [p[2] for p in ps3]
+        out = [None, None]
+        r = Blocks(self.program(), was, self).tap(ps3.index(ps[k]))
+        for i, vs in enumerate(r or ()):
+            if vs:
+                out[i] = list(self.page.strokes)
+                self.with_values(out[i], ps3, parts.changes(was, vs))
+                out[i] = self.refreshed(out[i], now)
+        if out[1]:
+            if self.single:
+                raise blockrun.Trouble("1 ページだけ開いているので、次のページを作れません")
+            out[1] = self.copied(out[1])
+        return out
+
+    def copied(self, sts):
+        """次のページに写すもの（部品とロックしたもの）"""
+        gs = set(grp(c) for c, _p in sts if inksvg.is_part(c))
+        return [st for st in sts if is_locked(st[0]) or grp(st[0]) in gs]
+
     def next_strokes(self, sts, now):
         """次のページの線の並び。写すのは部品とロックしたものだけで、部品は next を動かした後の値にする"""
         if self.single:
@@ -2181,8 +2292,7 @@ class Note:
         ps = self.parts_all(sts)
         new = list(sts)
         self.with_values(new, ps, parts.next_values([p[2] for p in ps], now))
-        gs = set(grp(c) for c, _p in sts if inksvg.is_part(c))
-        return self.refreshed([st for st in new if is_locked(st[0]) or grp(st[0]) in gs], now)
+        return self.refreshed(self.copied(new), now)
 
     def add_next(self, sts):
         """すぐ後ろに、大きさ・紙・敷いた画像が同じで、線が sts のページを足して開く"""
