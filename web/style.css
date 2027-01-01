@@ -78,7 +78,7 @@ code, pre, kbd { font-family: var(--mono); font-size: .86em; }
 .site-nav { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; margin-left: auto; }
 .site-nav::-webkit-scrollbar { display: none; }
 .site-nav a {
-  flex: none; padding: 6px 12px; border-radius: 8px; font-size: .9rem;
+  flex: none; padding: 6px 9px; border-radius: 8px; font-size: .9rem;
   color: var(--sub); text-decoration: none; white-space: nowrap;
 }
 .site-nav a:hover { background: var(--soft); color: var(--fg); }
