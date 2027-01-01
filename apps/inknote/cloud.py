@@ -9,6 +9,8 @@
 #   POST /ink/file path・base    → {"v"}。ドライブの版が base（新しいファイルは ""）と違えば、書かずに {"conflict": 今の版}
 #   POST /ink/trash path・base   → {"trashed": true}。版が違えば何もせずに {"conflict": 今の版}（もう無ければ ""）
 #
+# 始めるときの確認（check）は裏の curl で行い、その間もノートは使える。要るファイルまで取り終えてから、まとめて取り込む。
+#
 # ドライブには、文書 = フォルダ、ページ = 001.svg、大きい画像 = img-<中身のハッシュ>.jpg（.png）で置く。
 # 控え /sd/config/inkcloud-state.json の "svg" に、文書ごとに path（ドライブのフォルダ）と、ページごとに最後にそろった
 # ときの様子（v・id・Kindle の SVG の [大きさ, 更新時刻]）を残す。比べるのはページごと:
@@ -43,6 +45,11 @@ def load(path):
         return {}
 
 
+def load_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
 def b64url(b):
     return binascii.b2a_base64(b).decode().strip().replace("+", "-").replace("/", "_").rstrip("=")
 
@@ -66,6 +73,7 @@ class Cloud:
         self.renamed = {}  # sync の中で、PC に合わせて名前を変えた文書 {前: 後}
         self.on = bool(self.conf.get("url") and self.conf.get("key"))
         self.offset = None  # 中継サーバの時計 - Kindle の時計（秒）
+        self.got = {}  # check で先に取ったファイル {場所: 返事（JSON）を置いた一時ファイル}
 
     # --- 通信
 
@@ -84,29 +92,139 @@ class Cloud:
     def ready(self):
         """中継サーバで同期が使えるか。時計のずれも測る。つながらなければ CloudError"""
         if self.offset is None:
-            code, d = self.http("GET", self.conf["url"].rstrip("/") + "/health")
-            if code != 200 or not d.get("at"):
-                raise CloudError("中継サーバのエラー（%d）" % code)
-            self.offset = int(d["at"]) - int(time.time())
-            self.on = "inksync" in (d.get("features") or [])
+            self.meet(*self.http("GET", self.url("/health")))
         return self.on
 
-    def call(self, method, route, body=None, **params):
-        self.ready()
-        if body is not None:
-            params["sha256"] = binascii.hexlify(hashlib.sha256(body).digest()).decode()
+    def meet(self, code, d):
+        if code != 200 or not d.get("at"):
+            raise CloudError("中継サーバのエラー（%d）" % code)
+        self.offset = int(d["at"]) - int(time.time())
+        self.on = "inksync" in (d.get("features") or [])
+
+    def url(self, route):
+        return self.conf["url"].rstrip("/") + route
+
+    def signed(self, route, params):
+        """JWT を付けた URL"""
         now = int(time.time()) + self.offset
         with open("/dev/urandom", "rb") as f:
             jti = binascii.hexlify(f.read(9)).decode()
         t = b64url(b'{"alg":"HS256","typ":"JWT"}') + "." + b64url(json.dumps(
             {"path": route, "params": params, "iat": now, "exp": now + TTL, "jti": jti}).encode())
         t += "." + b64url(hmac_sha256(self.conf["key"].encode(), t.encode()))
-        code, d = self.http(method, self.conf["url"].rstrip("/") + route + "?jwt=" + t, body)
+        return self.url(route) + "?jwt=" + t
+
+    def call(self, method, route, body=None, **params):
+        self.ready()
+        if body is not None:
+            params["sha256"] = binascii.hexlify(hashlib.sha256(body).digest()).decode()
+        return self.answer(*self.http(method, self.signed(route, params), body))
+
+    def answer(self, code, d):
         if code == 401:
             raise CloudError("中継サーバの鍵か時計が違います")
         if code != 200:
             raise CloudError(str(d.get("error") or "中継サーバのエラー（%d）" % code))
         return d
+
+    # --- 裏での確認
+
+    def bg(self, url, base):
+        """裏の curl で GET する。終わるまで yield し、(状態, 返事を置いたファイル) を返す"""
+        out = "'%s'" % base.replace("'", "'\\''")
+        os.system("(curl -s --connect-timeout 20 --max-time 90 -o %s -w '%%{http_code}' '%s' >%s.w; mv %s.w %s.code) </dev/null 2>/dev/null &" % (
+            out, url.replace("'", "%27"), out, out, out))
+        while True:
+            try:
+                with open(base + ".code") as f:
+                    code = int(f.read().strip() or 0)
+                break
+            except OSError:
+                yield
+        os.remove(base + ".code")
+        if not code:
+            raise CloudError("中継サーバにつながりません")
+        return code, base
+
+    def read(self, path):
+        try:
+            return load_json(path)
+        except (OSError, ValueError):
+            raise CloudError("中継サーバの返事が読めません")
+
+    def check(self):
+        """ドライブの様子を裏で調べ、要るファイルを取っておく。少しずつ next で進める。
+        答え（StopIteration の value）は、sync に渡す一覧。取り込むものが無ければ None"""
+        import netstat
+
+        self.drop_got()
+        if netstat.on_lte():
+            raise CloudError("LTE では通信しません")
+        top = requests.TMP
+        try:
+            os.mkdir(top)
+        except OSError:
+            pass
+        for n in os.listdir(top):  # 前に途中でやめた分
+            if n.startswith("inkbg"):
+                os.remove(top + "/" + n)
+        top += "/inkbg%d-" % time.ticks_ms()
+        if self.offset is None:
+            code, path = yield from self.bg(self.url("/health"), top + "h")
+            self.meet(code, self.read(path))
+            os.remove(path)
+        if not self.on:
+            return None
+        code, path = yield from self.bg(self.signed("/ink/list", {}), top + "l")
+        files = self.answer(code, self.read(path))["files"]
+        os.remove(path)
+        self.remote = files
+        new, want = self.news(files)
+        k = 0
+        while want:
+            p, doc = want.pop(0)
+            code, path = yield from self.bg(self.signed("/ink/file", {"path": p}), top + str(k))
+            k += 1
+            d = self.answer(code, self.read(path))
+            self.got[p] = path
+            if p.endswith(".svg"):  # 中で使う画像も
+                for n in inksvg.hrefs(binascii.a2b_base64(d["data"])):
+                    q = p.partition("/")[0] + "/img-" + n
+                    if q in files and not self.f.exists(self.path(doc, "img-" + n)) and (q, doc) not in want and q not in self.got:
+                        want.append((q, doc))
+        return files if new else None
+
+    def news(self, files):
+        """(ドライブで変わったものがあるか, 取りに行くページの並び [(場所, Kindle の文書)])"""
+        here = self.here()
+        docs = {}
+        for doc in here:
+            st = self.docs.get(doc) or {"path": doc, "pages": {}}
+            docs[st["path"]] = (doc, st["pages"])
+        new = any(doc not in here for doc in self.docs)
+        same = set((p.get("id"), p["v"]) for doc in here if doc in self.docs for p in self.docs[doc]["pages"].values())
+        want = []
+        for path, r in files.items():
+            d, _s, n = path.partition("/")
+            if not n.endswith(".svg") or not self.f.page_key(n[:-4]):
+                continue
+            doc, pages = docs.get(d, (d, {}))
+            if (pages.get(n[:-4]) or {}).get("v") != r["v"]:
+                new = True
+                if (r["id"], r["v"]) not in same:  # 同じものなら、フォルダの名前が変わっただけ
+                    want.append((path, doc))
+        for d, (doc, pages) in docs.items():
+            if any(p["v"] and d + "/" + n + ".svg" not in files for n, p in pages.items()):
+                new = True
+        return new, want
+
+    def drop_got(self):
+        for p in self.got.values():
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        self.got = {}
 
     def save(self):
         with open(STATE + ".new", "w") as f:
@@ -122,7 +240,7 @@ class Cloud:
         return self.f.stamp_of(self.path(doc, name + ".svg"))
 
     def fetch(self, path):
-        d = self.call("GET", "/ink/file", path=path)
+        d = self.read(self.got[path]) if path in self.got else self.call("GET", "/ink/file", path=path)
         return d["v"], binascii.a2b_base64(d["data"])
 
     def store(self, dst, data):
@@ -199,12 +317,12 @@ class Cloud:
     def state(self, doc):
         return self.docs.setdefault(doc, {"path": doc, "pages": {}})
 
-    def sync(self, say):
-        """始めるとき。知らせの並びを返す。つながらなければ CloudError"""
+    def sync(self, say, files=None):
+        """取り込んで、送る。files（check の答え）があれば、取り込むだけ。つながらなければ CloudError"""
         if not self.ready():
-            return []
+            return
         say("Google ドライブと同期しています…")
-        self.remote = self.call("GET", "/ink/list")["files"]
+        self.remote = files or self.call("GET", "/ink/list")["files"]
         folders = {}  # フォルダ → {ページの名前: {"v", "id"}}
         ids = {}  # 番号 → フォルダ
         for p, r in self.remote.items():
@@ -249,8 +367,8 @@ class Cloud:
                 self.sync_doc(doc, st, folders[d], say)
                 self.note.set_doc(doc)
         self.save()
-        self.push_all(say)
-        return []
+        if not files:
+            self.push_all(say)
 
     def sync_doc(self, doc, st, rem, say):
         """1 つの文書の、ドライブの変化を Kindle に入れる。Kindle の SVG が変わったら True"""

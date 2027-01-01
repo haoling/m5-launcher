@@ -824,6 +824,9 @@ class Note:
             self.doc = doc if doc in docs else DEFAULT_DOC
             self.set_doc(self.doc)
         self.cloud = None
+        self.checking = None  # 裏でのドライブの確認（cloud.check）。終わったが、まだ取り込めないときは checked に一覧がある
+        self.checked = None
+        self.unsure = False  # 確認できなかったことを、上の帯に出す
         if not self.single:
             f = Files()
             f.NOTES, f.exists, f.sd_path, f.mkdirs, f.list_docs = NOTES, exists, sd_path, mkdirs, list_docs
@@ -947,14 +950,15 @@ class Note:
         gfx.modal(text)
 
     def cloud_sync(self):
-        """始めるとき・「いま同期する」。開いていた文書に戻す（ページは開かない）"""
+        """「いま同期する」。開いていた文書に戻す（ページは開かない）"""
         if not self.cloud:
             return
+        self.check_stop()
         doc = self.doc
         self.leave_page()
         self.page = None
         try:
-            self.notices += self.cloud.sync(self.say)
+            self.cloud.sync(self.say)
         except cloud.CloudError as e:
             self.say("%s。Kindle にある分を開きます。" % e)
             time.sleep(1.5)
@@ -962,10 +966,78 @@ class Note:
         if not self.cloud.on:  # 中継サーバに同期の機能が無い
             self.cloud = None
 
+    def check_stop(self):
+        self.checking = self.checked = None
+        self.cloud.drop_got()
+
+    def check_step(self):
+        """裏での確認を進める。終わって、取り込むものがあれば checked に入れる"""
+        if self.checking is None or self.checked:
+            return
+        try:
+            next(self.checking)
+            return
+        except StopIteration as e:
+            self.checked = e.value
+        except (cloud.CloudError, OSError, ValueError, KeyError) as e:
+            print("inknote: check", repr(e))
+            self.unsure = True
+        if not self.checked:
+            self.check_stop()
+            if not self.cloud.on:  # 中継サーバに同期の機能が無い
+                self.cloud = None
+            self.draw_bar()
+
+    def check_take(self):
+        """ドライブで変わったものを取り込む。開いているページが変わったら開き直して True"""
+        files = self.checked
+        page, undo, doc, name = self.page, self.undo, self.doc, self.pages[self.cur]
+        self.leave_page()
+        self.page = None
+        was = [stamp_of(self.file(name, e)) for e in ("ink", "svg", "bg.jpg")]
+        try:
+            self.cloud.sync(lambda _t: None, files)
+        except cloud.CloudError as e:
+            print("inknote: take", repr(e))
+            self.unsure = True
+        self.check_stop()
+        now = self.cloud.renamed.get(doc, doc)
+        self.set_doc(now)
+        if name in self.pages:
+            self.cur = self.pages.index(name)
+        if now == doc and was == [stamp_of(self.file(name, e)) for e in ("ink", "svg", "bg.jpg")]:
+            self.page, self.undo = page, undo  # 変わったのは、ほかのページだけ
+            self.conf.setdefault("at", {})[doc] = self.cur
+            save_conf(self.conf)
+            self.draw_bar()
+            return False
+        self.open_page(self.cur)
+        self.show_notices()
+        return True
+
+    def check_wait(self):
+        """部品を動かす前に、確認が終わるのを待つ（古いページの値で動かして、ページが 2 つに分かれないように）。
+        ページが新しくなったら True"""
+        if self.checking is None:
+            return False
+        self.say("ほかで変わっていないか、確かめています…")
+        t = time.ticks_ms()
+        while self.checking is not None and not self.checked and time.ticks_diff(time.ticks_ms(), t) < 8000:
+            self.check_step()
+            time.sleep_ms(50)
+        if self.checking is not None and not self.checked:  # 遅すぎる。次に開いたときに確かめる
+            self.check_stop()
+            self.unsure = True
+        if self.checked and self.check_take():
+            return True
+        self.draw_all()
+        return False
+
     def cloud_push(self):
         """終わるとき"""
         if not self.cloud:
             return
+        self.check_stop()
         try:
             left = self.cloud.push_all(self.say)
             if left:
@@ -1280,7 +1352,8 @@ class Note:
             x += bw + gap
             n = len(self.pages)
             last = self.cur == n - 1
-            label = "%d / %d" % (self.cur + 1, n)
+            label = "確認中" if self.checking else "未同期" if self.unsure else "%d / %d" % (self.cur + 1, n)
+            self.unsure = False  # 次に帯を描き直すまで
             lcd.setTextColor(BLACK, WHITE)
             lw = bw + 30
             lcd.drawCenterString(label, x + lw // 2, by + (bh - 24) // 2)
@@ -2226,6 +2299,8 @@ class Note:
         """部品 g を触った"""
         self.poly_commit()
         self.sel_clear()
+        if self.check_wait():
+            return
         ps = self.parts_all()
         k = [p[0] for p in ps].index(g)
         self.asked = False
@@ -2862,7 +2937,8 @@ class Note:
     def run(self):
         if self.pen and not self.pen.calibrated:
             self.calibrate()
-        self.cloud_sync()
+        if self.cloud:
+            self.checking = self.cloud.check()  # ページは先に開き、確認は裏で
         self.open_page(self.cur)
         if self.imported:
             self.message("届いた文書を取り込みました: " + "、".join(self.imported))
@@ -2879,6 +2955,7 @@ class Note:
         stroke = None  # 書いている線: [色, array, 消しゴムか, 消した線]
         last_touch = raw_touch = False
         near_at = time.ticks_ms() - 1000  # ペンが近くにあった時刻
+        step_at = time.ticks_ms()
         while True:
             if pen:
                 got = False
@@ -2893,6 +2970,12 @@ class Note:
                 if stroke is not None:
                     continue
             M5.update()
+            if self.checking is not None and time.ticks_diff(time.ticks_ms(), step_at) > 100:
+                step_at = time.ticks_ms()
+                self.check_step()
+                if self.checked and not (pen and pen.near) and not M5.Touch.getCount() and \
+                        not (self.sel or self.poly or self.shape or self.drag):
+                    self.check_take()
             # ペンを近づけている間は、紙に触れた手のひらを押したことにしない
             down = M5.Touch.getCount() > 0 and not (pen and pen.near)
             if down and not last_touch:
