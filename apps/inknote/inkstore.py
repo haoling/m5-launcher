@@ -46,9 +46,7 @@ class NeedClock(Exception):
     """時計のずれを測り直す"""
 
 
-def load_json(path):
-    with open(path) as f:
-        return json.load(f)
+load_json = inksvg.read_json
 
 
 def load(path):
@@ -213,8 +211,7 @@ class Store:
         self.put(STATE, self.s)
 
     def put(self, path, d):
-        with open(path + ".new", "w") as f:
-            json.dump(d, f)
+        inksvg.write_json(path + ".new", d)
         os.rename(self.f.sd_path(path + ".new"), self.f.sd_path(path))
 
     def items(self, pid):

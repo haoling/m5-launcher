@@ -24,6 +24,7 @@
 # - display="none" の付いたものは、描かず、触っても当たらない（部品が ink:id で見せたり隠したりする）
 import binascii
 import hashlib
+import json
 from array import array
 
 PAPER_STYLE = {"lines": "lined", "grid": "graph", "dots": "dotted", "plain": "plain"}
@@ -154,6 +155,18 @@ def read_all(f):
         if not b:
             return b"".join(out)
         out.append(b)
+
+
+def read_json(path):
+    """json.load は 1 バイトずつ、json.dump は 1 文字ずつファイルに触る。Kindle の /mnt/us は 1 回ごとに 0.4 ミリ秒ほどかかるので、まとめて 1 回で読み書きする"""
+    with open(path, "rb") as f:
+        return json.loads(read_all(f))
+
+
+def write_json(path, d):
+    d = json.dumps(d).encode()
+    with open(path, "wb") as f:
+        f.write(d)
 
 
 # ページの SVG は bytes で持つ（文字列だと、MicroPython では途中の位置を求めるたびに頭から数えるので、とても遅くなる）。
