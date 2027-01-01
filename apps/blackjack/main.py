@@ -12,14 +12,18 @@
 #   - ダブル: 最初の 2 枚のときだけ、賭けを倍にして 1 枚だけ引く。
 #   - スプリット: 最初の 2 枚が同じ数（10・J・Q・K はどれも 10）なら、2 つの手に分ける（4 つまで）。
 #     A を分けたときは 1 枚ずつ配って終わり。分けた後の 21 はブラックジャックにならない。
-#   - インシュランスとサレンダーは無し。
+#   - インシュランス: ディーラーの表のカードが A のとき、賭けの半分で保険をかけられる。伏せたカードが 10 で
+#     ブラックジャックなら、保険の 2 倍をもらえる（賭けの負けと差し引き 0）。違えば保険は取られる。
+#   - サレンダー: 最初の 2 枚のときだけ（分けた後は不可）、賭けの半分を返してもらって降りる。
+#   - ディーラーの番は、伏せたカードを開いてから 1 枚ずつ、ひとこと添えて引く。触るかボタンを押すと早送り。
 #
 # ボタン:
-#   Paper  画面下のボタン（賭ける: 「−」「＋」「配る」、遊ぶ: 「ヒット」「スタンド」「ダブル」「スプリット」）と、
+#   Paper  画面下のボタン（賭ける: 「−」「＋」「配る」、遊ぶ: 「ヒット」「スタンド」「ダブル」「スプリット」
+#          「サレンダー」、保険を聞かれたら「かける」「かけない」）と、
 #          右上の「終了」。ダイヤルの上・下で賭ける額を変え、押し込みで配る。
 #          「終了」の右に「画面をきれいにする」ボタンと電源ボタン（時計セイバーモードの間は時計の絵）
 #   Core2  賭ける: A −、B 配る、C ＋。遊ぶ: A ヒット、B スタンド、C ダブル。
-#          スプリットと終了は画面のボタンを触る
+#          スプリット・サレンダー・終了は画面のボタンを触る。保険を聞かれたら A かける、B かけない
 #
 # チップと賭ける額を /config/blackjack.json に残す。チップが無くなったら 1000 枚に戻す。
 
@@ -38,6 +42,8 @@ DECKS = 6
 START_CHIPS = 1000
 BETS = (10, 20, 50, 100, 200, 500, 1000)
 MAX_HANDS = 4
+SHORT_MS = 600  # 自分の手を見せてから、ディーラーが動くまで
+LINE_MS = 1100  # ディーラーのひとことを読む間
 
 RANKS = ("A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K")
 # 柄: 0 スペード、1 ハート、2 ダイヤ、3 クラブ
@@ -366,6 +372,7 @@ class Hand:
         self.done = False
         self.split = False  # 分けた手（21 でもブラックジャックにしない）
         self.split_aces = False
+        self.surrendered = False
         self.result = None  # 終わった後の文字（勝ち・負けなど）
 
     def value(self):
@@ -387,7 +394,9 @@ class Table:
         self.dealer = []
         self.hands = []
         self.cur = 0
-        self.phase = "bet"  # "bet"（賭ける・結果を見る） / "play"（遊ぶ）
+        self.phase = "bet"  # "bet"（賭ける・結果を見る） / "ins"（保険を聞く） / "play"（遊ぶ） / "done"（ディーラーの番）
+        self.insurance = 0  # 保険にかけたチップ
+        self.hurry = False  # ディーラーの番を早送りしている
         self.hole = True  # ディーラーの 2 枚目を伏せている
         self.msg = "賭ける額を決めて「配る」"
         self.clamp_bet()
@@ -413,8 +422,10 @@ class Table:
             y2 = y1 + bh + 12
             self.btn_hit = (24, y1, bw, bh)
             self.btn_stand = (24 + bw + 12, y1, bw, bh)
-            self.btn_double = (24, y2, bw, bh)
-            self.btn_split = (24 + bw + 12, y2, bw, bh)
+            tw = (T.w - 24 * 2 - 12 * 2) // 3
+            self.btn_double = (24, y2, tw, bh)
+            self.btn_split = (24 + tw + 12, y2, tw, bh)
+            self.btn_surrender = (24 + (tw + 12) * 2, y2, tw, bh)
             sw = (T.w - 24 * 2 - 12 * 2) // 4
             self.btn_minus = (24, y1, sw, bh)
             self.bet_rect = (24 + sw + 12, y1, sw * 2, bh)
@@ -428,9 +439,10 @@ class Table:
             self.btn_quit = (T.w - 44, 1, 42, T.hdr - 2)
             self.btn_clean = None
             self.btn_power = None
-            # スプリットは画面のボタン（メッセージの行の右）
-            sw = 76
-            self.btn_split = (T.w - sw - 4, self.msg_y, sw, self.msg_h)
+            # スプリットとサレンダーは画面のボタン（メッセージの行の右）
+            sw = 92
+            self.btn_surrender = (T.w - sw - 4, self.msg_y, sw, self.msg_h)
+            self.btn_split = (self.btn_surrender[0] - sw - 4, self.msg_y, sw, self.msg_h)
 
     def hand_cells(self):
         """手ごとの枠 (x, y, w, h) の一覧。1 つなら全幅、2 つ以上なら 2 列に並べる。"""
@@ -485,6 +497,12 @@ class Table:
             and self.st["chips"] >= h.bet
         )
 
+    def can_surrender(self):
+        if self.phase != "play":
+            return False
+        h = self.hands[self.cur]
+        return len(h.cards) == 2 and not h.split
+
     def draw_header(self):
         lcd = M5.Lcd
         lcd.fillRect(0, 0, T.w, T.hdr, T.bg)
@@ -527,15 +545,18 @@ class Table:
     def draw_msg(self):
         lcd = M5.Lcd
         lcd.fillRect(0, self.msg_y, T.w, self.msg_h, T.felt)
-        split = not PAPER and self.phase == "play" and self.can_split()
+        split = not PAPER and self.can_split()
+        surrender = not PAPER and self.can_surrender()
         if self.msg:
             lcd.setFont(T.font)
             lcd.setTextColor(T.fg, T.felt)
-            right = self.btn_split[0] - 4 if split else T.w
+            right = self.btn_split[0] - 4 if split else self.btn_surrender[0] - 4 if surrender else T.w
             text = gfx.fit(self.msg, right - 8)
             lcd.drawCenterString(text, right // 2, self.msg_y + (self.msg_h - T.font_h) // 2)
         if split:
             button(self.btn_split, "スプリット")
+        if surrender:
+            button(self.btn_surrender, "サレンダー")
 
     def hand_label(self, k, h):
         v, soft = hand_value(h.cards)
@@ -600,11 +621,20 @@ class Table:
                 lcd.setTextColor(T.fg, T.bg)
                 lcd.drawCenterString("賭け %d" % self.st["bet"], x + w // 2, y + (h - T.font_h) // 2)
                 button(self.btn_deal, "配る", inverted=True)
+            elif self.phase == "ins":
+                # 「配る」の続けざまの 2 度押しで決まらないように、上の段だけに置く
+                button(self.btn_hit, "かける")
+                button(self.btn_stand, "かけない")
+            elif self.phase == "done":
+                lcd.setFont(T.font)
+                lcd.setTextColor(T.sub, T.bg)
+                lcd.drawCenterString("触ると早送り", T.w // 2, T.h - (T.ftr + T.font_h) // 2)
             else:
                 button(self.btn_hit, "ヒット")
                 button(self.btn_stand, "スタンド")
                 button(self.btn_double, "ダブル", enabled=self.can_double())
                 button(self.btn_split, "スプリット", enabled=self.can_split())
+                button(self.btn_surrender, "サレンダー", enabled=self.can_surrender())
             return
         y = T.h - T.ftr
         lcd.fillRect(0, y, T.w, T.ftr, T.bg)
@@ -612,6 +642,10 @@ class Table:
         ty = y + (T.ftr - T.font_h) // 2
         if self.phase == "bet":
             labels = (("賭け −", True), ("配る", True), ("賭け ＋", True))
+        elif self.phase == "ins":
+            labels = (("かける", True), ("かけない", True))
+        elif self.phase == "done":
+            labels = (("", True), ("触ると早送り", True))
         else:
             labels = (("ヒット", True), ("スタンド", True), ("ダブル", self.can_double()))
         for (text, on), cx in zip(labels, (55, 160, 265)):
@@ -650,6 +684,30 @@ class Table:
         if not PAPER:  # Paper は書き換えに時間がかかるので待たない
             time.sleep_ms(ms)
 
+    def wait(self, ms):
+        """ディーラーの番の間。触るかボタンを押すと、この番の残りの間を飛ばす。"""
+        if self.hurry:
+            return
+        end = time.ticks_add(time.ticks_ms(), ms)
+        while time.ticks_diff(end, time.ticks_ms()) > 0:
+            M5.update()
+            pressed = False
+            for b in (M5.BtnA, M5.BtnB, M5.BtnC):
+                pressed = b.wasPressed() or pressed
+            if _touch() is not None:
+                wait_release()
+                pressed = True
+            if pressed:
+                self.hurry = True
+                return
+            time.sleep_ms(15)
+
+    def say(self, text, ms=LINE_MS, **parts):
+        """ディーラーのひとことを出して、読む間だけ待つ。早送りの間は、待たずに消える文字は描かない。"""
+        self.msg = text
+        self.redraw(msg=not self.hurry, **parts)
+        self.wait(ms)
+
     # ---- 動かす
 
     def draw_card_from_shoe(self):
@@ -670,7 +728,9 @@ class Table:
         self.dealer = []
         self.cur = 0
         self.hole = True
-        self.phase = "play"
+        self.insurance = 0
+        self.hurry = False
+        self.phase = "deal"
         if PAPER:
             for _ in range(2):
                 self.hands[0].cards.append(self.draw_card_from_shoe())
@@ -685,12 +745,42 @@ class Table:
                 self.pause(250)
                 self.dealer.append(self.draw_card_from_shoe())
                 self.redraw(dealer=True)
-        # ディーラーの表が A か 10 なら、ブラックジャックかを先に確かめる
+        # 表が A なら、確かめる前に保険を聞く
+        cost = bet // 2
+        if card_value(self.dealer[0]) == 11 and st["chips"] >= cost:
+            self.phase = "ins"
+            self.msg = "保険をかけますか？（%d 枚）" % cost
+            self.redraw(msg=True, footer=True)
+            return
+        self.peek()
+
+    def insure(self, yes):
+        """保険の返事を受けて、伏せたカードを確かめる。"""
+        if self.phase != "ins":
+            return
+        self.phase = "deal"
+        if yes:
+            self.insurance = self.hands[0].bet // 2
+            self.st["chips"] -= self.insurance
+            save_state(self.st)
+        self.say("伏せたカードを確かめます…", header=yes)
+        if not is_blackjack(self.dealer):
+            self.msg = "ブラックジャックではありません" if PAPER else "BJ ではありません"
+            if yes:
+                self.msg = "違いました。保険 %s" % fmt_chips(-self.insurance)
+            if self.hands[0].natural():
+                self.say(self.msg)
+        self.hurry = False
+        self.peek()
+
+    def peek(self):
+        """ディーラーの表が A か 10 なら、ブラックジャックかを先に確かめる。違えば、遊び始める。"""
         up = card_value(self.dealer[0])
         if (up in (10, 11) and is_blackjack(self.dealer)) or self.hands[0].natural():
             self.hands[0].done = True
             self.finish()
             return
+        self.phase = "play"
         self.redraw(msg=True, footer=True)
 
     def hit_card(self):
@@ -720,6 +810,14 @@ class Table:
         h.done = True
         save_state(self.st)
         self.redraw(header=True)
+        self.next_hand()
+
+    def surrender(self):
+        if not self.can_surrender():
+            return
+        h = self.hands[self.cur]
+        h.surrendered = True
+        h.done = True
         self.next_hand()
 
     def split(self):
@@ -762,16 +860,36 @@ class Table:
         self.finish()
 
     def finish(self):
-        """ディーラーが引いて、勝ち負けを決める。"""
+        """ディーラーが伏せたカードを開き、1 枚ずつ引いて、勝ち負けを決める。"""
         self.phase = "done"
+        self.hurry = False
+        self.msg = ""
+        alive = [h for h in self.hands if not (h.busted() or h.natural() or h.surrendered)]
+        draws = bool(alive) and not is_blackjack(self.dealer)
+        # 先に自分の手の終わりの形を見せてから、伏せたカードを開く
+        self.redraw(msg=True, hands=True, footer=True)
+        self.wait(SHORT_MS)
         self.hole = False
-        self.redraw(dealer=True, hands=True)
-        alive = [h for h in self.hands if not h.busted() and not h.natural()]
-        if alive and not is_blackjack(self.dealer):
-            while hand_value(self.dealer)[0] < 17:
-                self.pause(500)
+        total = hand_value(self.dealer)[0]
+        name = RANKS[rank(self.dealer[1])]
+        if is_blackjack(self.dealer):
+            self.say("伏せたカードは %s。ブラックジャックです" % name, dealer=True)
+        elif draws:
+            self.say("伏せたカードは %s。合計 %d です" % (name, total), dealer=True)
+        else:
+            self.redraw(dealer=True)
+        if draws:
+            while total < 17:
+                self.say("%d なので、もう 1 枚引きます" % total)
                 self.dealer.append(self.draw_card_from_shoe())
-                self.redraw(dealer=True)
+                total = hand_value(self.dealer)[0]
+                name = RANKS[rank(self.dealer[-1])]
+                if total > 21:
+                    self.say("%s を引いて %d。バストです" % (name, total), dealer=True)
+                else:
+                    self.say("%s を引いて %d です" % (name, total), dealer=True)
+            if total <= 21:
+                self.say("%d で止まります" % total)
         self.settle()
 
     def settle(self):
@@ -779,9 +897,18 @@ class Table:
         d = hand_value(self.dealer)[0]
         d_bj = is_blackjack(self.dealer)
         net = 0
+        ins = 0
+        if self.insurance:
+            ins = self.insurance * 2 if d_bj else -self.insurance
+            if d_bj:
+                st["chips"] += self.insurance * 3
+            net += ins
         for h in self.hands:
             v = h.value()
-            if h.natural() and not d_bj:
+            if h.surrendered:
+                pay = h.bet // 2
+                h.result = "サレンダー %s" % fmt_chips(pay - h.bet)
+            elif h.natural() and not d_bj:
                 pay = h.bet + h.bet * 3 // 2
                 h.result = "ブラックジャック %s" % fmt_chips(h.bet * 3 // 2)
             elif h.natural() and d_bj:
@@ -807,7 +934,9 @@ class Table:
                 h.result = h.result.replace("ブラックジャック", "BJ")
         if st["chips"] > st["best"]:
             st["best"] = st["chips"]
-        if len(self.hands) == 1:
+        if ins:
+            self.msg = "合計 %s（保険 %s）" % (fmt_chips(net), fmt_chips(ins))
+        elif len(self.hands) == 1:
             self.msg = self.hands[0].result
         else:
             self.msg = "合計 %s" % fmt_chips(net)
@@ -857,8 +986,11 @@ class Table:
                     elif PAPER and hit(x, y, self.btn_deal):
                         self.deal()
                 continue
-            # 遊ぶ
-            if k == "tap":
+            # 保険の返事・遊ぶ
+            if self.phase == "ins" and k != "tap":
+                if not PAPER and k in ("A", "B"):
+                    self.insure(k == "A")
+            elif k == "tap":
                 x, y = ev[1], ev[2]
                 if hit(x, y, self.btn_quit):
                     return
@@ -866,6 +998,11 @@ class Table:
                     launcher.clean_screen(self.draw_all)
                 elif PAPER and hit(x, y, self.btn_power):
                     self.power_off()
+                elif self.phase == "ins":
+                    if PAPER and hit(x, y, self.btn_hit):
+                        self.insure(True)
+                    elif PAPER and hit(x, y, self.btn_stand):
+                        self.insure(False)
                 elif PAPER and hit(x, y, self.btn_hit):
                     self.hit_card()
                 elif PAPER and hit(x, y, self.btn_stand):
@@ -874,6 +1011,8 @@ class Table:
                     self.double()
                 elif hit(x, y, self.btn_split):
                     self.split()
+                elif hit(x, y, self.btn_surrender):
+                    self.surrender()
             elif PAPER:
                 pass  # 遊んでいる間、ダイヤルは使わない
             elif k == "A":

@@ -1,7 +1,7 @@
 {
   "name": "ブラックジャック",
   "description": "カードの合計を 21 に近づける",
-  "version": 1,
+  "version": 2,
   "devices": ["core2", "paper", "kindle"],
   "order": 40
 }
