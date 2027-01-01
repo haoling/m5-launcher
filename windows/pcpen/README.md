@@ -70,6 +70,19 @@ PC → Kindle: `A 1` 使ってよい、`A 0` 断られた、`A 2` ほかの Kind
 
 線は Kindle が持ち、［コピー］のたびに全部送る（PC は覚えておかない）。
 
+### Bluetooth（役 `note` だけ、Mac 版だけ）
+
+同じ Wi-Fi につなげない Mac のため。Kindle 側は `kindle/runtime/pcble.py`、Mac 側は `M5PcPen.swift` の `Bluetooth`。
+
+- Kindle が BLE のペリフェラル。目印のサービス `4d355043-5065-6e31-8000-00805f9b34fb` を名乗り、中身は NUS（`6e400001-…`）。ペアリングはしない
+- Mac が TX の通知を購読すると、Kindle が `M5B1`・文字の番号 4 バイト・乱数 16 バイトを送る。Mac は乱数 16 バイトを返す。ここまでが平文
+- psk = SHA256("M5 PC Pen " + 16 文字)、番号 = SHA256("M5B1 id" + psk) の頭 4 バイト、ks = HMAC(psk, "M5B1" + Kindle の乱数 + Mac の乱数)。
+  向き（Kindle → Mac は "K"、Mac → Kindle は "P"）ごとに、enc = HMAC(ks, 向き + " enc")、mac = HMAC(ks, 向き + " mac")
+- そのあとは区切りの列: 長さ 2 バイト・暗号文・印 16 バイト。i 番目の暗号文は SHA256(enc + i + 0)、SHA256(enc + i + 1)… との XOR、
+  印は HMAC(mac, i + 長さ + 暗号文) の頭 16 バイト（長さは 2 バイト、番号は 4 バイトの big endian）。合わなければ切る
+- 中身は上の行と同じ。Mac は `A 1 <PC の名前>` を返し（文字で確かめてあるので、許可は聞かない）、5 秒ごとに `N` を送る。絵は 110 KB くらいまで軽くする
+- 試験: `kindle/experiments/pcpen/ble_sim.py`（仮想の BLE で通し）、`box_test.py`（暗号が Swift と同じか）
+
 ### PC リモコン（`screen`）
 
 座標は PC の画面の左上 0・右下 10000。

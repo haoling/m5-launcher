@@ -5,9 +5,9 @@ name: M5PcPen (Mac)
 on:
   push:
     branches: [main]
-    paths: ["mac/pcpen/**", "web/pcpen.html", ".github/workflows/pcpen-mac.yml"]
+    paths: ["mac/pcpen/**", "kindle/runtime/pcble.py", "kindle/experiments/pcpen/**", "web/pcpen.html", ".github/workflows/pcpen-mac.yml"]
   pull_request:
-    paths: ["mac/pcpen/**", "web/pcpen.html", ".github/workflows/pcpen-mac.yml"]
+    paths: ["mac/pcpen/**", "kindle/runtime/pcble.py", "kindle/experiments/pcpen/**", "web/pcpen.html", ".github/workflows/pcpen-mac.yml"]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,8 @@ jobs:
         run: |
           swift --version
           swiftc -O mac/pcpen/M5PcPen.swift -o M5PcPen
+      - name: Bluetooth の暗号が Kindle 側と同じか
+        run: python3 kindle/experiments/pcpen/box_test.py ./M5PcPen
       # 配布ページに書いた自動起動の入れ方・外し方を、そのまま実行して確かめる
       - name: 自動起動の入れ方・外し方
         run: |
@@ -34,12 +36,14 @@ jobs:
           PY
           mkdir -p ~/Downloads
           cp mac/pcpen/M5PcPen.swift ~/Downloads/
+          defaults write M5PcPen bt -bool true  # Bluetooth を使い始めても落とされないか（許可の説明が Info.plist にある）も見る
           for i in 1 2; do  # 2 回目は、入っている所に入れ直す（新しい版にするとき）
             zsh /tmp/install.sh
             plutil -lint ~/Library/LaunchAgents/m5pcpen.plist
             sleep 5
             launchctl print gui/$(id -u)/m5pcpen | grep -E "state|program =|last exit"
             pgrep -lx M5PcPen
+            defaults read M5PcPen | grep bt
           done
           zsh /tmp/uninstall.sh
           sleep 3

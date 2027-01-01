@@ -50,14 +50,29 @@
       <div class="body">
         <h3>入れる</h3>
         <p>動いている M5PcPen があれば、メニューバーの ✎ から終わらせます。<code>M5PcPen.swift</code> がダウンロードフォルダにある状態で、下をそのままターミナルに貼り付けて実行します。すぐに起動し、次からはログインするたびに起動します。</p>
-<pre id="mac-install">mkdir -p ~/Library/LaunchAgents ~/Library/Application\ Support/M5PcPen
-swiftc -O ~/Downloads/M5PcPen.swift -o ~/Library/Application\ Support/M5PcPen/M5PcPen
+<pre id="mac-install">APP=~/Library/Application\ Support/M5PcPen/M5PcPen.app
+mkdir -p ~/Library/LaunchAgents "$APP/Contents/MacOS"
+swiftc -O ~/Downloads/M5PcPen.swift -o "$APP/Contents/MacOS/M5PcPen"
+cat &gt; "$APP/Contents/Info.plist" &lt;&lt;EOF
+&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"&gt;
+&lt;plist version="1.0"&gt;&lt;dict&gt;
+&lt;key&gt;CFBundleIdentifier&lt;/key&gt;&lt;string&gt;M5PcPen&lt;/string&gt;
+&lt;key&gt;CFBundleName&lt;/key&gt;&lt;string&gt;M5PcPen&lt;/string&gt;
+&lt;key&gt;CFBundleExecutable&lt;/key&gt;&lt;string&gt;M5PcPen&lt;/string&gt;
+&lt;key&gt;CFBundlePackageType&lt;/key&gt;&lt;string&gt;APPL&lt;/string&gt;
+&lt;key&gt;LSUIElement&lt;/key&gt;&lt;true/&gt;
+&lt;key&gt;NSBluetoothAlwaysUsageDescription&lt;/key&gt;&lt;string&gt;Kindle の手書きノートと、切り抜きをやりとりします&lt;/string&gt;
+&lt;/dict&gt;&lt;/plist&gt;
+EOF
+codesign --force -s - "$APP"
+rm -f ~/Library/Application\ Support/M5PcPen/M5PcPen
 cat &gt; ~/Library/LaunchAgents/m5pcpen.plist &lt;&lt;EOF
 &lt;?xml version="1.0" encoding="UTF-8"?&gt;
 &lt;!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"&gt;
 &lt;plist version="1.0"&gt;&lt;dict&gt;
 &lt;key&gt;Label&lt;/key&gt;&lt;string&gt;m5pcpen&lt;/string&gt;
-&lt;key&gt;ProgramArguments&lt;/key&gt;&lt;array&gt;&lt;string&gt;$HOME/Library/Application Support/M5PcPen/M5PcPen&lt;/string&gt;&lt;/array&gt;
+&lt;key&gt;ProgramArguments&lt;/key&gt;&lt;array&gt;&lt;string&gt;$APP/Contents/MacOS/M5PcPen&lt;/string&gt;&lt;/array&gt;
 &lt;key&gt;RunAtLoad&lt;/key&gt;&lt;true/&gt;
 &lt;key&gt;ProcessType&lt;/key&gt;&lt;string&gt;Interactive&lt;/string&gt;
 &lt;/dict&gt;&lt;/plist&gt;
@@ -70,7 +85,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/m5pcpen.plist</pre>
 <pre id="mac-uninstall">launchctl bootout gui/$(id -u)/m5pcpen
 rm -f ~/Library/LaunchAgents/m5pcpen.plist
 rm -rf ~/Library/Application\ Support/M5PcPen</pre>
-        <p class="muted">許可の一覧に残った M5PcPen は、システム設定 → プライバシーとセキュリティ の 画面収録・アクセシビリティ で選んで「−」で消せます。今だけ止めたいときは、メニューバーの ✎ →「終わる」です（次のログインでまた起動します）。</p>
+        <p class="muted">許可の一覧に残った M5PcPen は、システム設定 → プライバシーとセキュリティ の 画面収録・アクセシビリティ・Bluetooth で選んで「−」で消せます。今だけ止めたいときは、メニューバーの ✎ →「終わる」です（次のログインでまた起動します）。</p>
       </div>
     </details>
   </section>
@@ -89,6 +104,17 @@ rm -rf ~/Library/Application\ Support/M5PcPen</pre>
       <li>いつもの道具（ペン・蛍光ペン・矢印・四角・スタンプなど）で書き、［コピー］を押すと、書き込んだ画像が PC のクリップボードに入ります。そのまま貼り付けられます</li>
     </ol>
     <p class="muted">PC には元の画像があるので、戻ってくる画像は元の大きさ・元の色のままです。自動で送りたくないときは、PC 側のアプリのメニューで「切り抜き（クリップボードの画像）を自動で Kindle へ」を外し、送るときだけ「クリップボードの画像を Kindle へ」を押します。字も一緒に入っているもの（Excel や Word のコピーなど）は、自動では送りません。Kindle には新しい方から 30 枚残り、ほかの端末とは同期しません。Mac が「ペーストを許可しますか」と聞いてきたら許可してください。</p>
+  </section>
+
+  <section>
+    <h2>同じ Wi-Fi につなげない Mac とは、Bluetooth で</h2>
+    <p>会社の Mac のように、Kindle と同じ Wi-Fi にできないときは、切り抜きのやりとりだけ Bluetooth でできます（Mac だけ。PC リモコンは使えません）。</p>
+    <ol>
+      <li>Mac のメニューバーの ✎ →「Bluetooth でもつなぐ」を押します。Bluetooth を使う許可を聞かれたら許可します</li>
+      <li>Kindle の手書きノートで ≡ →「PC とつなぐ」→「Bluetooth でつなぐ」を押すと、16 文字が出ます</li>
+      <li>Mac に出た窓に、その文字を打ちます。一度打てば、次からは自動でつながります</li>
+    </ol>
+    <p class="muted">やりとりは、この 16 文字から作った鍵で暗号にします。Kindle は、手書きノートを開いてしばらく Wi-Fi に PC が見つからないときに、Bluetooth で Mac を待ちます。その間は、スマホ経由の通信（M5 中継）は休みます。Kindle に送る絵は軽くするので Wi-Fi より少し粗く見えますが、Mac に戻る画像は元のままです。</p>
   </section>
 
   <section>
