@@ -31,30 +31,38 @@ namespace M5PcPen
                 if (!force && _last != null && !Changed(_last, thumb))
                     return null;
                 _last = thumb;
-                using (var outBmp = new Bitmap(w, h, PixelFormat.Format24bppRgb))
+                return Encode(shot, w, h, color);
+            }
+        }
+
+        // src を w x h の JPEG（白黒か、カラー）にする
+        public static byte[] Encode(Bitmap src, int w, int h, bool color)
+        {
+            w = Math.Max(1, Math.Min(4096, w));
+            h = Math.Max(1, Math.Min(4096, h));
+            using (var outBmp = new Bitmap(w, h, PixelFormat.Format24bppRgb))
+            {
+                using (var g = Graphics.FromImage(outBmp))
+                using (var ia = new ImageAttributes())
                 {
-                    using (var g = Graphics.FromImage(outBmp))
-                    using (var ia = new ImageAttributes())
+                    // 白黒にする（明るさ = 0.3R + 0.59G + 0.11B）
+                    ia.SetColorMatrix(new ColorMatrix(new[]
                     {
-                        // 白黒にする（明るさ = 0.3R + 0.59G + 0.11B）
-                        ia.SetColorMatrix(new ColorMatrix(new[]
-                        {
-                            new[] { .3f, .3f, .3f, 0, 0 }, new[] { .59f, .59f, .59f, 0, 0 },
-                            new[] { .11f, .11f, .11f, 0, 0 }, new float[] { 0, 0, 0, 1, 0 }, new float[] { 0, 0, 0, 0, 1 },
-                        }));
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        g.DrawImage(shot, new Rectangle(0, 0, w, h), 0, 0, shot.Width, shot.Height, GraphicsUnit.Pixel,
-                            color ? null : ia); // カラー（Colorsoft）なら色のまま
-                    }
-                    var enc = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
-                    using (var ep = new EncoderParameters(1))
-                    using (var ms = new MemoryStream())
-                    {
-                        ep.Param[0] = new EncoderParameter(Encoder.Quality, 85L);
-                        outBmp.Save(ms, enc, ep);
-                        return ms.ToArray();
-                    }
+                        new[] { .3f, .3f, .3f, 0, 0 }, new[] { .59f, .59f, .59f, 0, 0 },
+                        new[] { .11f, .11f, .11f, 0, 0 }, new float[] { 0, 0, 0, 1, 0 }, new float[] { 0, 0, 0, 0, 1 },
+                    }));
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(src, new Rectangle(0, 0, w, h), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel,
+                        color ? null : ia); // カラー（Colorsoft）なら色のまま
+                }
+                var enc = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
+                using (var ep = new EncoderParameters(1))
+                using (var ms = new MemoryStream())
+                {
+                    ep.Param[0] = new EncoderParameter(Encoder.Quality, 85L);
+                    outBmp.Save(ms, enc, ep);
+                    return ms.ToArray();
                 }
             }
         }

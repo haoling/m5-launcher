@@ -1,7 +1,7 @@
 {
   "name": "PC に書く",
-  "description": "Scribe のペンで、Windows PC の画面に直接書き込む",
-  "version": 1,
+  "description": "Scribe のペンで、PC の画面や、切り抜いた画像に書き込む",
+  "version": 2,
   "devices": [
     "kindle"
   ],

@@ -24,6 +24,16 @@ namespace M5PcPen
         public const uint SWP_SHOWWINDOW = 0x0040;
 
         public const int WM_DPICHANGED = 0x02E0;
+        public const int WM_CLIPBOARDUPDATE = 0x031D;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetClipboardSequenceNumber();
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }

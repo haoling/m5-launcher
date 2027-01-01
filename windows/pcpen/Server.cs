@@ -68,6 +68,9 @@ namespace M5PcPen
 
         readonly object _sendLock = new object();
 
+        // 切り抜きの絵（番号つき。画面の絵と見分けられるように）
+        public void SendClip(long id, byte[] jpg) => SendRaw(Encoding.ASCII.GetBytes($"I {jpg.Length} {id}\n"), jpg);
+
         // G <幅> <高さ> <必ず> <カラー>: 画面を撮って、前に送ったときから変わっていれば（必ず が 1 なら必ず）「I <バイト数>」と JPEG を送る
         void SendFrame(string[] a)
         {
