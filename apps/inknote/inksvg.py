@@ -263,10 +263,10 @@ def page_info(raw):
     return out
 
 
-def _paper(w, h, kind, bg):
+def _paper(w, h, kind, bg, color=WHITE):
     """紙の <g>。模様はブラウザ版と同じ（罫線は 8 mm、方眼と点は 5 mm おき）"""
     out = ['<g ink:role="paper" ink:paper="%s"><rect width="%s" height="%s" fill="%s"/>' % (
-        "plain" if bg else PAPER_STYLE.get(kind, "lined"), _f(w), _f(h), WHITE)]
+        "plain" if bg else PAPER_STYLE.get(kind, "lined"), _f(w), _f(h), _esc(color))]
     if bg:
         return [("%s<image width=\"%s\" height=\"%s\" preserveAspectRatio=\"xMidYMid meet\" xlink:href=\"" % (
             out[0], _f(w), _f(h))).encode()] + _href_data(bg) + [b'"/></g>\n']
@@ -322,6 +322,61 @@ def only_known(raw, geom):
             out.append(raw[at:a])
             at = e
     return b"".join(out + [raw[at:]])
+
+
+# 保存場所（inkstore.py）とのやりとり: ページ = 頭（大きさ・紙・プログラム）と、もの 1 つごとの文字列の並び
+
+
+def items(raw):
+    """ページのもの（線・文字・画像・部品。知らない要素も）の文字列 [bytes, …]。下から順"""
+    out = []
+    for name, a, te, _z, e in _elements(raw, _root(raw)[1]):
+        if name == "title" or name == "g" and raw.find(b'ink:role="paper"', a, te) >= 0 or \
+                name == "style" and raw.find(b'ink:role="font"', a, te) >= 0 or \
+                name == "metadata" and raw.find(b'ink:role="part"', a, te) < 0:
+            continue
+        out.append(raw[a:e].rstrip())
+    return out
+
+
+def role(b):
+    """部品の中の要素なら "<グループ>/<役>"。ほかは "" """
+    te = _tag_end(b, 0)
+    d = dict(_pairs(str(b[:te], "utf-8"))) if b.find(b"ink:id=", 0, te) >= 0 or b[:5] == b"<meta" else {}
+    return "%s/%s" % (d.get("ink:group", ""), d.get("ink:id", "part")) if d else ""
+
+
+def head(raw):
+    """ページの頭"""
+    _a, _e, w, h = _root(raw)
+    out = {"w": w, "h": h, "paper": "plain", "color": WHITE, "bg": None, "program": None}
+    p = _paper_el(raw)
+    if p:
+        out["paper"] = dict(_pairs(str(raw[p[0] + 2:p[1]], "utf-8"))).get("ink:paper", "plain")
+        i = raw.find(b"<rect", p[1], p[3])
+        if i >= 0:
+            out["color"] = dict(_pairs(str(raw[i + 5:_tag_end(raw, i)], "utf-8").rstrip("/"))).get("fill", WHITE)
+        i = raw.find(b"<image", p[1], p[3])
+        if i >= 0:
+            im = _href(raw, i, _tag_end(raw, i), True)
+            out["bg"] = im and "img-" + im[0]
+    out["program"] = program(raw) or None
+    return out
+
+
+def build(hd, title, bodies):
+    """頭と、ものの並びから、ページの SVG を作る"""
+    w, h = hd["w"], hd["h"]
+    kind = hd.get("paper") or "plain"
+    for k in PAPER_STYLE:
+        if PAPER_STYLE[k] == kind:
+            kind = k
+    prog, bg = hd.get("program"), hd.get("bg")
+    ns = "".join([' %s="%s"' % (k, _esc(v)) for k, v in hd.get("ns") or ()])  # ほかのソフトの要素の名前空間
+    return b"".join([('<?xml version="1.0" encoding="UTF-8"?>\n<svg %s%s width="%spt" height="%spt" viewBox="0 0 %s %s">\n<title>%s</title>\n' % (
+        NS, ns, _f(w), _f(h), _f(w), _f(h), _esc(title))).encode(),
+        ('<metadata ink:role="program">%s</metadata>\n' % _esc(prog).replace("&quot;", '"')).encode() if prog else b""] +
+        _paper(w, h, kind, bg and bg[4:], hd.get("color") or WHITE) + [x for b in bodies for x in (b, b"\n")] + [b"</svg>\n"])
 
 
 def set_paper(raw, kind, bg=None):

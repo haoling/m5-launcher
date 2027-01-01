@@ -15,7 +15,7 @@
 # - 文書は /sd/notes/ の下のフォルダ（ふつうのノートは /sd/notes/note）。ページは <文書>/NNN.ink（線の点の並び）に、
 #   書くたびに足していく。ページを離れるとき・終わるときに <文書>/NNN.jpg（画像）も書くので、ファイルサーバーアプリで
 #   PC から見られる。同じときに <文書>/NNN.svg（1 ページ = 1 枚の SVG。inksvg.py）も書き、これを PC とやりとりする正本にする
-#   （Google ドライブとの同期は cloud.py）。SVG の方が新しければ、文書を開くときに読み込んで .ink を作り直す
+#   （PC との同期は inkstore.py）。SVG の方が新しければ、文書を開くときに読み込んで .ink を作り直す
 # - 部品（チェックを入れると時刻が入る、残りの数を出す、など）: PC のブラウザ版で置き、指で触ると動く（parts.py）。
 #   部品のあるページは、部品を触ることと、手書き欄（ink:id="area" の四角の中）に書くことだけができる（Note.form）
 # - 画像・PDF への書き込み: <文書>/NNN.bg.jpg があるページは、それを紙の代わりに下に敷く（紙の書き込める所に、縦横比を
@@ -35,7 +35,7 @@ from array import array
 
 import M5
 import _lcd
-import cloud
+import inkstore
 import kindle
 import inksvg
 import parts
@@ -286,7 +286,7 @@ def png_size(data):
 
 
 class Files:
-    """cloud.py に渡す、ファイルの小物"""
+    """inkstore.py に渡す、ファイルの小物"""
 
 
 def inbox_dir():
@@ -809,6 +809,7 @@ class Note:
         self.has_bg = False  # いまのページに画像を敷いているか（控えの slot 1 に、敷いた画像と紙の模様がある）
         self.page = None
         self.notices = []  # SVG と同期のことで、画面に出す知らせ
+        self.want = False  # もう一度、裏で同期する
         if self.single:
             self.imported = []
             self.doc = None
@@ -824,16 +825,17 @@ class Note:
             self.doc = doc if doc in docs else DEFAULT_DOC
             self.set_doc(self.doc)
         self.cloud = None
-        self.checking = None  # 裏でのドライブの確認（cloud.check）。終わったが、まだ取り込めないときは checked に一覧がある
+        self.checking = None  # 裏での同期（inkstore.py の check）。終わったが、まだ取り込めないときは checked に答えがある
         self.checked = None
-        self.unsure = False  # 確認できなかったことを、上の帯に出す
+        self.unsure = False  # 同期できなかったことを、上の帯に出す
         if not self.single:
             f = Files()
             f.NOTES, f.exists, f.sd_path, f.mkdirs, f.list_docs = NOTES, exists, sd_path, mkdirs, list_docs
             f.stamp_of, f.same_stamp, f.page_key, f.after = stamp_of, same_stamp, page_key, after
-            c = cloud.Cloud(self, f)
+            c = inkstore.Store(self, f)
             if c.on:
                 self.cloud = c
+        self.synced = time.time()  # 最後に同期を始めた時刻
         self.undo = []
         path = find_pen()
         self.pen = None
@@ -892,6 +894,8 @@ class Note:
         self.poly = []
         self.poly_box = None
         self.leave_page()
+        if time.time() - self.synced > 10:  # ページをめくったとき、ほかの直しも見る
+            self.want = True
         self.cur = i
         self.page = Page(self.page_path(i), self.SW, self.SH)
         if self.page.strokes and not self.single and not exists(self.page.jpg()):
@@ -903,6 +907,7 @@ class Note:
             self.conf["at"] = at
             save_conf(self.conf)
         self.draw_all(flash=True)
+        self.recount()
 
     def leave_page(self):
         p = self.page
@@ -918,7 +923,7 @@ class Note:
         if not self.single and self.page is not None and self.xdirty:
             self.write_svgs()
 
-    # --- Google ドライブとの同期（cloud.py）
+    # --- ほかの端末との同期（inkstore.py）
 
     def rename_doc(self, old, new):
         os.rename(sd_path(NOTES + "/" + old), sd_path(NOTES + "/" + new))
@@ -937,6 +942,17 @@ class Note:
             self.info[new] = self.info.pop(old)
         self.save_info()
 
+    def svg_changed(self, doc, name):
+        """SVG が書き直された。大きさと時刻が同じでも、次に文書を開くとき読み込む"""
+        was = self.doc, self.dir, self.info
+        if doc != self.doc:
+            self.dir = NOTES + "/" + doc
+            self.info = self.load_info()
+        if name in self.info:
+            self.info[name]["stamp"] = None
+            self.save_info()
+        self.doc, self.dir, self.info = was
+
     def drop_page(self, name):
         for ext in ("ink", "jpg", "bg.jpg", "svg"):
             remove(self.file(name, ext))
@@ -950,28 +966,41 @@ class Note:
         gfx.modal(text)
 
     def cloud_sync(self):
-        """「いま同期する」。開いていた文書に戻す（ページは開かない）"""
+        """「いま同期する」。終わるまで待ち、開いていた文書に戻す（ページは開かない）"""
+        if not self.cloud:
+            return
+        self.leave_page()
+        self.page = None
+        self.say("同期しています…")
+        self.sync_start()
+        while self.checking is not None:
+            self.check_step()
+            if self.checked:
+                self.check_take(False)
+            if self.want and self.checking is None:
+                self.sync_start()
+            time.sleep_ms(30)
+        if self.unsure:
+            self.say("同期できませんでした。Kindle にある分を開きます。")
+            time.sleep(1.5)
+
+    def sync_start(self):
+        """裏の同期を始める。ページは開いていてよい"""
+        self.want = False
+        self.synced = time.time()
         if not self.cloud:
             return
         self.check_stop()
-        doc = self.doc
-        self.leave_page()
-        self.page = None
-        try:
-            self.cloud.sync(self.say)
-        except cloud.CloudError as e:
-            self.say("%s。Kindle にある分を開きます。" % e)
-            time.sleep(1.5)
-        self.set_doc(self.cloud.renamed.get(doc, doc))
-        if not self.cloud.on:  # 中継サーバに同期の機能が無い
-            self.cloud = None
+        if self.page is None:
+            self.cloud.prepare()
+        self.checking = self.cloud.check()
 
     def check_stop(self):
         self.checking = self.checked = None
         self.cloud.drop_got()
 
     def check_step(self):
-        """裏での確認を進める。終わって、取り込むものがあれば checked に入れる"""
+        """裏の同期を進める。終わって、取り込むものがあれば checked に入れる"""
         if self.checking is None or self.checked:
             return
         try:
@@ -979,73 +1008,76 @@ class Note:
             return
         except StopIteration as e:
             self.checked = e.value
-        except (cloud.CloudError, OSError, ValueError, KeyError) as e:
-            print("inknote: check", repr(e))
+            self.want = self.want or self.cloud.again
+        except (inkstore.CloudError, OSError, ValueError, KeyError, MemoryError) as e:
+            print("inknote: sync", repr(e))
             self.unsure = True
+            self.want = False
         if not self.checked:
             self.check_stop()
             if not self.cloud.on:  # 中継サーバに同期の機能が無い
                 self.cloud = None
-            self.draw_bar()
+                self.want = False
+            if self.page is not None:
+                self.draw_bar()
 
-    def check_take(self):
-        """ドライブで変わったものを取り込む。開いているページが変わったら開き直して True"""
-        files = self.checked
+    def check_take(self, show=True):
+        """ほかで変わったものを取り込む。show なら、開いているページが変わったとき開き直す"""
+        rows = self.checked
         page, undo, doc, name = self.page, self.undo, self.doc, self.pages[self.cur]
         self.leave_page()
         self.page = None
-        was = [stamp_of(self.file(name, e)) for e in ("ink", "svg", "bg.jpg")]
+        files = [self.file(name, e) for e in ("ink", "svg", "bg.jpg")]
+        was = [stamp_of(f) for f in files]
         try:
-            self.cloud.sync(lambda _t: None, files)
-        except cloud.CloudError as e:
+            self.cloud.take(rows)
+            self.want = self.want or self.cloud.again
+        except (OSError, ValueError, KeyError, MemoryError) as e:
             print("inknote: take", repr(e))
             self.unsure = True
+            self.want = False
+        rows = self.checked = None
         self.check_stop()
-        now = self.cloud.renamed.get(doc, doc)
+        now, at = self.cloud.names.get((doc, name), (doc, name))
+        if now not in list_docs():
+            now = DEFAULT_DOC
         self.set_doc(now)
-        if name in self.pages:
-            self.cur = self.pages.index(name)
-        if now == doc and was == [stamp_of(self.file(name, e)) for e in ("ink", "svg", "bg.jpg")]:
+        if at in self.pages:
+            self.cur = self.pages.index(at)
+        if not show:
+            return
+        if (now, at) == (doc, name) and was == [stamp_of(f) for f in files]:
             self.page, self.undo = page, undo  # 変わったのは、ほかのページだけ
             self.conf.setdefault("at", {})[doc] = self.cur
             save_conf(self.conf)
             self.draw_bar()
-            return False
+            return
         self.open_page(self.cur)
         self.show_notices()
-        return True
 
-    def check_wait(self):
-        """部品を動かす前に、確認が終わるのを待つ（古いページの値で動かして、ページが 2 つに分かれないように）。
-        ページが新しくなったら True"""
-        if self.checking is None:
-            return False
-        self.say("ほかで変わっていないか、確かめています…")
-        t = time.ticks_ms()
-        while self.checking is not None and not self.checked and time.ticks_diff(time.ticks_ms(), t) < 8000:
-            self.check_step()
-            time.sleep_ms(50)
-        if self.checking is not None and not self.checked:  # 遅すぎる。次に開いたときに確かめる
-            self.check_stop()
-            self.unsure = True
-        if self.checked and self.check_take():
-            return True
-        self.draw_all()
-        return False
+    def recount(self):
+        """ほかの端末の直しと合わさったページなら、部品の「変わるたびに」をもう一度動かす"""
+        if not self.cloud or self.single or not self.cloud.late(self.doc, self.pages[self.cur]):
+            return
+        ps = [p for p in self.parts_all() if p[2]["v"] == 3]
+        if not ps:
+            self.parts_refresh()
+            return
+        was = [p[2] for p in ps]
+        new = list(self.page.strokes)
+        try:
+            vs = parts.changes(was, Blocks(self.program(), was, self).calc())
+            self.with_values(new, ps, vs)
+            if self.set_strokes(self.refreshed(new, self.now)):
+                self.want = True
+        except (parts.Bad, blockrun.Trouble) as e:
+            print("inknote: recount", e)
 
     def cloud_push(self):
-        """終わるとき"""
-        if not self.cloud:
-            return
-        self.check_stop()
-        try:
-            left = self.cloud.push_all(self.say)
-            if left:
-                self.say("「%s」は Google ドライブの方も直されています。次に開いたときに、両方を残して分けます。" % "」「".join(left))
-                time.sleep(2)
-        except cloud.CloudError as e:
-            self.say("%s。次に手書きノートを開いたときに送ります。" % e)
-            time.sleep(1.5)
+        """終わるとき。変えたものを裏で送る（待たない）"""
+        if self.cloud:
+            self.check_stop()
+            self.cloud.leave()
 
     def new_doc(self):
         """日付の名前の、新しい文書を作って移る"""
@@ -1106,6 +1138,7 @@ class Note:
     def write_svgs(self):
         """変わったページ（xdirty）を SVG に書く"""
         g = self.geom()
+        self.want = True
         try:
             for n in sorted(self.xdirty):
                 path = self.file(n, "svg")
@@ -1352,7 +1385,7 @@ class Note:
             x += bw + gap
             n = len(self.pages)
             last = self.cur == n - 1
-            label = "確認中" if self.checking else "未同期" if self.unsure else "%d / %d" % (self.cur + 1, n)
+            label = "同期中" if self.checking else "未同期" if self.unsure else "%d / %d" % (self.cur + 1, n)
             self.unsure = False  # 次に帯を描き直すまで
             lcd.setTextColor(BLACK, WHITE)
             lw = bw + 30
@@ -2059,7 +2092,7 @@ class Note:
             self.sel_show(idx)
             return
         if key == "group":
-            gid = 1 + max([grp(c) for c, _p in self.page.strokes] + [0])
+            gid = self.new_group()
             self.sel = {"idx": idx}
             self.set_cols(lambda c: (c & ~C_GROUP) | (gid << 4))
         elif key == "ungroup":
@@ -2299,8 +2332,6 @@ class Note:
         """部品 g を触った"""
         self.poly_commit()
         self.sel_clear()
-        if self.check_wait():
-            return
         ps = self.parts_all()
         k = [p[0] for p in ps].index(g)
         self.asked = False
@@ -2374,6 +2405,7 @@ class Note:
         name = self.pages[self.cur]
         new = "%03d" % (page_key(name)[0] + 1) if self.cur == len(self.pages) - 1 else after(name, self.pages)
         self.leave_page()  # いまのページの SVG を書く。それを元にする
+        self.want = True
         g = self.geom()
         raw = inksvg.load(self.file(name, "svg"))
         try:
@@ -2493,6 +2525,12 @@ class Note:
             json.dump({"src": self.page.path, "n": len(sts)}, f)
         self.paste_n = 0
 
+    def new_group(self, more=()):
+        """使っていないグループの番号。ほかの端末で同時に作っても重ならないように、でたらめに選ぶ"""
+        used = set([0] + [grp(c) for c, _p in self.page.strokes] + list(more))
+        free = [g for g in range(1, 2048) if g not in used]
+        return free[int.from_bytes(os.urandom(2), "big") % len(free)] if free else 2047
+
     def clip_has(self):
         try:
             return os.stat(sd_path(CLIP))[6] > 8
@@ -2516,13 +2554,13 @@ class Note:
             src = blob_path(n)
             if src and src.startswith(CLIP_IMG):
                 copy_file(src, "%s/img-%s" % (self.dir, n))
-        base = max([grp(c) for c, _p in self.page.strokes] + [0])
         remap = {}
         sts = []
         for col, pts in clip.strokes:
             g = grp(col)
             if g:
-                remap.setdefault(g, base + 1 + len(remap))
+                if g not in remap:
+                    remap[g] = self.new_group(remap.values())
                 g = remap[g]
             new = self.xform_st((col, pts), (0, 0, 1.0, 0.0, off, off))[1] if off else pts
             st = ((col & (C_WHITE | C_LOOK)) | (g << 4), new)
@@ -2690,7 +2728,7 @@ class Note:
         form = self.form()
         items = ([("paste", "貼り付け")] if self.clip_has() and not form else []) + \
             ([] if self.single else [("doc", "文書: %s（押すと選ぶ）" % self.doc)]) + \
-            ([("sync", "いま Google ドライブと同期する")] if self.cloud else []) + \
+            ([("sync", "いま同期する")] if self.cloud else []) + \
             [("paper", "このページの紙: %s（押すと変わる）" % paper_name),
                  ("delete", "このページを消す"),
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
@@ -2839,6 +2877,7 @@ class Note:
 
     def delete_page(self):
         p = self.page
+        self.want = True
         p.strokes = []
         p.rewrite()
         if len(self.pages) > 1:
@@ -2937,8 +2976,7 @@ class Note:
     def run(self):
         if self.pen and not self.pen.calibrated:
             self.calibrate()
-        if self.cloud:
-            self.checking = self.cloud.check()  # ページは先に開き、確認は裏で
+        self.sync_start()  # ページは先に開き、同期は裏で
         self.open_page(self.cur)
         if self.imported:
             self.message("届いた文書を取り込みました: " + "、".join(self.imported))
@@ -2976,6 +3014,8 @@ class Note:
                 if self.checked and not (pen and pen.near) and not M5.Touch.getCount() and \
                         not (self.sel or self.poly or self.shape or self.drag):
                     self.check_take()
+            if self.want and self.checking is None and not (pen and pen.near):
+                self.sync_start()
             # ペンを近づけている間は、紙に触れた手のひらを押したことにしない
             down = M5.Touch.getCount() > 0 and not (pen and pen.near)
             if down and not last_touch:
@@ -3225,7 +3265,7 @@ def _demo_select(self):
     print("demo: lasso selected", self.sel and len(self.sel["idx"]))
     if os.getenv("INKNOTE_DEMO_OPS"):
         idx = self.sel["idx"]
-        gid = 1 + max([grp(c) for c, _p in self.page.strokes] + [0])
+        gid = self.new_group()
         self.set_cols(lambda c: (c & ~C_GROUP) | (gid << 4))
         self.sel_clear()
         # グループの 1 つ（星）を触ると、全部選ばれる
