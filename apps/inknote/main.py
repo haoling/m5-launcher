@@ -810,6 +810,7 @@ class Note:
         self.page = None
         self.notices = []  # SVG と同期のことで、画面に出す知らせ
         self.want = False  # もう一度、裏で同期する
+        self.tapped = None  # 部品を動かした時刻。少し置いて送る
         if self.single:
             self.imported = []
             self.doc = None
@@ -994,6 +995,14 @@ class Note:
         if self.page is None:
             self.cloud.prepare()
         self.checking = self.cloud.check()
+
+    def send_page(self):
+        """開いたまま、いまのページを SVG に書いて送る"""
+        self.tapped = None
+        if self.page.dirty_x and not self.single:
+            self.page.dirty_x = False
+            self.xdirty.add(self.pages[self.cur])
+            self.write_svgs()
 
     def check_stop(self):
         self.checking = self.checked = None
@@ -2366,6 +2375,7 @@ class Note:
             return
         if self.set_strokes(new):
             self.undo.append(("all", old))
+            self.tapped = time.ticks_ms()
         if after is not None:
             self.add_next(after)
 
@@ -3014,6 +3024,9 @@ class Note:
                 if self.checked and not (pen and pen.near) and not M5.Touch.getCount() and \
                         not (self.sel or self.poly or self.shape or self.drag):
                     self.check_take()
+            if self.tapped is not None and self.cloud and self.checking is None and not (pen and pen.near) and \
+                    time.ticks_diff(time.ticks_ms(), self.tapped) > 2500:
+                self.send_page()
             if self.want and self.checking is None and not (pen and pen.near):
                 self.sync_start()
             # ペンを近づけている間は、紙に触れた手のひらを押したことにしない

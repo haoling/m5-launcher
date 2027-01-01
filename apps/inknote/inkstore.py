@@ -826,6 +826,8 @@ class Store:
         clean = p["name"].endswith("=")
         if clean:
             p["name"] = p["name"][:-1]
+            if rows and max([r["rev"] for r in rows]) <= p["rev"] + len(rows):
+                clean = False  # サーバの方は、引っ越してから直されていない。違う所は、その後に Kindle で直したもの
         raw, els, bodies = self.scan(doc, p["name"])
         if fit and not clean:  # 前からあるページ: サーバの並びを控えとみなして、違う所だけを Kindle の直しにする
             base = sorted([[r["id"], r["ord"], r["rev"], digest(r["body"].encode()), 0, inksvg.role(r["body"].encode())]

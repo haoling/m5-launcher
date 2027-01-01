@@ -342,7 +342,7 @@ def items(raw):
 def role(b):
     """部品の中の要素なら "<グループ>/<役>"。ほかは "" """
     te = _tag_end(b, 0)
-    d = dict(_pairs(str(b[:te], "utf-8"))) if b.find(b"ink:id=", 0, te) >= 0 or b[:5] == b"<meta" else {}
+    d = dict(_pairs(str(b[b.find(b" "):te], "utf-8"))) if b.find(b"ink:id=", 0, te) >= 0 or b[:5] == b"<meta" else {}
     return "%s/%s" % (d.get("ink:group", ""), d.get("ink:id", "part")) if d else ""
 
 
