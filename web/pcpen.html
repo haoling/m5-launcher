@@ -64,7 +64,7 @@ cat &gt; ~/Library/LaunchAgents/m5pcpen.plist &lt;&lt;EOF
 EOF
 launchctl bootout gui/$(id -u)/m5pcpen 2&gt;/dev/null; sleep 2
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/m5pcpen.plist</pre>
-        <p class="muted">ターミナルから動かすときとは別のアプリとして扱われるので、「画面収録」などの許可を、ターミナルではなく <b>M5PcPen</b> にもう一度求められます。新しい版にするときは、<code>M5PcPen.swift</code> を取り直して同じものを実行します（許可をやり直すことがあります）。ダウンロードした <code>M5PcPen.swift</code> は、入れた後は消してかまいません。</p>
+        <p class="muted">ターミナルから動かすときとは別のアプリとして扱われるので、「画面収録」などの許可を、ターミナルではなく <b>M5PcPen</b> にもう一度求められます。新しい版にするときは、ダウンロードフォルダの古い <code>M5PcPen.swift</code> を消してから取り直し、同じものを実行します（許可をやり直すことがあります）。ダウンロードした <code>M5PcPen.swift</code> は、入れた後は消してかまいません。</p>
         <h3>外す（アンインストール）</h3>
         <p>下を貼り付けて実行すると、動いている M5PcPen を終わらせ、自動起動の設定と作ったアプリを消します。</p>
 <pre id="mac-uninstall">launchctl bootout gui/$(id -u)/m5pcpen
