@@ -13,7 +13,10 @@
 //   （システム設定 → プライバシーとセキュリティ）
 // - 画面の一部をクリップボードにコピーする（Cmd+Ctrl+Shift+4）と、その絵が Kindle に出る。Kindle で書いて［コピー］を押すと、
 //   線を載せた絵がクリップボードに入る。macOS が「ペーストを許可しますか」と聞いてきたら許可する
+// - 同じ Wi-Fi につなげない Kindle とは、切り抜きだけ Bluetooth でやりとりできる（メニューの「Bluetooth でもつなぐ」）。中身は暗号にする
 import AppKit
+import CoreBluetooth
+import CryptoKit
 import Foundation
 import Network
 
@@ -182,7 +185,7 @@ final class Clip {
     }
 
     // w x h の JPEG（白黒か、カラー）
-    func jpeg(w: Int, h: Int, color: Bool) -> Data? {
+    func jpeg(w: Int, h: Int, color: Bool, quality: CGFloat = 0.85) -> Data? {
         let w = max(1, min(4096, w)), h = max(1, min(4096, h))
         let cs = color ? CGColorSpace(name: CGColorSpace.sRGB)! : CGColorSpaceCreateDeviceGray()
         let info = color ? CGImageAlphaInfo.noneSkipLast.rawValue : CGImageAlphaInfo.none.rawValue
@@ -193,7 +196,19 @@ final class Clip {
         ctx.interpolationQuality = .high
         ctx.draw(img, in: r)
         guard let out = ctx.makeImage() else { return nil }
-        return NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+        return NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: quality])
+    }
+
+    // Bluetooth 用に、軽くした JPEG（元の絵より大きくはしない。Kindle が引き伸ばす）
+    func smallJpeg(w: Int, h: Int, color: Bool) -> Data? {
+        var k: CGFloat = min(1, min(CGFloat(img.width) / CGFloat(max(1, w)), CGFloat(img.height) / CGFloat(max(1, h))))
+        var out: Data?
+        for (down, quality) in [(1, 0.7), (1, 0.5), (0.8, 0.5), (0.75, 0.45), (0.75, 0.4)] as [(CGFloat, CGFloat)] {
+            k *= down
+            out = jpeg(w: Int(CGFloat(w) * k), h: Int(CGFloat(h) * k), color: color, quality: quality)
+            if let o = out, o.count < 110_000 { break }
+        }
+        return out
     }
 }
 
@@ -311,30 +326,39 @@ final class Capture {
 
 // MARK: - Kindle とのやりとり
 
-// つながっている Kindle 1 台
+// つながっている Kindle 1 台（Wi-Fi でも Bluetooth でも）
 final class Client {
-    let conn: NWConnection
+    private let write: (Data, (() -> Void)?) -> Void  // 送る。送り終えたら後の方を呼ぶ
+    let cancel: () -> Void  // 切る
+    let bt: Bool  // Bluetooth（文字を打って確かめた相手。遅いので、絵は軽くする）
     var buf = Data()
     var name = "Kindle", key = ""
     var note = false  // 役: 手書きノート（切り抜きのやりとり）なら true、リモコンなら false
     var allowed = false  // この Mac の人が許可した Kindle
     var last = Date()  // 最後に何か届いた時刻
     var work: Clip?  // 手書きノートから送られている途中の線（メインのスレッドだけが使う）
-    init(_ c: NWConnection) { conn = c }
 
-    func send(_ line: String) { conn.send(content: Data((line + "\n").utf8), completion: .contentProcessed { _ in }) }
+    init(bt: Bool, write: @escaping (Data, (() -> Void)?) -> Void, cancel: @escaping () -> Void) {
+        self.bt = bt
+        self.write = write
+        self.cancel = cancel
+    }
+
+    convenience init(_ c: NWConnection) {
+        self.init(bt: false, write: { d, done in c.send(content: d, completion: .contentProcessed { _ in done?() }) }, cancel: { c.cancel() })
+    }
+
+    func send(_ line: String) { write(Data((line + "\n").utf8), nil) }
 
     // 絵を送る。番号は切り抜きのとき（画面の絵と見分けられるように）
     func sendImage(_ jpg: Data, id: Int? = nil) {
         var d = Data((id.map { "I \(jpg.count) \($0)\n" } ?? "I \(jpg.count)\n").utf8)
         d.append(jpg)
-        conn.send(content: d, completion: .contentProcessed { _ in })
+        write(d, nil)
     }
 
     // 断って切る（行が届いてから切る）
-    func refuse(_ line: String) {
-        conn.send(content: Data((line + "\n").utf8), completion: .contentProcessed { [conn] _ in conn.cancel() })
-    }
+    func refuse(_ line: String) { write(Data((line + "\n").utf8), cancel) }
 }
 
 // Kindle は鍵と役を名乗る。許可した鍵でなければ、ほかの行は受け取らない（画面を見る・マウスを動かせるので）。
@@ -351,9 +375,10 @@ final class Server {
     private var listener: NWListener?
     private var clients: [Client] = []
     private var screen: Client?
-    private let q = DispatchQueue(label: "m5pcpen.net")
+    let q = DispatchQueue(label: "m5pcpen.net")
     private var beaconTimer: DispatchSourceTimer?
     private var beaconFd: Int32 = -1
+    private var tick = 0
 
     func start() throws {
         let l = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: tcpPort)!)
@@ -366,41 +391,48 @@ final class Server {
     private func accept(_ nc: NWConnection) {
         let c = Client(nc)
         clients.append(c)
-        nc.stateUpdateHandler = { [weak self] st in
+        nc.stateUpdateHandler = { [weak self, weak nc] st in
             switch st {
-            case .failed, .cancelled: self?.gone(c)
+            case .failed, .cancelled:
+                nc?.stateUpdateHandler = nil  // c と互いを持ち続けないように
+                self?.gone(c)
             default: break
             }
         }
         nc.start(queue: q)
-        receive(c)
+        receive(c, nc)
     }
 
-    private func gone(_ c: Client) {
-        c.conn.stateUpdateHandler = nil  // c と conn が互いを持ち続けないように
+    // Bluetooth でつながった（q の中で呼ぶ）
+    func add(_ c: Client) { clients.append(c) }
+
+    func gone(_ c: Client) {
         clients.removeAll { $0 === c }
         if screen === c { screen = nil }
         changed()
     }
 
-    private func receive(_ c: Client) {
-        c.conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
+    private func receive(_ c: Client, _ nc: NWConnection) {
+        nc.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
             guard let self = self else { return }
-            if let d = data, !d.isEmpty {
-                c.last = Date()
-                c.buf.append(d)
-                while let i = c.buf.firstIndex(of: 10) {
-                    let lineData = c.buf.subdata(in: c.buf.startIndex..<i)
-                    c.buf.removeSubrange(c.buf.startIndex...i)
-                    guard let line = String(data: lineData, encoding: .utf8) else { continue }
-                    self.handle(c, line)
-                }
-            }
+            if let d = data, !d.isEmpty { self.input(c, d) }
             if done || err != nil {
-                c.conn.cancel()
+                nc.cancel()
                 return
             }
-            self.receive(c)
+            self.receive(c, nc)
+        }
+    }
+
+    // 届いた中身を行に分ける（q の中で呼ぶ）
+    func input(_ c: Client, _ d: Data) {
+        c.last = Date()
+        c.buf.append(d)
+        while let i = c.buf.firstIndex(of: 10) {
+            let lineData = c.buf.subdata(in: c.buf.startIndex..<i)
+            c.buf.removeSubrange(c.buf.startIndex...i)
+            guard let line = String(data: lineData, encoding: .utf8) else { continue }
+            handle(c, line)
         }
     }
 
@@ -413,7 +445,9 @@ final class Server {
             guard a.count >= 3, a[1].count >= 16, c.key.isEmpty else { return }
             c.key = String(a[1])
             c.note = a[2] == "note"
-            if keys.contains(c.key) { ready(c) } else { DispatchQueue.main.async { self.onAsk?(c) } }
+            if c.bt {  // 文字を打って確かめた相手。切り抜きだけ
+                if c.note { ready(c) } else { c.refuse("A 0") }
+            } else if keys.contains(c.key) { ready(c) } else { DispatchQueue.main.async { self.onAsk?(c) } }
         } else if !c.allowed {
             return  // 許可されるまでは何も受け取らない
         } else if line.hasPrefix("G ") {
@@ -434,7 +468,7 @@ final class Server {
             if let old = screen, old !== c { old.refuse("A 2") }
             screen = c
         }
-        c.send("A 1")
+        c.send(c.bt ? "A 1 \(name)" : "A 1")
         if !c.note { c.send("S \(screenW) \(screenH) \(name)") }
         changed()
         DispatchQueue.main.async { self.onReady?(c) }
@@ -454,7 +488,7 @@ final class Server {
         q.async {
             self.keys = []
             UserDefaults.standard.removeObject(forKey: "keys")
-            for c in self.clients { c.allowed = false; c.conn.cancel() }
+            for c in self.clients { c.allowed = false; c.cancel() }
         }
     }
 
@@ -490,7 +524,9 @@ final class Server {
             guard let self = self else { return }
             self.beacon()
             // Kindle は 3 秒ごとに何か送る。15 秒来なければ切れたとみなす
-            for c in self.clients where Date().timeIntervalSince(c.last) > 15 { c.conn.cancel() }
+            for c in self.clients where Date().timeIntervalSince(c.last) > (c.bt ? 30 : 15) { c.cancel() }
+            self.tick += 1
+            if self.tick % 5 == 0 { for c in self.clients where c.bt && c.allowed { c.send("N") } }  // Kindle が、切れたことに気づけるように
         }
         t.resume()
         beaconTimer = t
@@ -532,12 +568,327 @@ final class Server {
     }
 }
 
+// MARK: - Bluetooth
+
+// 手書きノートとの切り抜きのやりとりを、BLE でする（同じ Wi-Fi につなげないとき）。Kindle 側は kindle/runtime/pcble.py。
+//  - Kindle が名乗り（目印 advUUID）、こちらからつなぐ。流れる行は Wi-Fi の役 note と同じ
+//  - 鍵は、Kindle に出た 16 文字（80 ビット）から作る。つなぐたびに両方の乱数を混ぜ、全部を暗号にして印を付ける
+enum BTCrypto {
+    static let letters = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+    // 打った文字をそろえる（小文字・全角・空白・- を許し、使わない字は似た字に）。16 文字でなければ nil
+    static func normalize(_ s: String) -> String? {
+        let half = s.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? s
+        var out = ""
+        for ch in half.uppercased() {
+            let c: Character = ch == "O" ? "0" : (ch == "I" || ch == "L") ? "1" : ch
+            if letters.contains(c) { out.append(c) }
+        }
+        return out.count == 16 ? out : nil
+    }
+
+    static func sha(_ parts: Data...) -> Data {
+        var h = SHA256()
+        for p in parts { h.update(data: p) }
+        return Data(h.finalize())
+    }
+
+    static func mac(_ key: Data, _ parts: Data...) -> Data {
+        var h = HMAC<SHA256>(key: SymmetricKey(data: key))
+        for p in parts { h.update(data: p) }
+        return Data(h.finalize())
+    }
+
+    static func psk(_ code: String) -> Data { sha(Data("M5 PC Pen ".utf8), Data(code.utf8)) }
+    static func id(_ psk: Data) -> Data { Data(sha(Data("M5B1 id".utf8), psk).prefix(4)) }
+    static func be32(_ n: UInt32) -> Data { Data([UInt8(n >> 24), UInt8(n >> 16 & 255), UInt8(n >> 8 & 255), UInt8(n & 255)]) }
+}
+
+// 片方向の暗号。1 区切り = 長さ 2 バイト・暗号文・印 16 バイト。番号を 1 ずつ進めるので、入れ替えや送り直しも通らない
+struct BTBox {
+    let enc: Data, mac: Data
+    var seq: UInt32 = 0
+
+    init(_ ks: Data, _ way: String) {
+        enc = BTCrypto.mac(ks, Data("\(way) enc".utf8))
+        mac = BTCrypto.mac(ks, Data("\(way) mac".utf8))
+    }
+
+    private func xor(_ d: Data) -> Data {
+        var out = [UInt8](d)
+        var i = 0
+        var block: UInt32 = 0
+        while i < out.count {
+            let key = [UInt8](BTCrypto.sha(enc, BTCrypto.be32(seq), BTCrypto.be32(block)))
+            for j in 0..<min(32, out.count - i) { out[i + j] ^= key[j] }
+            i += 32
+            block += 1
+        }
+        return Data(out)
+    }
+
+    private func tag(_ head: Data, _ ct: Data) -> Data { Data(BTCrypto.mac(mac, BTCrypto.be32(seq), head, ct).prefix(16)) }
+
+    mutating func seal(_ d: Data) -> Data {
+        let ct = xor(d)
+        let head = Data([UInt8(ct.count >> 8), UInt8(ct.count & 255)])
+        let t = tag(head, ct)
+        seq += 1
+        return head + ct + t
+    }
+
+    // 合わなければ nil
+    mutating func open(_ head: Data, _ ct: Data, _ t: Data) -> Data? {
+        let want = tag(head, ct)
+        guard want.count == t.count else { return nil }
+        var bad: UInt8 = 0
+        for (a, b) in zip(want, t) { bad |= a ^ b }
+        guard bad == 0 else { return nil }
+        let d = xor(ct)
+        seq += 1
+        return d
+    }
+}
+
+final class Bluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    static let advUUID = CBUUID(string: "4D355043-5065-6E31-8000-00805F9B34FB")
+    static let service = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
+    static let rxUUID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")  // Mac → Kindle
+    static let txUUID = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E")  // Kindle → Mac
+
+    var onCode: ((String, Data) -> Void)?  // 知らない Kindle（名前・文字の番号）。文字を聞いて answer で返す。メインのスレッドで呼ぶ
+    var onState: ((String) -> Void)?  // メニューに出す様子。メインのスレッドで呼ぶ
+    private let server: Server
+    // ここから下は server.q の中だけで使う
+    private var central: CBCentralManager?
+    private var codes: [String] = UserDefaults.standard.stringArray(forKey: "btCodes") ?? []  // 打った文字
+    private var ignored: Set<UUID> = []  // 文字を打たなかった Kindle（メニューで入れ直すまで、つながない）
+    private var per: CBPeripheral?
+    private var rx: CBCharacteristic?
+    private var since = Date()  // つなぎ始めた時刻
+    private var inBuf = Data(), outBuf = Data()
+    private var afterSend: (() -> Void)?
+    private var wrote = false
+    private var hello: Data?  // Kindle の名乗り（番号 4 バイト・乱数 16 バイト）
+    private var sealBox: BTBox?, openBox: BTBox?
+    private var client: Client?
+    private var timer: DispatchSourceTimer?
+
+    init(server: Server) { self.server = server }
+
+    private func tell(_ s: String) { DispatchQueue.main.async { self.onState?(s) } }
+
+    func start() {
+        server.q.async {
+            guard self.central == nil else { return }
+            self.ignored = []
+            self.central = CBCentralManager(delegate: self, queue: self.server.q)
+            let t = DispatchSource.makeTimerSource(queue: self.server.q)
+            t.schedule(deadline: .now() + 5, repeating: 5)
+            t.setEventHandler { [weak self] in
+                // つなぎかけのまま進まなければ、やめて探し直す
+                guard let self = self, let p = self.per, self.hello == nil, Date().timeIntervalSince(self.since) > 20 else { return }
+                self.central?.cancelPeripheralConnection(p)
+                self.ended()
+            }
+            t.resume()
+            self.timer = t
+        }
+    }
+
+    func stop() {
+        server.q.async {
+            self.timer?.cancel()
+            self.timer = nil
+            self.central?.stopScan()
+            self.hangup()
+            self.reset()
+            self.central = nil
+        }
+    }
+
+    func forget() {
+        server.q.async {
+            self.codes = []
+            UserDefaults.standard.removeObject(forKey: "btCodes")
+            self.hangup()
+        }
+    }
+
+    private func hangup() { if let p = per { central?.cancelPeripheralConnection(p) } }
+
+    private func scan() {
+        guard let c = central, c.state == .poweredOn, per == nil else { return }
+        c.stopScan()  // 一度見つけたものも、また知らせてもらう
+        c.scanForPeripherals(withServices: [Bluetooth.advUUID], options: nil)
+        tell("Kindle を探しています")
+    }
+
+    private func reset() {
+        let c = client
+        client = nil
+        per?.delegate = nil
+        per = nil
+        rx = nil
+        hello = nil
+        sealBox = nil
+        openBox = nil
+        afterSend = nil
+        wrote = false
+        inBuf = Data()
+        outBuf = Data()
+        if let c = c { server.gone(c) }
+    }
+
+    // 切れた。少し待って、また探す
+    private func ended() {
+        reset()
+        server.q.asyncAfter(deadline: .now() + 1) { [weak self] in self?.scan() }
+    }
+
+    func centralManagerDidUpdateState(_ c: CBCentralManager) {
+        if c.state == .poweredOn { scan(); return }
+        reset()
+        switch c.state {
+        case .unauthorized: tell("許可がありません（プライバシーとセキュリティ → Bluetooth）")
+        case .poweredOff: tell("Mac の Bluetooth がオフです")
+        case .unsupported: tell("この Mac では使えません")
+        default: break
+        }
+    }
+
+    func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard per == nil, !ignored.contains(p.identifier) else { return }
+        per = p
+        p.delegate = self
+        since = Date()
+        c.stopScan()
+        c.connect(p, options: nil)
+    }
+
+    func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) { p.discoverServices([Bluetooth.service]) }
+
+    func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) { if p === per { ended() } }
+
+    func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) { if p === per { ended() } }
+
+    func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
+        guard let s = p.services?.first(where: { $0.uuid == Bluetooth.service }) else { hangup(); return }
+        p.discoverCharacteristics([Bluetooth.rxUUID, Bluetooth.txUUID], for: s)
+    }
+
+    func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
+        rx = s.characteristics?.first { $0.uuid == Bluetooth.rxUUID }
+        guard rx != nil, let tx = s.characteristics?.first(where: { $0.uuid == Bluetooth.txUUID }) else { hangup(); return }
+        p.setNotifyValue(true, for: tx)
+    }
+
+    func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic, error: Error?) {
+        guard p === per, let d = ch.value else { return }
+        inBuf.append(d)
+        if hello == nil {
+            guard inBuf.count >= 24 else { return }
+            guard inBuf.prefix(4) == Data("M5B1".utf8) else { hangup(); return }
+            let h = Data(inBuf.dropFirst(4).prefix(20))
+            hello = h
+            inBuf = Data(inBuf.dropFirst(24))
+            if !handshake() {
+                let name = p.name ?? "Kindle"
+                DispatchQueue.main.async { self.onCode?(name, Data(h.prefix(4))) }
+            }
+        }
+        while let c = client, inBuf.count >= 2 {
+            let head = Data(inBuf.prefix(2))
+            let n = Int(head[0]) << 8 | Int(head[1])
+            guard inBuf.count >= 2 + n + 16 else { return }
+            let ct = Data(inBuf.dropFirst(2).prefix(n)), tag = Data(inBuf.dropFirst(2 + n).prefix(16))
+            inBuf = Data(inBuf.dropFirst(2 + n + 16))
+            guard let plain = openBox?.open(head, ct, tag) else { hangup(); return }
+            server.input(c, plain)
+        }
+    }
+
+    // 知っている文字の Kindle なら、鍵を作って始める
+    private func handshake() -> Bool {
+        guard let h = hello, let p = per else { return false }
+        guard let psk = codes.map({ BTCrypto.psk($0) }).first(where: { BTCrypto.id($0) == Data(h.prefix(4)) }) else { return false }
+        let nonce = Data((0..<16).map { _ in UInt8.random(in: 0...255) })  // 既定の乱数は、暗号に使えるもの
+        let ks = BTCrypto.mac(psk, Data("M5B1".utf8), Data(h.dropFirst(4)), nonce)
+        openBox = BTBox(ks, "K")
+        sealBox = BTBox(ks, "P")
+        outBuf.append(nonce)
+        // 遅れて呼ばれたときに、次につないだ相手へ送ったり切ったりしないよう、同じ相手かを見る
+        var me: () -> Bool = { false }
+        let c = Client(bt: true,
+                       write: { [weak self] d, done in self?.server.q.async { if me() { self?.write(d, done) } } },
+                       cancel: { [weak self] in self?.server.q.async { if me() { self?.hangup() } } })
+        me = { [weak self, weak c, weak p] in c != nil && self?.client === c && self?.per === p }
+        client = c
+        server.add(c)
+        tell("つながっています")
+        pump()
+        return true
+    }
+
+    // 打った文字の答え（合っているのは確かめてある）。nil ならやめた
+    func answer(_ code: String?) {
+        server.q.async {
+            if let c = code {
+                if !self.codes.contains(c) { self.codes.append(c) }
+                UserDefaults.standard.set(self.codes, forKey: "btCodes")
+            }
+            guard let p = self.per, self.hello != nil, self.client == nil else { return }  // 打っている間に切れた（次は自動でつながる）
+            if code == nil {
+                self.ignored.insert(p.identifier)
+                self.hangup()
+            } else if !self.handshake() {
+                self.hangup()
+            }
+        }
+    }
+
+    private func write(_ d: Data, _ done: (() -> Void)?) {
+        guard var box = sealBox else { return }
+        var i = d.startIndex
+        while i < d.endIndex {
+            let e = min(d.endIndex, i + 2000)
+            outBuf.append(box.seal(Data(d[i..<e])))
+            i = e
+        }
+        sealBox = box
+        if done != nil { afterSend = done }
+        pump()
+    }
+
+    // 送れるだけ送る。いっぱいになったら、送れるようになった知らせ（peripheralIsReady）で続ける
+    private func pump() {
+        guard let p = per, let rx = rx else { return }
+        let n = max(20, p.maximumWriteValueLength(for: .withoutResponse))
+        var i = outBuf.startIndex
+        while i < outBuf.endIndex, p.canSendWriteWithoutResponse || !wrote {  // 一度書くまでは、送れないと答えることがある
+            wrote = true
+            let e = min(outBuf.endIndex, i + n)
+            p.writeValue(Data(outBuf[i..<e]), for: rx, type: .withoutResponse)
+            i = e
+        }
+        outBuf = Data(outBuf[i...])
+        if outBuf.isEmpty, let f = afterSend {
+            afterSend = nil
+            server.q.asyncAfter(deadline: .now() + 0.5, execute: f)
+        }
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) { if p === per { pump() } }
+}
+
 // MARK: - アプリ
 
 final class App: NSObject, NSApplicationDelegate {
     let ink = Ink()
     var overlay: Overlay!
     let server = Server()
+    lazy var bt = Bluetooth(server: server)
+    var btItem: NSMenuItem!
     let capture = Capture()
     var status: NSStatusItem!
     var statusLine = NSMenuItem(title: "Kindle を待っています", action: nil, keyEquivalent: "")
@@ -588,6 +939,10 @@ final class App: NSObject, NSApplicationDelegate {
         autoItem.target = self
         menu.addItem(autoItem)
         menu.addItem(.separator())
+        btItem = NSMenuItem(title: App.btTitle, action: #selector(toggleBluetooth), keyEquivalent: "")
+        btItem.target = self
+        menu.addItem(btItem)
+        menu.addItem(.separator())
         let forget = NSMenuItem(title: "Kindle の許可を全部取り消す", action: #selector(forgetAll), keyEquivalent: "")
         forget.target = self
         menu.addItem(forget)
@@ -622,6 +977,17 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self = self else { return nil }
             let display = DispatchQueue.main.sync { self.displayNumber() }
             return self.capture.grab(display: display, w: w, h: h, force: force, color: color)
+        }
+        bt.onState = { [weak self] s in
+            guard let self = self, self.btItem.state == .on else { return }
+            self.btItem.title = App.btTitle + " — " + s
+        }
+        bt.onCode = { [weak self] name, id in
+            _ = Timer.scheduledTimer(withTimeInterval: 0, repeats: false) { _ in self?.askCode(name, id) }
+        }
+        // 前に使い始めた所で落ちていたら（許可の説明が無い動かし方だと、macOS に落とされる）、自分からは使わない
+        if UserDefaults.standard.bool(forKey: "bt") {
+            if UserDefaults.standard.bool(forKey: "btTrying") { UserDefaults.standard.set(false, forKey: "btTrying") } else { startBluetooth() }
         }
         // クリップボードが変わったことを知らせる仕組みは無いので、番号をときどき見る（中身は読まない）
         pbTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.checkClipboard() }
@@ -721,7 +1087,8 @@ final class App: NSObject, NSApplicationDelegate {
         switch a[0] {
         case "T":  // T <番号> <幅> <高さ> <カラー>: 切り抜きの絵が欲しい
             if a.count >= 4, let c = clips.first(where: { $0.id == n }),
-               let jpg = c.jpeg(w: Int(a[2]) ?? 0, h: Int(a[3]) ?? 0, color: a.count > 4 && a[4] == "1") {
+               let jpg = from.bt ? c.smallJpeg(w: Int(a[2]) ?? 0, h: Int(a[3]) ?? 0, color: a.count > 4 && a[4] == "1")
+                   : c.jpeg(w: Int(a[2]) ?? 0, h: Int(a[3]) ?? 0, color: a.count > 4 && a[4] == "1") {
                 c.opened = true
                 from.sendImage(jpg, id: n)
             } else {
@@ -761,6 +1128,50 @@ final class App: NSObject, NSApplicationDelegate {
         from.send("L \(id) \(ok ? 1 : 0)")
     }
 
+    // --- Bluetooth
+
+    static let btTitle = "Bluetooth でもつなぐ（手書きノートの切り抜きだけ）"
+
+    func startBluetooth() {
+        btItem.state = .on
+        UserDefaults.standard.set(true, forKey: "bt")
+        UserDefaults.standard.set(true, forKey: "btTrying")
+        UserDefaults.standard.synchronize()
+        bt.start()
+        // 落とされるなら、すぐ。許可を聞く窓に答えるまで待つことはあるので、様子の知らせは待たない
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { UserDefaults.standard.set(false, forKey: "btTrying") }
+    }
+
+    @objc func toggleBluetooth() {
+        if btItem.state != .on { startBluetooth(); return }
+        btItem.state = .off
+        btItem.title = App.btTitle
+        UserDefaults.standard.set(false, forKey: "bt")
+        bt.stop()
+    }
+
+    func askCode(_ name: String, _ id: Data) {
+        if asking { bt.answer(nil); return }
+        asking = true
+        defer { asking = false }
+        let al = NSAlert()
+        al.messageText = "Kindle に出ている文字を打ってください"
+        al.informativeText = "Bluetooth で「\(name)」が見つかりました。Kindle の手書きノートで ≡ →「PC とつなぐ」→「Bluetooth でつなぐ」を押すと出る 16 文字です。"
+            + "一度打てば、次からは自動でつながります。自分の Kindle でなければ「やめる」を選んでください。"
+        let box = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        box.placeholderString = "XXXX-XXXX-XXXX-XXXX"
+        al.accessoryView = box
+        al.addButton(withTitle: "つなぐ")
+        al.addButton(withTitle: "やめる")
+        al.window.initialFirstResponder = box
+        while true {
+            NSApp.activate(ignoringOtherApps: true)
+            if al.runModal() != .alertFirstButtonReturn { bt.answer(nil); return }
+            if let c = BTCrypto.normalize(box.stringValue), BTCrypto.id(BTCrypto.psk(c)) == id { bt.answer(c); return }
+            al.messageText = "文字が合いません。もう一度確かめてください"
+        }
+    }
+
     // --- 許可
 
     func ask(_ c: Client) {
@@ -777,7 +1188,10 @@ final class App: NSObject, NSApplicationDelegate {
         server.answer(c, al.runModal() == .alertSecondButtonReturn)
     }
 
-    @objc func forgetAll() { server.forget() }
+    @objc func forgetAll() {
+        server.forget()
+        bt.forget()
+    }
 
     // --- マウス
 
@@ -915,6 +1329,26 @@ extension App: NSMenuDelegate {
             screensMenu.addItem(item)
         }
     }
+}
+
+// 試験（CI の box_test.py）: 暗号が Kindle 側（pcble.py）と同じになるか。引数は 文字・Kindle の乱数・Mac の乱数（16 進）・中身
+if CommandLine.arguments.count == 6, CommandLine.arguments[1] == "--bt-test" {
+    func bytes(_ s: String) -> Data {
+        let c = Array(s)
+        return Data(stride(from: 0, to: c.count, by: 2).map { UInt8(String(c[$0...($0 + 1)]), radix: 16)! })
+    }
+    func hex(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.joined() }
+    let a = CommandLine.arguments
+    let psk = BTCrypto.psk(BTCrypto.normalize(a[2])!)
+    let ks = BTCrypto.mac(psk, Data("M5B1".utf8), bytes(a[3]), bytes(a[4]))
+    var one = BTBox(ks, "P"), two = BTBox(ks, "P")
+    print(hex(BTCrypto.id(psk)))
+    for _ in 0..<2 {
+        let f = one.seal(Data(a[5].utf8))
+        print(hex(f))
+        guard two.open(Data(f.prefix(2)), Data(f.dropFirst(2).dropLast(16)), Data(f.suffix(16))) == Data(a[5].utf8) else { exit(1) }
+    }
+    exit(0)
 }
 
 let app = NSApplication.shared

@@ -6,6 +6,7 @@
 #   それまでは何も頼めない（画面を見る・マウスを動かすことができるので、同じ Wi-Fi の誰でも、にはしない）
 # - 役: screen = PC の画面に書く・操作する（PC は 1 台の Kindle だけを相手にし、後から来た方に替わる）、
 #   note = 切り抜きを受け取って、書き込んだ絵を戻す（何台でもよい）
+# - Bluetooth でつなぐ方は pcble.py（手書きノートだけ。行の決まりは同じ）
 # - 行の決まりは windows/pcpen/README.md
 import json
 import os
@@ -281,6 +282,14 @@ class Link:
             out.append("down")
         return out
 
+    def allowed(self, f):
+        """PC が使ってよいと言った（f は A の行）"""
+        self.state = "on"
+        pcs = self.conf.setdefault("pcs", [])
+        if self.peer not in pcs:
+            pcs.append(self.peer)
+            save_conf(self.conf)
+
     def _lines(self, out):
         """self.buf から行と絵を切り出して out に足す。断られた・替わったなら、その状態の名前を返す"""
         at = 0
@@ -308,11 +317,7 @@ class Link:
                 elif f[0] == "A" and len(f) > 1:
                     if f[1] != "1":
                         return "taken" if f[1] == "2" else "no"
-                    self.state = "on"
-                    pcs = self.conf.setdefault("pcs", [])
-                    if self.peer not in pcs:
-                        pcs.append(self.peer)
-                        save_conf(self.conf)
+                    self.allowed(f)
                     out.append("up")
                 elif f[0] == "S" and len(f) >= 3 and self.state == "ask":
                     return "old"  # 許可を聞かない、前の版の M5PcPen

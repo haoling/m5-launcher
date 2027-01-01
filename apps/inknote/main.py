@@ -2914,6 +2914,7 @@ class Note:
 
     def pc_step(self):
         """PC から届いたものを受ける。ペンも指も離れているときに呼ぶ"""
+        self.pc.hold = self.checking is not None
         for e in self.pc.poll():
             if e[0] == "offer":
                 # 開いた直後と、切り抜きを［コピー］し終えた（まだ書いていない）ときは、すぐ開く。ほかは帯に出して、押すのを待つ
@@ -2981,7 +2982,8 @@ class Note:
         if not c:
             return
         if not self.pc.copy(c, self.page.strokes, self.bg_rect(c["w"], c["h"])):
-            self.message("PC「%s」とつながっていません。同じ Wi-Fi にあるか、M5PcPen が動いているか、確かめてください。" % c["pc"])
+            self.message("PC「%s」とつながっていません。同じ Wi-Fi にあるか（Bluetooth なら近くにあるか）、"
+                         "M5PcPen が動いているか、確かめてください。" % c["pc"])
             self.draw_all()
 
     def pc_pair(self):
@@ -3257,7 +3259,7 @@ class Note:
                         not (self.sel or self.poly or self.shape or self.drag):
                     self.check_take()
             if self.pc and not (pen and pen.near) and not M5.Touch.getCount() and not (self.shape or self.drag) and \
-                    time.ticks_diff(time.ticks_ms(), pc_at) > 100:
+                    (time.ticks_diff(time.ticks_ms(), pc_at) > 100 or self.pc.busy()):
                 pc_at = time.ticks_ms()
                 self.pc_step()
             if self.tapped is not None and self.cloud and self.checking is None and not (pen and pen.near) and \
@@ -3565,6 +3567,9 @@ def main():
     finally:
         try:
             note.leave_page()
+            if note.pc:  # 先に Bluetooth を返す（スマホ経由で送るかもしれない）
+                note.pc.close()
+                note.pc = None
             note.cloud_push()
         finally:
             if note.pen:
