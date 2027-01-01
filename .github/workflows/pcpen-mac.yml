@@ -5,9 +5,9 @@ name: PC に書く (Mac)
 on:
   push:
     branches: [main]
-    paths: ["mac/pcpen/**", ".github/workflows/pcpen-mac.yml"]
+    paths: ["mac/pcpen/**", "web/pcpen.html", ".github/workflows/pcpen-mac.yml"]
   pull_request:
-    paths: ["mac/pcpen/**", ".github/workflows/pcpen-mac.yml"]
+    paths: ["mac/pcpen/**", "web/pcpen.html", ".github/workflows/pcpen-mac.yml"]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,31 @@ jobs:
         run: |
           swift --version
           swiftc -O mac/pcpen/M5PcPen.swift -o M5PcPen
+      # 配布ページに書いた自動起動の入れ方・外し方を、そのまま実行して確かめる
+      - name: 自動起動の入れ方・外し方
+        run: |
+          python3 - <<'PY'
+          import html, re
+          page = open("web/pcpen.html", encoding="utf-8").read()
+          for name in ("install", "uninstall"):
+              body = re.search(r'<pre id="mac-%s">(.*?)</pre>' % name, page, re.S).group(1)
+              open("/tmp/%s.sh" % name, "w").write(html.unescape(body) + "\n")
+          PY
+          mkdir -p ~/Downloads
+          cp mac/pcpen/M5PcPen.swift ~/Downloads/
+          for i in 1 2; do  # 2 回目は、入っている所に入れ直す（新しい版にするとき）
+            zsh /tmp/install.sh
+            plutil -lint ~/Library/LaunchAgents/m5pcpen.plist
+            sleep 5
+            launchctl print gui/$(id -u)/m5pcpen | grep -E "state|program =|last exit"
+            pgrep -lx M5PcPen
+          done
+          zsh /tmp/uninstall.sh
+          sleep 3
+          if pgrep -x M5PcPen; then echo "まだ動いている"; exit 1; fi
+          if launchctl print gui/$(id -u)/m5pcpen 2>/dev/null; then echo "まだ登録されている"; exit 1; fi
+          test ! -e ~/Library/LaunchAgents/m5pcpen.plist
+          test ! -e "$HOME/Library/Application Support/M5PcPen"
       - uses: actions/upload-artifact@v4
         with:
           name: m5pcpen-mac

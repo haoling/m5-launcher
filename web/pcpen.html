@@ -45,6 +45,34 @@
       <li>Kindle の［映す］を使うときは、システム設定 → プライバシーとセキュリティ → 画面収録 で、ターミナルを許可してください</li>
     </ol>
     <p class="muted">毎回の起動を速くするなら、<code>swiftc -O M5PcPen.swift -o M5PcPen</code> で作ってから <code>./M5PcPen</code>。</p>
+    <details>
+      <summary>ログインしたら自動で起動する <span class="muted">入れ方・外し方</span></summary>
+      <div class="body">
+        <h3>入れる</h3>
+        <p>動いている M5PcPen があれば、メニューバーの ✎ から終わらせます。<code>M5PcPen.swift</code> がダウンロードフォルダにある状態で、下をそのままターミナルに貼り付けて実行します。すぐに起動し、次からはログインするたびに起動します。</p>
+<pre id="mac-install">mkdir -p ~/Library/LaunchAgents ~/Library/Application\ Support/M5PcPen
+swiftc -O ~/Downloads/M5PcPen.swift -o ~/Library/Application\ Support/M5PcPen/M5PcPen
+cat &gt; ~/Library/LaunchAgents/m5pcpen.plist &lt;&lt;EOF
+&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"&gt;
+&lt;plist version="1.0"&gt;&lt;dict&gt;
+&lt;key&gt;Label&lt;/key&gt;&lt;string&gt;m5pcpen&lt;/string&gt;
+&lt;key&gt;ProgramArguments&lt;/key&gt;&lt;array&gt;&lt;string&gt;$HOME/Library/Application Support/M5PcPen/M5PcPen&lt;/string&gt;&lt;/array&gt;
+&lt;key&gt;RunAtLoad&lt;/key&gt;&lt;true/&gt;
+&lt;key&gt;ProcessType&lt;/key&gt;&lt;string&gt;Interactive&lt;/string&gt;
+&lt;/dict&gt;&lt;/plist&gt;
+EOF
+launchctl bootout gui/$(id -u)/m5pcpen 2&gt;/dev/null; sleep 2
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/m5pcpen.plist</pre>
+        <p class="muted">ターミナルから動かすときとは別のアプリとして扱われるので、「画面収録」などの許可を、ターミナルではなく <b>M5PcPen</b> にもう一度求められます。新しい版にするときは、<code>M5PcPen.swift</code> を取り直して同じものを実行します（許可をやり直すことがあります）。ダウンロードした <code>M5PcPen.swift</code> は、入れた後は消してかまいません。</p>
+        <h3>外す（アンインストール）</h3>
+        <p>下を貼り付けて実行すると、動いている M5PcPen を終わらせ、自動起動の設定と作ったアプリを消します。</p>
+<pre id="mac-uninstall">launchctl bootout gui/$(id -u)/m5pcpen
+rm -f ~/Library/LaunchAgents/m5pcpen.plist
+rm -rf ~/Library/Application\ Support/M5PcPen</pre>
+        <p class="muted">許可の一覧に残った M5PcPen は、システム設定 → プライバシーとセキュリティ → 画面収録 で選んで「−」で消せます。今だけ止めたいときは、メニューバーの ✎ →「終わる」です（次のログインでまた起動します）。</p>
+      </div>
+    </details>
   </section>
 
   <section>
