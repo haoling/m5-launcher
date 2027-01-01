@@ -29,6 +29,7 @@ import M5
 import _lcd
 import kindle
 import pclink
+from pensync import PenSync
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -110,7 +111,7 @@ def find_pen():
     return None
 
 
-class Pen:
+class Pen(PenSync):
     def __init__(self, path, aff):
         self.fd = kindle.ev_open(path, True)  # 専有する（Kindle 本体に渡さない）
         self.xr = kindle.ev_absinfo(self.fd, ABS_X)
@@ -142,9 +143,11 @@ class Pen:
 
     def read(self, timeout):
         """入力を 1 件読み、EV_SYN（1 回分そろった）なら True。無ければ None。"""
-        ev = kindle.ev_read(self.fd, timeout)
+        ev = self.ev(timeout)
         if ev is None:
             return None
+        if ev is True:
+            return True
         t, c, v = ev
         if t == EV_ABS:
             if c == ABS_X:

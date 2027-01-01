@@ -4,6 +4,7 @@ import json
 import os
 
 import kindle
+from pensync import PenSync
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 ABS_X, ABS_Y, ABS_PRESSURE = 0, 1, 24
@@ -105,7 +106,7 @@ def fit_affine(src, dst):
     return out
 
 
-class Pen:
+class Pen(PenSync):
     """ペンの入力を読み、画面（fb）のドットにする。"""
 
     def __init__(self, path):
@@ -155,9 +156,11 @@ class Pen:
 
     def read(self, timeout):
         """入力を 1 件読み、EV_SYN（1 回分そろった）なら True。無ければ None。"""
-        ev = kindle.ev_read(self.fd, timeout)
+        ev = self.ev(timeout)
         if ev is None:
             return None
+        if ev is True:
+            return True
         t, c, v = ev
         if t == EV_ABS:
             if c == ABS_X:

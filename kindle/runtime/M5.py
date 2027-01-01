@@ -485,6 +485,8 @@ _power_fds = []
 _power_paths = []  # 電源ボタンの入力（開き直すため）
 _raw_x = _raw_y = 0
 _raw_down = False
+_touch_at = 0  # 最後にタッチの入力が届いた（か、確かめた）時刻
+_touch_key = False  # BTN_TOUCH を出す機種
 _scale = None  # タッチの座標 → 画面の座標
 _touch_tf = ()  # タッチの向きの補正（_touch_transform）
 _sim_taps = []
@@ -1180,7 +1182,7 @@ def _key(c):
 
 def update():
     """入力を読む（溜まっている分を全部）。描いたまま出していないものがあれば、先に画面に出す。"""
-    global _raw_x, _raw_y, _raw_down
+    global _raw_x, _raw_y, _raw_down, _touch_at, _touch_key
     if Lcd._depth == 0:
         Lcd._show()
     for b in (BtnA, BtnB, BtnC):
@@ -1245,7 +1247,11 @@ def update():
         if drop:
             continue
         t, c, v = ev
-        if t == EV_ABS and c == ABS_MT_POSITION_X:
+        _touch_at = time.ticks_ms()
+        if t == EV_SYN and c == 3:  # SYN_DROPPED: 取りこぼした。「離れた」も捨てられたかもしれない
+            _raw_down = _touch_key and _ev_key(_touch_fd)
+            _set_touch()
+        elif t == EV_ABS and c == ABS_MT_POSITION_X:
             _raw_x = v
         elif t == EV_ABS and c == ABS_MT_POSITION_Y:
             _raw_y = v
@@ -1253,8 +1259,23 @@ def update():
             _raw_down = v >= 0
         elif t == EV_KEY and c == BTN_TOUCH:
             _raw_down = v == 1
+            _touch_key = True
         elif t == EV_SYN:
             _set_touch()
+    # 触れたままと思っているのに静かなら、確かめる（BTN_TOUCH を出す機種だけ）
+    if _raw_down and _touch_key and time.ticks_diff(time.ticks_ms(), _touch_at) > 200:
+        _touch_at = time.ticks_ms()
+        if not _ev_key(_touch_fd):
+            _raw_down = False
+            _set_touch()
+
+
+def _ev_key(fd):
+    """BTN_TOUCH が今押されているか。実行環境が古くて聞けなければ、いまの思い込みのまま"""
+    try:
+        return kindle.ev_key(fd, BTN_TOUCH)
+    except (AttributeError, OSError):
+        return _raw_down
 
 
 def wait_input(ms, step=10):

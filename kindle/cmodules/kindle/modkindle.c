@@ -16,6 +16,7 @@
 //   kindle.ev_read(fd, timeout_ms) -> (type, code, value) か None
 //   kindle.ev_absinfo(fd, code) -> (最小, 最大)   タッチの座標の範囲など
 //   kindle.ev_absvalue(fd, code) -> 今の値         傾きセンサー（Scribe）の向きなど
+//   kindle.ev_key(fd, code) -> 今押されているか      取りこぼしたとき（SYN_DROPPED）に聞き直す
 //   kindle.ev_close(fd)
 //
 // mode は "auto" "gc16" "gl16" "du" "a2" "reagl" "init"（FBInk の WFM_*）。
@@ -268,6 +269,21 @@ static mp_obj_t k_ev_absvalue(mp_obj_t fd_in, mp_obj_t code_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(k_ev_absvalue_obj, k_ev_absvalue);
 
+// ev_key(fd, code) -> 今押されているか
+static mp_obj_t k_ev_key(mp_obj_t fd_in, mp_obj_t code_in) {
+    unsigned char bits[KEY_MAX / 8 + 1];
+    int code = mp_obj_get_int(code_in);
+    memset(bits, 0, sizeof(bits));
+    if (code < 0 || code > KEY_MAX) {
+        mp_raise_ValueError(NULL);
+    }
+    if (ioctl(mp_obj_get_int(fd_in), EVIOCGKEY(sizeof(bits)), bits) < 0) {
+        mp_raise_OSError(errno);
+    }
+    return mp_obj_new_bool(bits[code / 8] >> (code % 8) & 1);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(k_ev_key_obj, k_ev_key);
+
 static mp_obj_t k_ev_close(mp_obj_t fd_in) {
     int fd = mp_obj_get_int(fd_in);
     ioctl(fd, EVIOCGRAB, 0);
@@ -291,6 +307,7 @@ static const mp_rom_map_elem_t kindle_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_ev_read), MP_ROM_PTR(&k_ev_read_obj)},
     {MP_ROM_QSTR(MP_QSTR_ev_absinfo), MP_ROM_PTR(&k_ev_absinfo_obj)},
     {MP_ROM_QSTR(MP_QSTR_ev_absvalue), MP_ROM_PTR(&k_ev_absvalue_obj)},
+    {MP_ROM_QSTR(MP_QSTR_ev_key), MP_ROM_PTR(&k_ev_key_obj)},
     {MP_ROM_QSTR(MP_QSTR_ev_close), MP_ROM_PTR(&k_ev_close_obj)},
 };
 static MP_DEFINE_CONST_DICT(kindle_globals, kindle_globals_table);

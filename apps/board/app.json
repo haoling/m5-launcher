@@ -1,7 +1,7 @@
 {
   "name": "付箋ボード",
   "description": "大きな板に付箋を貼って書き込み、コネクタでつなぐ",
-  "version": 1,
+  "version": 2,
   "devices": [
     "kindle"
   ],
