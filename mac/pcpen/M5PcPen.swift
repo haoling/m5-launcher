@@ -747,7 +747,6 @@ final class Bluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate 
     }
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
-        UserDefaults.standard.set(false, forKey: "btTrying")  // ここまで来れば、許可の説明が無くて落とされることはない
         if c.state == .poweredOn { scan(); return }
         reset()
         switch c.state {
@@ -1139,6 +1138,8 @@ final class App: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(true, forKey: "btTrying")
         UserDefaults.standard.synchronize()
         bt.start()
+        // 落とされるなら、すぐ。許可を聞く窓に答えるまで待つことはあるので、様子の知らせは待たない
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { UserDefaults.standard.set(false, forKey: "btTrying") }
     }
 
     @objc func toggleBluetooth() {
