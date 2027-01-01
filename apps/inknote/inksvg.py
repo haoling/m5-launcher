@@ -523,6 +523,35 @@ def pen_col(color):
     return _stroke_style(_put(_BASE, "stroke", color))
 
 
+def marker_col(color):
+    """蛍光ペンの線の、色の欄（ブラウザ版のマーカーと同じ）"""
+    a = _put(_put(_BASE, "ink:t", "marker"), "stroke", color)
+    return _stroke_style(_put(_put(a, "opacity", "0.498"), "style", "mix-blend-mode:multiply"))
+
+
+def solid_col(color, role):
+    """塗りと線が 1 つの色の形（矢印）の、色の欄"""
+    a = _put(_put(_BASE, "fill", color), "stroke", color)
+    return _stroke_style(_put(_put(a, "ink:role", role), "ink:solid", "1"))
+
+
+def paints(col):
+    """線を、下から順に重ねる塗り方 (rrggbb, 濃さ 0〜255, 印) の並びに。印は 1 塗り・2 下が透ける・4 塗りだけ（線は描かない）。
+    文字・画像・隠れているものは空"""
+    kind, a, _body = _style(col)
+    a = dict(a)
+    if kind != "stroke" or a.get("display") == "none":
+        return []
+    al = _al(a, "opacity")
+    mark = 2 if a.get("ink:t") == "marker" else 0
+    line = _hex(a.get("stroke", BLACK))[1:]
+    fill = _hex(a.get("fill", "none"))[1:] if a.get("fill", "none") != "none" else ""
+    fal = al * _al(a, "fill-opacity") // 255 if fill else 0
+    if fill == line and fal == al:
+        return [(line, al, mark | 1)]
+    return ([(fill, fal, mark | 5)] if fal else []) + [(line, al, mark)]
+
+
 def _style(col):
     """見た目の (種類, 属性の並び, 文字の本文か画像の番号)。種類は stroke・text・image・metadata（部品の動き）"""
     sid = col >> 16

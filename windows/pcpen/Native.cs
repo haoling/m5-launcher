@@ -23,6 +23,38 @@ namespace M5PcPen
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
 
+        // --- マウスを動かす（リモコン）
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MOUSEINPUT { public int dx, dy, mouseData; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct INPUT { public int type; public MOUSEINPUT mi; }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern uint SendInput(uint n, INPUT[] inputs, int size);
+
+        [DllImport("user32.dll")]
+        static extern int GetSystemMetrics(int i);
+
+        const uint MOVE = 1, ABSOLUTE = 0x8000, VIRTUALDESK = 0x4000;
+        public const uint LeftDown = 2, LeftUp = 4, RightDown = 8, RightUp = 0x10, Wheel = 0x800;
+
+        // (x, y) は画面全体（モニター全部）の座標。そこへ動かしてから flags のことをする
+        public static void Mouse(int x, int y, uint flags = 0, int data = 0)
+        {
+            int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+            var i = new INPUT[1];
+            i[0].mi.dx = (int)(((long)(x - vx) * 65536 + 32768) / Math.Max(1, vw));
+            i[0].mi.dy = (int)(((long)(y - vy) * 65536 + 32768) / Math.Max(1, vh));
+            i[0].mi.mouseData = data;
+            i[0].mi.dwFlags = MOVE | ABSOLUTE | VIRTUALDESK | flags;
+            SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        // 左右を入れ替えている（左利きの設定）と、SendInput の左は「右クリック」になる
+        public static bool Swapped => GetSystemMetrics(23) != 0;
+
         public const int WM_DPICHANGED = 0x02E0;
         public const int WM_CLIPBOARDUPDATE = 0x031D;
 

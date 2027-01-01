@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""PC に書く: Windows 側（M5PcPen.exe）の代わりをする試験用の PC 役。
+"""M5PcPen（Windows・Mac の常駐アプリ）の代わりをする試験用の PC 役。
 
-Windows が無くても、Kindle 側のアプリ（apps/pcpen）とのやりとりを確かめられる。
+Windows が無くても、Kindle 側（apps/pcpen・apps/inknote）とのやりとりを確かめられる。
 - 1 秒ごとに UDP 47330 番へ名乗りを流し、TCP 47331 番で Kindle を待つ
 - 受け取った行を表示し、終わったら（Ctrl+C か --seconds 秒）線を PNG に描く（Pillow があれば）
 
   python3 windows/pcpen/fake_pc.py [--to 127.0.0.1] [--size 1920x1080] [--png out.png] [--seconds 30]
 """
 import argparse
+import io
+import select
 import socket
 import threading
 import time
@@ -17,8 +19,6 @@ BEACON_PORT, TCP_PORT = 47330, 47331
 
 def fake_screen(w, h, n):
     """PC の画面の代わりの絵（窓と字と色の帯）を JPEG にする。"""
-    import io
-
     from PIL import Image, ImageDraw
 
     im = Image.new("RGB", (w, h), (40, 90, 160))
@@ -34,6 +34,24 @@ def fake_screen(w, h, n):
     b = io.BytesIO()
     im.convert("L").save(b, "JPEG", quality=85)
     return b.getvalue()
+
+
+def draw_items(im, items):
+    """手書きノートの線（J）を切り抜きに載せる。"""
+    from PIL import Image, ImageChops, ImageDraw
+
+    for rgb, alpha, flags, pts in items:
+        mask = Image.new("L", im.size, 0)
+        d = ImageDraw.Draw(mask)
+        if flags & 1 and len(pts) > 2:
+            d.polygon([p[:2] for p in pts], fill=alpha)
+        for i, (x, y, r) in enumerate(pts):
+            d.ellipse((x - r, y - r, x + r, y + r), fill=alpha)
+            if i:
+                d.line((pts[i - 1][:2], (x, y)), fill=alpha, width=max(1, round(r + pts[i - 1][2])))
+        col = Image.new("RGB", im.size, "#" + rgb)
+        im = Image.composite(ImageChops.multiply(im, col) if flags & 2 else col, im, mask)
+    return im
 
 
 def draw(im, strokes, scale):
@@ -59,9 +77,10 @@ def main():
     ap.add_argument("--name", default="FAKE-PC")
     ap.add_argument("--png")
     ap.add_argument("--seconds", type=float, default=0)
+    ap.add_argument("--ask", type=float, default=0, help="許可を聞いてから、この秒だけ待って許可する（-1 なら断る）")
     ap.add_argument("--clip", action="append", default=[],
-                    help="<秒>:<画像>[:<書き戻す先>] つながってからその秒に、切り抜きとして送る。［コピー］で線を載せて書き戻す")
-    ap.add_argument("--send", action="append", default=[], help="つながって 2 秒後に送る行（例: C）")
+                    help="<秒>:<画像>[:<書き戻す先>] 手書きノートがつながってからその秒に、切り抜きとして送る。［コピー］で線を載せて書き戻す")
+    ap.add_argument("--send", action="append", default=[], help="リモコンがつながって 2 秒後に送る行（例: C）")
     args = ap.parse_args()
     w, h = (int(v) for v in args.size.split("x"))
     stop = threading.Event()
@@ -77,115 +96,117 @@ def main():
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", TCP_PORT))
-    srv.listen(1)
-    srv.settimeout(0.5)
+    srv.listen(4)
     strokes, order, cur = {}, [], None
-    t_end = time.time() + args.seconds if args.seconds else None
-    lines_seen = []
+    clips, items = {}, []
+    todo = [v.split(":") for v in args.clip]
+    pending = list(args.send)
+    conns = {}  # ソケット -> {"buf", "role", "t"（使えるようになった時刻）, "ask"}
     n_g = 0
-    clips, target, scale, screen_ink = {}, 0, 1, None
+    t_end = time.time() + args.seconds if args.seconds else None
+
+    def line_in(c, st, line):
+        nonlocal cur, n_g, items
+        a = line.split()
+        if not a or a[0] == "N":
+            return
+        if a[0] not in "POM" or a[0] == "M" and a[3] != "0":
+            print("<", line)
+        if a[0] == "A":
+            st["role"], st["ask"] = a[2], time.time()
+        elif not st["t"]:
+            return
+        elif a[0] == "G":  # 画面の絵: 1（必ず）か、4 回に 1 回は「変わった」ことにして送る
+            n_g += 1
+            if (len(a) > 3 and a[3] == "1") or n_g % 4 == 0:
+                jpg = fake_screen(int(a[1]), int(a[2]), n_g)
+                c.sendall(f"I {len(jpg)}\n".encode() + jpg)
+                print("> frame", a[1], a[2], len(jpg))
+        elif a[0] == "T":
+            if int(a[1]) not in clips:
+                c.sendall(f"L {a[1]} 0\n".encode())
+                return
+            b = io.BytesIO()
+            clips[int(a[1])][0].resize((int(a[2]), int(a[3]))).convert("RGB" if a[4] == "1" else "L").save(b, "JPEG", quality=85)
+            c.sendall(f"I {len(b.getvalue())} {a[1]}\n".encode() + b.getvalue())
+        elif a[0] == "J":
+            items.append((a[2], int(a[3]), int(a[4]), []))
+        elif a[0] == "P" and st["role"] == "note":
+            v = [int(x) / 8 for x in a[1:]]
+            items[-1][3].extend(zip(v[::3], v[1::3], v[2::3]))
+        elif a[0] == "U":
+            im, path = clips.get(int(a[1]), (None, None))
+            if im and path:
+                draw_items(im, items).save(path)
+                print("wrote", path, im.size, "items", len(items))
+            items = []
+            c.sendall(f"L {a[1]} {1 if im else 0}\n".encode())
+        elif a[0] == "W":
+            c.sendall(f"K fake-{a[1]}.png\n".encode())
+        elif a[0] == "Z":
+            strokes.clear()
+            order.clear()
+        elif a[0] == "B":
+            cur = {"id": int(a[1]), "c": int(a[2]), "w": int(a[3]), "pts": [], "hidden": False}
+            strokes[cur["id"]] = cur
+            order.append(cur)
+        elif a[0] == "P" and cur:
+            v = [int(x) for x in a[1:]]
+            cur["pts"] += [(v[i], v[i + 1], v[i + 2]) for i in range(0, len(v) - 2, 3)]
+        elif a[0] == "E":
+            cur = None
+        elif a[0] in "XR":
+            for i in a[1:]:
+                if int(i) in strokes:
+                    strokes[int(i)]["hidden"] = a[0] == "X"
+
     try:
         while not (t_end and time.time() > t_end):
-            try:
-                c, addr = srv.accept()
-            except socket.timeout:
-                continue
-            print("connected", addr)
-            c.sendall(f"S {w} {h} {args.name}\n".encode())
-            c.settimeout(0.5)
-            buf = b""
-            t_conn = time.time()
-            pending = list(args.send)
-            todo = [v.split(":") for v in args.clip]
-            while not (t_end and time.time() > t_end):
-                if todo and time.time() - t_conn > float(todo[0][0]):
+            for c in select.select([srv, *conns], [], [], 0.1)[0]:
+                if c is srv:
+                    n, addr = srv.accept()
+                    conns[n] = {"buf": b"", "role": None, "t": 0, "ask": 0}
+                    print("connected", addr)
+                    continue
+                try:
+                    d = c.recv(65536)
+                except OSError:
+                    d = b""
+                if not d:
+                    print("closed", conns.pop(c)["role"])
+                    c.close()
+                    continue
+                st = conns[c]
+                *lines, st["buf"] = (st["buf"] + d).split(b"\n")
+                for line in lines:
+                    line_in(c, st, line.decode())
+            now = time.time()
+            for c, st in list(conns.items()):
+                if st["ask"] and not st["t"] and now - st["ask"] >= abs(args.ask):
+                    c.sendall(b"A 0\n" if args.ask < 0 else b"A 1\n")
+                    st["t"] = now
+                    if args.ask >= 0 and st["role"] == "screen":
+                        c.sendall(f"S {w} {h} {args.name}\n".encode())
+                if not st["t"]:
+                    continue
+                if st["role"] == "note" and todo and now - st["t"] > float(todo[0][0]):
                     from PIL import Image
 
                     v = todo.pop(0)
                     cid = 1000 + len(clips)
                     clips[cid] = (Image.open(v[1]).convert("RGB"), v[2] if len(v) > 2 else None)
                     c.sendall("Q {} {} {}\n".format(cid, *clips[cid][0].size).encode())
-                if pending and time.time() - t_conn > 2:
+                if st["role"] == "screen" and pending and now - st["t"] > 2:
                     c.sendall((pending.pop(0) + "\n").encode())
-                try:
-                    d = c.recv(4096)
-                except socket.timeout:
-                    continue
-                if not d:
-                    print("closed")
-                    break
-                buf += d
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    line = line.decode()
-                    lines_seen.append(line)
-                    if not line.startswith(("P ", "N", "O ")):
-                        print("<", line)
-                    a = line.split()
-                    if not a:
-                        continue
-                    if a[0] == "G":  # 画面の絵: 1（必ず）か、4 回に 1 回は「変わった」ことにして送る
-                        n_g += 1
-                        if (len(a) > 3 and a[3] == "1") or n_g % 4 == 0:
-                            jpg = fake_screen(int(a[1]), int(a[2]), n_g)
-                            c.sendall(f"I {len(jpg)}\n".encode() + jpg)
-                            print("> frame", a[1], a[2], len(jpg))
-                        continue
-                    if a[0] == "D":  # 線の相手。線はすぐ後の Z で送り直される
-                        if target == 0 and int(a[1]):
-                            screen_ink = (strokes, order)
-                            strokes, order = {}, []
-                        elif target and int(a[1]) == 0:
-                            strokes, order = screen_ink
-                        target, scale = int(a[1]), int(a[2]) / 1000
-                        continue
-                    if a[0] == "T":
-                        import io
-
-                        b = io.BytesIO()
-                        clips[int(a[1])][0].resize((int(a[2]), int(a[3]))).convert("RGB" if a[4] == "1" else "L").save(b, "JPEG", quality=85)
-                        c.sendall(f"I {len(b.getvalue())} {a[1]}\n".encode() + b.getvalue())
-                        continue
-                    if a[0] == "U":
-                        im, path = clips[int(a[1])]
-                        out = draw(im, [s for s in order if not s["hidden"]], scale)
-                        if path:
-                            out.save(path)
-                            print("wrote", path, out.size, "scale", scale)
-                        c.sendall(f"L {a[1]} 1\n".encode())
-                        continue
-                    if a[0] == "W":
-                        c.sendall(f"K fake-{a[1]}.png\n".encode())
-                        continue
-                    if a[0] == "Z":
-                        strokes.clear()
-                        order.clear()
-                    elif a[0] == "B":
-                        cur = {"id": int(a[1]), "c": int(a[2]), "w": int(a[3]), "pts": [], "hidden": False}
-                        strokes[cur["id"]] = cur
-                        order.append(cur)
-                    elif a[0] == "P" and cur:
-                        v = [int(x) for x in a[1:]]
-                        cur["pts"] += [(v[i], v[i + 1], v[i + 2]) for i in range(0, len(v) - 2, 3)]
-                    elif a[0] == "E":
-                        cur = None
-                    elif a[0] in "XR":
-                        for i in a[1:]:
-                            if int(i) in strokes:
-                                strokes[int(i)]["hidden"] = a[0] == "X"
-            c.close()
     except KeyboardInterrupt:
         pass
     stop.set()
-    n_p = sum(1 for x in lines_seen if x.startswith("P "))
-    n_o = sum(1 for x in lines_seen if x.startswith("O "))
     vis = [s for s in order if not s["hidden"]]
-    print(f"lines={len(lines_seen)} P={n_p} O={n_o} strokes={len(order)} visible={len(vis)}")
+    print(f"strokes={len(order)} visible={len(vis)}")
     if args.png:
         from PIL import Image
 
-        im = draw(Image.new("RGB", (w, h), "white"), vis, h / 1080)
-        im.save(args.png)
+        draw(Image.new("RGB", (w, h), "white"), vis, h / 1080).save(args.png)
         print("wrote", args.png)
 
 

@@ -1,7 +1,7 @@
 {
   "name": "ファイルサーバー",
   "description": "Wi-Fi で microSD のファイルを出し入れ",
-  "version": 6,
+  "version": 7,
   "devices": [
     "core2",
     "paper",
@@ -12,9 +12,6 @@
     "clock-layout.html",
     "clock-layout.js",
     "style.css",
-    "clock-layouts-builtin.json",
-    "inkedit.html",
-    "inkedit.js",
-    "inkpages.js"
+    "clock-layouts-builtin.json"
   ]
 }

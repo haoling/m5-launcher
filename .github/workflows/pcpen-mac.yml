@@ -1,4 +1,4 @@
-name: PC に書く (Mac)
+name: M5PcPen (Mac)
 
 # Mac 版（mac/pcpen/M5PcPen.swift）が Mac の Swift で通るかを確かめる。配るのはソースのまま（Pages の pcpen/）で、
 # ここで作ったものは artifact「m5pcpen-mac」に入れるだけ（署名していないので、使うなら xattr -d com.apple.quarantine が要る）

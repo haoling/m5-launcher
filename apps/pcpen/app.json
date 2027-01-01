@@ -1,7 +1,7 @@
 {
-  "name": "PC に書く",
-  "description": "Scribe のペンで、PC の画面や、切り抜いた画像に書き込む",
-  "version": 2,
+  "name": "PC リモコン",
+  "description": "PC の画面を見て、クリックしたり、ペンで上に書き込んだりする",
+  "version": 3,
   "devices": [
     "kindle"
   ],

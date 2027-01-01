@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PC に書く - m5-launcher</title>
+<title>Kindle と PC - m5-launcher</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -22,8 +22,8 @@
 
 <main>
   <div class="page-head">
-    <h1>PC に書く</h1>
-    <p>Kindle Scribe のペンで、Windows PC や Mac の画面に直接書き込みます。PC の画面の上に透明な層を出してそこに描くので、下のアプリはマウスでそのまま使えます。</p>
+    <h1>Kindle と PC をつなぐ</h1>
+    <p>PC で切り抜いた画像に Kindle で書き込んで、そのまま PC で貼り付けます。Kindle から PC の画面を見て、クリックしたり書き込んだりもできます。どちらも、PC に下のアプリを入れて使います。</p>
   </div>
 
   <section>
@@ -32,7 +32,7 @@
     <ol>
       <li>ダウンロードした <code>M5PcPen.exe</code> を開きます（インストールは要りません）。「Windows によって PC が保護されました」と出たら「詳細情報」→「実行」</li>
       <li>初めてのときに「Windows セキュリティの重要な警告」が出たら、<b>プライベート ネットワーク</b>にチェックを入れて「アクセスを許可する」</li>
-      <li>画面右下の通知領域にペンの印が出ます。右クリックで、書く画面（モニター）の選択・線を全部消す・線を隠す・終わる</li>
+      <li>画面右下の通知領域にペンの印が出ます。右クリックでメニューが出ます</li>
     </ol>
   </section>
 
@@ -41,8 +41,8 @@
     <p><a class="btn sub" href="pcpen/M5PcPen.swift" download>M5PcPen.swift をダウンロード</a></p>
     <ol>
       <li>ターミナルで <code>swift ~/Downloads/M5PcPen.swift</code> を実行します（初めてのときは Xcode のコマンドラインツールを入れるよう聞かれます。<code>xcode-select --install</code>）</li>
-      <li>メニューバーに ✎ が出ます。書く画面の選択・線を全部消す・線を隠す・終わる</li>
-      <li>Kindle の［映す］を使うときは、システム設定 → プライバシーとセキュリティ → 画面収録 で、ターミナルを許可してください</li>
+      <li>メニューバーに ✎ が出ます。押すとメニューが出ます</li>
+      <li>「PC リモコン」を使うときは、システム設定 → プライバシーとセキュリティ で、<b>画面収録</b>（画面を見る）と<b>アクセシビリティ</b>（クリックする）に、ターミナルを許可してください。切り抜きに書き込むだけなら要りません</li>
     </ol>
     <p class="muted">毎回の起動を速くするなら、<code>swiftc -O M5PcPen.swift -o M5PcPen</code> で作ってから <code>./M5PcPen</code>。</p>
     <details>
@@ -64,71 +64,44 @@ cat &gt; ~/Library/LaunchAgents/m5pcpen.plist &lt;&lt;EOF
 EOF
 launchctl bootout gui/$(id -u)/m5pcpen 2&gt;/dev/null; sleep 2
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/m5pcpen.plist</pre>
-        <p class="muted">ターミナルから動かすときとは別のアプリとして扱われるので、「画面収録」などの許可を、ターミナルではなく <b>M5PcPen</b> にもう一度求められます。新しい版にするときは、ダウンロードフォルダの古い <code>M5PcPen.swift</code> を消してから取り直し、同じものを実行します（許可をやり直すことがあります）。ダウンロードした <code>M5PcPen.swift</code> は、入れた後は消してかまいません。</p>
+        <p class="muted">ターミナルから動かすときとは別のアプリとして扱われるので、「画面収録」「アクセシビリティ」などの許可を、ターミナルではなく <b>M5PcPen</b> にもう一度求められます。新しい版にするときは、ダウンロードフォルダの古い <code>M5PcPen.swift</code> を消してから取り直し、同じものを実行します（許可をやり直すことがあります）。ダウンロードした <code>M5PcPen.swift</code> は、入れた後は消してかまいません。</p>
         <h3>外す（アンインストール）</h3>
         <p>下を貼り付けて実行すると、動いている M5PcPen を終わらせ、自動起動の設定と作ったアプリを消します。</p>
 <pre id="mac-uninstall">launchctl bootout gui/$(id -u)/m5pcpen
 rm -f ~/Library/LaunchAgents/m5pcpen.plist
 rm -rf ~/Library/Application\ Support/M5PcPen</pre>
-        <p class="muted">許可の一覧に残った M5PcPen は、システム設定 → プライバシーとセキュリティ → 画面収録 で選んで「−」で消せます。今だけ止めたいときは、メニューバーの ✎ →「終わる」です（次のログインでまた起動します）。</p>
+        <p class="muted">許可の一覧に残った M5PcPen は、システム設定 → プライバシーとセキュリティ の 画面収録・アクセシビリティ で選んで「−」で消せます。今だけ止めたいときは、メニューバーの ✎ →「終わる」です（次のログインでまた起動します）。</p>
       </div>
     </details>
   </section>
 
   <section>
-    <h2>ブラウザのタブに書く（ブックマークレット）</h2>
-    <p>アプリを入れずに、Chrome や Firefox で開いているタブの上に書けます。Kindle とはネットの中継でつながるので、同じ Wi-Fi でなくても使えます。Chrome なら Bluetooth でもつなげるので、Wi-Fi の無い所でも使えます。</p>
-    <ol>
-      <li>Kindle の「PC に書く」で PC の一覧を出し、「ブラウザのタブに書く（コード ○○○○○○○○）」のコードを下に入れます</li>
-      <li>できたボタンを、ブックマークバーへドラッグします</li>
-      <li>書きたいタブでそのブックマークを押し、Kindle で「ブラウザのタブに書く」を選びます。もう一度押すと線を隠す・出す、右下の × で終わります</li>
-    </ol>
-    <p><b>Bluetooth で（Chrome だけ。Wi-Fi が無くてよい）</b>: Kindle で「Bluetooth でブラウザのタブに書く」を選び、タブの右下の札の［BT］を押して「M5 PC Pen ○○○○」を選びます。Bluetooth だけで使うなら、コードは空のままでもブックマークを作れます。</p>
-    <p><b>Kindle にタブを映す</b>: 札の［映］を押し、ブラウザの「このタブを共有」を許可すると、Kindle の［映す］でこのタブが Kindle に出ます（Bluetooth のときは 15 秒に 1 回、少し粗く）。</p>
-    <p><input id="room" placeholder="Kindle のコード（8 文字）" maxlength="32" style="font:inherit;padding:6px 8px;width:16em">
-      <a class="btn" id="bm" href="#" style="display:none">✎ PC に書く</a></p>
-    <p class="muted">GitHub など、つなぐ先を厳しく決めているサイトでは中継につなげません（右下の札に「つなげません」と出ます。Bluetooth なら動くことがあります）。保存は線だけです（ページの見た目は保存しません）。Firefox は Bluetooth に対応していません。</p>
+    <h2>初めてつなぐとき</h2>
+    <p>Kindle と PC を同じ Wi-Fi につなぎ、Kindle で PC を選ぶと、<b>PC の画面に「許可しますか？」と出ます</b>。画面を見たりマウスを動かしたりできるようになるので、自分の Kindle を今つないだときだけ許可してください。一度許可すれば、次からは自動でつながります。取り消すのは、PC 側のアプリのメニューの「Kindle の許可を全部取り消す」です。</p>
   </section>
 
   <section>
-    <h2>切り抜きに書いて、貼り付ける</h2>
+    <h2>切り抜きに書いて、貼り付ける（手書きノート）</h2>
     <ol>
-      <li>Kindle で「PC に書く」を開いて、PC とつないでおきます</li>
-      <li>PC で画面の一部をクリップボードにコピーします（Windows は <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>、Mac は <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>）。すぐに Kindle に出ます</li>
-      <li>Kindle で書きます。［ペン］を押すと矢印・四角に変わります</li>
-      <li>［コピー］を押すと、書き込んだ画像が PC のクリップボードに入ります。そのまま貼り付けられます</li>
+      <li>初めてのときだけ、Kindle の「手書きノート」で ≡ →「PC とつなぐ」を押し、PC を選びます。Windows と Mac の両方とつないでおけます</li>
+      <li>PC で画面の一部をクリップボードにコピーします（Windows は <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>、Mac は <kbd>Cmd</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>4</kbd>）</li>
+      <li>手書きノートを開くと、その画像が出ます。ほかのページに書いているときは、上の帯に［切り抜き］と出るので、押すと開きます</li>
+      <li>いつもの道具（ペン・蛍光ペン・矢印・四角・スタンプなど）で書き、［コピー］を押すと、書き込んだ画像が PC のクリップボードに入ります。そのまま貼り付けられます</li>
     </ol>
-    <p class="muted">［画面］で、PC の画面に書く方に戻ります。自動で送りたくないときは、PC 側のアプリのメニューで「切り抜き（クリップボードの画像）を自動で Kindle へ」を外します。文字も一緒にコピーされるもの（Excel など）は自動では送りません。Mac で「ペーストを許可」と聞かれたら許可してください。ブラウザのブックマークレットでは使えません。</p>
+    <p class="muted">PC には元の画像があるので、戻ってくる画像は元の大きさ・元の色のままです。自動で送りたくないときは、PC 側のアプリのメニューで「切り抜き（クリップボードの画像）を自動で Kindle へ」を外し、送るときだけ「クリップボードの画像を Kindle へ」を押します。字も一緒に入っているもの（Excel や Word のコピーなど）は、自動では送りません。Kindle には新しい方から 30 枚残り、ほかの端末とは同期しません。Mac が「ペーストを許可しますか」と聞いてきたら許可してください。</p>
   </section>
 
   <section>
-    <h2>Kindle で書く</h2>
+    <h2>PC の画面を見て、クリックする・書く（PC リモコン）</h2>
     <ol>
-      <li>Kindle を PC と同じ Wi-Fi につなぎ、ランチャーで「PC に書く」を開きます</li>
-      <li>見つかった PC を選びます（次からは自動でつながります）</li>
-      <li>画面の枠が PC の画面です。枠に書くと、PC の同じ位置に線が出ます。ペンを浮かせている間は、PC にペンの位置の丸が出ます</li>
+      <li>Kindle で「PC リモコン」を開き、PC を選びます。枠に PC の画面が出ます（変わったら 1 秒ほどで出し直します）</li>
+      <li><b>操作</b>: 指で触るとクリック、長く押すと右クリック、なぞるとスクロール。ペンはマウスと同じで、浮かせると矢印が動き、着けたまま動かすとドラッグ、横のボタンを押しながらなら右クリック</li>
+      <li><b>書く</b>: ［書く］を押すと、PC の画面の上の透明な層に書けます。下のアプリは、マウスでそのまま使えます。［操作］で戻ります</li>
+      <li><b>拡大</b>: ［拡大］で、短い方を Kindle の画面いっぱいに合わせて大きく出します。はみ出した方は、指でなぞって動かします。［全体］で戻ります</li>
     </ol>
-    <p class="muted">上のボタン: 色（黒・赤・青・蛍光）、太さ、消しゴム（ペンのお尻でも消せます）、戻す、全部消す、PC の線を隠す・出す、PC の画面を映す（押すたびに 映さない・白黒・カラー（Colorsoft だけ）。映すと PC の画面を見ながら書けます）、保存（線だけか、線と画面を、PC のダウンロードフォルダに PNG で）、画面の向き。Scribe は横に持つと枠も横長になります。ペンの向き合わせは「手書きノート」のものを使います。ペンの無い Kindle では指で書けます。</p>
+    <p class="muted">≡ に、画面を映す・映さない、線を隠す、線や画面を PC のダウンロードフォルダに保存、向きを変える、があります。つながる Kindle は 1 台だけで、後からつないだ方に替わります。Windows では、管理者として動いているアプリ（タスク マネージャーなど）はクリックできません。</p>
   </section>
 </main>
-<script>
-  // コードを入れると、ブックマークレット（pcpen-bookmarklet.js にコードと中継を入れたもの）を作る
-  const RELAY = "wss://m5-pcpen.ayapanda.workers.dev";
-  let src = null;
-  fetch("pcpen-bookmarklet.js").then((r) => r.text()).then((t) => { src = t; make(); });
-  const room = document.getElementById("room"), bm = document.getElementById("bm");
-  room.value = localStorage.getItem("pcpenRoom") || "";
-  function make() {
-    const code = room.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-    if (!src || (code.length > 0 && code.length < 6)) { bm.style.display = "none"; return; }  // 空なら Bluetooth だけ
-    localStorage.setItem("pcpenRoom", code);
-    bm.href = "javascript:" + encodeURIComponent(src.split("__ROOM__").join(code).split("__RELAY__").join(RELAY));
-    bm.style.display = "";
-  }
-  room.addEventListener("input", make);
-  bm.addEventListener("click", (e) => { e.preventDefault(); alert("このボタンをブックマークバーへドラッグしてください"); });
-</script>
-
 <footer class="site-footer"><div class="inner">
   <span>m5-launcher</span>
   <a href="https://github.com/haoling/m5-launcher">GitHub</a>

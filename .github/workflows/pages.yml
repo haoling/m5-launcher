@@ -203,7 +203,7 @@ jobs:
           name: kindle-micropython
           path: build/kindle
 
-      # PC に書く の Windows 側（.NET Framework 4.8 の .exe。ランナーに入っている dotnet で作れる）
+      # M5PcPen（Kindle と PC）の Windows 側（.NET Framework 4.8 の .exe。ランナーに入っている dotnet で作れる）
       - name: Build M5PcPen.exe
         run: dotnet build -c Release -nologo windows/pcpen/PcPen.csproj
 
