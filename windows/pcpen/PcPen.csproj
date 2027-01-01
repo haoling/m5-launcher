@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    PC に書く（Windows 側）。Kindle Scribe などのペンの動きを Wi-Fi で受け取り、画面の上の透明な層に描く。
+    Kindle とのやりとり（Windows 側）。切り抜きを手書きノートへ渡し、PC リモコンに画面を見せてマウスを動かす。
     Windows 10 / 11 に最初から入っている .NET Framework 4.8 で動くので、インストールは要らない（.exe 1 つ）。
     Linux でも dotnet SDK 8 で作れる: dotnet build -c Release windows/pcpen/PcPen.csproj
   -->
@@ -17,7 +17,7 @@
     <Prefer32Bit>false</Prefer32Bit>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <Product>M5 PC Pen</Product>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />

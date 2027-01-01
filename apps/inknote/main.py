@@ -21,8 +21,9 @@
 # - 画像・PDF への書き込み: <文書>/NNN.bg.jpg があるページは、それを紙の代わりに下に敷く（紙の書き込める所に、縦横比を
 #   保って収め、真ん中に置く）。速い書き換え（A2）で書けるよう、敷いた画像は白黒の点（ディザ）にして出す。
 #   PC からは、受け取り箱の送信ページで「手書きノートで書き込む」にして送るか（<取り込み先>/inknote/<文書>.inkdoc が届き、
-#   起動したときに /sd/notes/<文書>/ へ展開する。web/inkpages.js）、ファイルサーバーの編集ページ
-#   （http://<Kindle>/web/inkedit.html）で作る。編集ページでは、同じ書き込みを PC で見たり直したりできる
+#   起動したときに /sd/notes/<文書>/ へ展開する。web/inkpages.js）か、PC のブラウザ版（ink-web）で作る
+# - PC の切り抜き: PC で画面の一部をクリップボードにコピーすると、ここに開ける。書いて［コピー］を押すと、PC のクリップボードに
+#   戻る（pcclip.py。≡ の「PC とつなぐ」で一度つないだ PC と。この文書だけは同期しない）
 # - ペンの座標と画面の向きは機種で違うので、初めてペンで使うときに「向き合わせ」で 2 か所を触ってもらい、
 #   /sd/config/inknote.json に残す
 #
@@ -38,6 +39,8 @@ import _lcd
 import inkstore
 import kindle
 import inksvg
+import pcclip
+import pclink
 import parts
 import blockrun
 
@@ -70,8 +73,10 @@ WIDTHS = (("細", 1.2), ("中", 2.2), ("太", 4.0))  # 線の太さの名前と�
 ERASER_R = 12.0  # 消しゴムの半径（同じ単位）
 PAPERS = (("lines", "罫線"), ("grid", "方眼"), ("dots", "点"), ("plain", "無地"))
 # 道具（上の帯の「道具」ボタンで選ぶ）。帯に出す短い名前と、パレットの名前
-TOOLS = (("select", "選択", "選択"), ("pen", "ペン", "ペン"), ("line", "直線", "直線"), ("rect", "四角", "四角"), ("circle", "円", "円"),
-         ("ellipse", "楕円", "楕円"), ("poly", "多角", "多角形"), ("stamp", "印", "スタンプ"))
+TOOLS = [t for t in (("select", "選択", "選択"), ("pen", "ペン", "ペン"), ("marker", "蛍光", "蛍光ペン"), ("arrow", "矢印", "矢印"),
+                     ("line", "直線", "直線"), ("rect", "四角", "四角"), ("circle", "円", "円"), ("ellipse", "楕円", "楕円"),
+                     ("poly", "多角", "多角形"), ("stamp", "印", "スタンプ")) if INK2 or t[0] not in ("marker", "arrow")]
+MARKER_K = 8  # 蛍光ペンの太さ（同じ太さのペンの何倍か）
 STAMP_MM = 7.0  # スタンプの大きさ（半分の幅、mm）
 
 
@@ -234,6 +239,11 @@ def list_docs():
     if DEFAULT_DOC in out:
         out.remove(DEFAULT_DOC)
     return [DEFAULT_DOC] + out
+
+
+def synced_docs():
+    """同期する文書。PC の切り抜き（pcclip.py）は、どこへも送らない"""
+    return [d for d in list_docs() if not exists("%s/%s/%s" % (NOTES, d, pcclip.LOCAL))]
 
 
 def page_key(name):
@@ -780,6 +790,8 @@ class Note:
         self.paper = self.conf.get("paper", "lines")
         self.eraser = False
         self.tool = self.conf.get("tool", "pen")
+        self.marker_i = int(self.conf.get("marker", 3)) % len(COLORS)  # 蛍光ペンの色は、ペンの色と別に覚える
+        self.mcol = inksvg.marker_col(COLORS[self.marker_i][1]) if INK2 else 0
         if self.tool not in [t[0] for t in TOOLS]:
             self.tool = "pen"
         self.stamp_i = int(self.conf.get("stamp", 0)) % len(STAMPS)
@@ -803,6 +815,11 @@ class Note:
         self.set_color(self.conf.get("color", 0))
         self.has_bg = False  # いまのページに画像を敷いているか（控えの slot 1 に、敷いた画像と紙の模様がある）
         self.page = None
+        self.local = False  # 同期しない文書（PC の切り抜き）を開いている
+        self.back = None  # 切り抜きを開く前の文書
+        self.copied = None  # 最後に［コピー］した (ページの名前, 線の数)
+        self.copy_t = None  # 「コピー済」を出した時刻
+        self.touched = False  # アプリを開いてから、何か書いた・押した
         self.notices = []  # SVG と同期のことで、画面に出す知らせ
         self.want = False  # もう一度、裏で同期する
         self.tapped = None  # 部品を動かした時刻。少し置いて送る
@@ -826,12 +843,13 @@ class Note:
         self.unsure = False  # 同期できなかったことを、上の帯に出す
         if not self.single:
             f = Files()
-            f.NOTES, f.exists, f.sd_path, f.mkdirs, f.list_docs = NOTES, exists, sd_path, mkdirs, list_docs
+            f.NOTES, f.exists, f.sd_path, f.mkdirs, f.list_docs = NOTES, exists, sd_path, mkdirs, synced_docs
             f.stamp_of, f.same_stamp, f.page_key, f.after = stamp_of, same_stamp, page_key, after
             c = inkstore.Store(self, f)
             if c.on:
                 self.cloud = c
         self.synced = time.time()  # 最後に同期を始めた時刻
+        self.pc = None
         self.undo = []
         path = find_pen()
         self.pen = None
@@ -840,6 +858,8 @@ class Note:
                 self.pen = Pen(path, self.conf)
             except OSError as e:
                 print("inknote: pen open failed", e)
+        if not self.single:
+            self.pc = pcclip.PcClips(pclink.my_name(self.pen is not None))
         self.buttons = []
         self._form = self._prog = None
 
@@ -852,17 +872,20 @@ class Note:
         self.doc = doc
         self.dir = NOTES + "/" + doc
         mkdirs(self.dir)
+        self.local = exists(self.dir + "/" + pcclip.LOCAL)
         _blob_dir[0] = self.dir
         self.xdirty = set()  # SVG にまだ書いていないページの名前
         self.xfresh = set()  # SVG の元の中身（知らない要素も）を捨てて、作り直すページの名前
         self.info = self.load_info()
         remove("%s/%s.xopp" % (self.dir, doc))  # 前の版の保存形式。同じ中身が .ink にある
-        self.import_svgs()
+        if not self.local:
+            self.import_svgs()
         self.pages = self.list_pages() or ["001"]
         at = self.conf.get("at") or {}
         i = at.get(doc, self.conf.get("page", 0) if doc == DEFAULT_DOC else 0)
         self.cur = min(int(i), len(self.pages) - 1)
-        self.conf["doc"] = doc
+        if not self.local:
+            self.conf["doc"] = doc
 
     def list_pages(self):
         """ページの名前（001、002-1 など）の並び。順番は名前で決まる"""
@@ -894,7 +917,7 @@ class Note:
             self.want = True
         self.cur = i
         self.page = Page(self.page_path(i), self.SW, self.SH)
-        if self.page.strokes and not self.single and not exists(self.page.jpg()):
+        if self.page.strokes and not self.single and not self.local and not exists(self.page.jpg()):
             self.page.dirty_jpg = True  # SVG から読み込んだページ（画像がまだ無い）
         self.undo = []
         if not self.single:
@@ -907,6 +930,8 @@ class Note:
 
     def leave_page(self):
         p = self.page
+        if self.local:  # 切り抜きは .ink と .bg.jpg だけ。画像も SVG も作らない
+            return
         if p is not None and p.dirty_jpg and p.strokes and not self.single:
             try:
                 _lcd.save_jpg(sd_path(p.jpg()), 0, self.top, self.SW, self.SH - self.top, 85)
@@ -994,7 +1019,7 @@ class Note:
     def send_page(self):
         """開いたまま、いまのページを SVG に書いて送る"""
         self.tapped = None
-        if self.page.dirty_x and not self.single:
+        if self.page.dirty_x and not self.single and not self.local:
             self.page.dirty_x = False
             self.xdirty.add(self.pages[self.cur])
             self.write_svgs()
@@ -1370,7 +1395,7 @@ class Note:
         bw, gap, by, bh = 76, 6, 8, self.BAR - 18
         self.buttons = []
 
-        def btn(x, label, key, on=False):
+        def btn(x, label, key, on=False, bw=bw):
             fg = WHITE if on else BLACK
             lcd.fillRect(x, by, bw, bh, BLACK)
             if not on:
@@ -1385,15 +1410,26 @@ class Note:
             x += bw + gap
             btn(x, "◀", "prev")
             x += bw + gap
+            new = bool(self.pc and self.pc.offer)
             n = len(self.pages)
             last = self.cur == n - 1
             label = "同期中" if self.checking else "未同期" if self.unsure else "%d / %d" % (self.cur + 1, n)
             self.unsure = False  # 次に帯を描き直すまで
             lcd.setTextColor(BLACK, WHITE)
             lw = bw + 30
-            lcd.drawCenterString(label, x + lw // 2, by + (bh - 24) // 2)
+            if self.local:
+                done = self.copy_t is not None
+                btn(x, "コピー済" if done else "コピー", "copy", done, lw)
+            elif new:
+                btn(x, "切り抜き", "clip", True, lw)
+            else:
+                lcd.drawCenterString(label, x + lw // 2, by + (bh - 24) // 2)
             x += lw + gap
-            btn(x, "＋" if last else "▶", "next")
+            if self.local and last:
+                if new:
+                    btn(x, "次", "clip", True)
+            else:
+                btn(x, "＋" if last else "▶", "next")
         right = [("操作" if self.sel else "≡", "menu", False), ("戻す", "undo", False),
                  ("削除", "delsel", False) if self.sel and not self.sel_locked() else ("消", "eraser", self.eraser),
                  (self.tool_label(), "tools", False)]
@@ -1426,13 +1462,16 @@ class Note:
 
     def bg_rect(self, ow, oh):
         """敷く画像（元の大きさ ow x oh）を置く所 (x, y, w, h)。紙の書き込める所に縦横比を保って収め、真ん中に置く。
-        PC の編集ページ（web/inkedit.js の bgRect）と同じ計算"""
+        PC のブラウザ版（ink-web）と同じ計算"""
         aw, ah = self.SW, self.SH - self.top
         i = {} if self.single else self.info.get(self.pages[self.cur]) or {}
         if i.get("w") and i.get("h"):  # 紙と縦横比の違うページは、線と同じ左上に寄せた枠の中
             m = self.geom().scale(i["w"], i["h"])
             aw, ah = min(aw, i["w"] * m), min(ah, i["h"] * m)
         s = min(aw / ow, ah / oh)
+        c = i.get("clip")
+        if c:  # 小さい切り抜きは、大きくしすぎない
+            s = min(s, pcclip.ZOOM * c["w"] / ow)
         w, h = max(1, int(ow * s + 0.5)), max(1, int(oh * s + 0.5))
         return int(aw - w) // 2, self.top + int(ah - h) // 2, w, h
 
@@ -1474,6 +1513,11 @@ class Note:
             r = ERASER_R / 10 * self.dpmm
         else:
             base = WIDTHS[self.width_i][1] / 10 * self.dpmm
+            c = self.clip_now()
+            if c:  # 大きくして見せている切り抜きでは、PC に戻したときに細くなりすぎないように
+                base *= max(1, self.bg_rect(c["w"], c["h"])[2] / c["w"])
+            if self.marking():
+                return max(2, int(base * MARKER_K * 4))
             r = base * (0.45 + 0.75 * pressure) if pressure is not None else base
         return max(2, int(r * 4))
 
@@ -1572,6 +1616,16 @@ class Note:
         self.color_i = i if INK2 and 0 <= i < len(COLORS) else 0
         self.col = inksvg.pen_col(COLORS[self.color_i][1])
 
+    def set_marker(self, i):
+        self.marker_i = i
+        self.mcol = inksvg.marker_col(COLORS[i][1])
+
+    def marking(self):
+        return self.tool == "marker" and not self.form()
+
+    def line_col(self):
+        return self.mcol if self.marking() else self.col
+
     def tool_label(self):
         if self.form():
             return "ペン"
@@ -1597,6 +1651,16 @@ class Note:
                     ln = math.sqrt((dx) ** 2 + (dy) ** 2)
                     x1, y1 = x0 + ln * math.cos(snap), y0 + ln * math.sin(snap)
             return [[(x0, y0), (x1, y1)]]
+        if tool == "arrow":  # 根元が細く、先へ太くなる、塗った矢印（1 周の輪郭）
+            dx, dy = x1 - x0, y1 - y0
+            d = math.sqrt(dx * dx + dy * dy) or 1
+            w = self.shape_r4() / 4 * 3  # 先の方の、軸の幅の半分
+            hw = min(w * 2.8, d * 0.45)
+            hl = min(hw * 2, d * 0.7)
+            w = min(w, hw * 0.5)
+            ux, uy = dx / d, dy / d
+            return [[(x0 + ux * a - uy * b, y0 + uy * a + ux * b) for a, b in (
+                (0, -w * 0.3), (d - hl * 0.9, -w), (d - hl, -hw), (d, 0), (d - hl, hw), (d - hl * 0.9, w), (0, w * 0.3), (0, -w * 0.3))]]
         if tool == "rect":
             return [[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]]
         if tool == "circle":
@@ -1612,8 +1676,13 @@ class Note:
             return [[(x1 + px * sz, y1 + py * sz) for px, py in line] for line in STAMPS[self.stamp_i][1]]
         return []
 
-    def lines_to_arrays(self, lines):
+    def shape_col(self, tool):
+        return inksvg.solid_col(COLORS[self.color_i][1], "line") if tool == "arrow" else self.col
+
+    def lines_to_arrays(self, lines, tool=None):
         r4 = self.shape_r4()
+        if tool == "arrow":  # 輪郭の線は、角を丸めるだけ
+            r4 = max(2, int(r4 * 0.4))
         out = []
         top, bot = self.top, self.SH - 1
         for line in lines:
@@ -1670,7 +1739,7 @@ class Note:
         sh["t"] = now
         self.undo_preview(sh["box"])
         sh["box"] = self.draw_preview(self.lines_to_arrays(
-            self.shape_lines(sh["tool"], sh["x0"], sh["y0"], sh["x1"], sh["y1"])), self.col)
+            self.shape_lines(sh["tool"], sh["x0"], sh["y0"], sh["x1"], sh["y1"]), sh["tool"]), self.shape_col(sh["tool"]))
 
     def shape_end(self):
         sh, self.shape = self.shape, None
@@ -1685,12 +1754,13 @@ class Note:
         if sh["tool"] != "stamp" and dx * dx + dy * dy < (self.dpmm * 1.5) ** 2:
             self.flush()  # ほとんど動かしていない（触っただけ）なら描かない
             return
-        self.commit_arrays(self.lines_to_arrays(self.shape_lines(sh["tool"], sh["x0"], sh["y0"], sh["x1"], sh["y1"])))
+        self.commit_arrays(self.lines_to_arrays(self.shape_lines(sh["tool"], sh["x0"], sh["y0"], sh["x1"], sh["y1"]), sh["tool"]),
+                           self.shape_col(sh["tool"]))
 
-    def commit_arrays(self, arrays):
+    def commit_arrays(self, arrays, col=None):
         sts = []
         for a in arrays:
-            st = (self.col, a)
+            st = (self.col if col is None else col, a)
             self.draw_st(st, 3)
             self.page.append(st)
             sts.append(st)
@@ -2585,9 +2655,10 @@ class Note:
         lcd = M5.Lcd
         x0, w = 24, self.W - 48
         y0 = self.BAR + 12
-        cw, ch = (w - 24) // len(TOOLS), 72
+        per = (len(TOOLS) + 1) // 2  # 道具は 2 段
+        cw, ch = (w - 24) // per, 72
         form = self.form()  # 部品のあるページでは、太さと色だけ
-        rows_y = [y0 + 44 + (ch + 56) * i for i in ((0, 0, 0, 1) if form else (0, 1, 2, 3))[:4 if INK2 else 3]]
+        rows_y = [y0 + 44 + (ch + 56) * i + (0 if form or not i else ch + 6) for i in ((0, 0, 0, 1) if form else (0, 1, 2, 3))[:4 if INK2 else 3]]
         h = rows_y[-1] + ch + 20 - y0
         sw = (w - 24) // len(STAMPS)
         while True:
@@ -2614,7 +2685,7 @@ class Note:
                 cells.append((cx, cy, cwid - 6, ch, key))
 
             for i, (k, _short, name) in enumerate(() if form else TOOLS):
-                cell(x0 + 12 + i * cw, rows_y[0], cw, name if len(name) <= 3 else name[:3], ("tool", k), k == self.tool)
+                cell(x0 + 12 + i % per * cw, rows_y[0] + i // per * (ch + 6), cw, name, ("tool", k), k == self.tool)
             ww = (w - 24) // 3
             for i, (name, _r) in enumerate(WIDTHS):
                 cell(x0 + 12 + i * ww, rows_y[1], ww, name, ("width", i), i == self.width_i)
@@ -2623,7 +2694,7 @@ class Note:
             if INK2:
                 cc = (w - 24) // len(COLORS)
                 for i, (name, _c) in enumerate(COLORS):
-                    cell(x0 + 12 + i * cc, rows_y[3], cc, name, ("color", i), i == self.color_i)
+                    cell(x0 + 12 + i * cc, rows_y[3], cc, name, ("color", i), i == (self.marker_i if self.marking() else self.color_i))
             lcd.setTextColor(BLACK, WHITE)
             lcd._depth -= 1
             # スタンプの絵は、画面のドットで描く（白黒反転のセルには白で）
@@ -2658,12 +2729,15 @@ class Note:
             elif kind == "width":
                 self.width_i = v
             elif kind == "color":
-                self.set_color(v)
+                if self.marking():
+                    self.set_marker(v)
+                else:
+                    self.set_color(v)
             else:
                 self.stamp_i = v
                 self.tool = "stamp"
                 self.eraser = False
-            self.conf.update(tool=self.tool, width=self.width_i, stamp=self.stamp_i, color=self.color_i)
+            self.conf.update(tool=self.tool, width=self.width_i, stamp=self.stamp_i, color=self.color_i, marker=self.marker_i)
             save_conf(self.conf)
             if kind not in ("width", "color"):
                 break
@@ -2678,6 +2752,7 @@ class Note:
         return None
 
     def press(self, key):
+        self.touched = True
         if key != "undo":
             self.poly_commit()
         if key not in ("delsel", "undo", "menu"):
@@ -2692,10 +2767,14 @@ class Note:
         elif key == "next":
             if self.cur < len(self.pages) - 1:
                 self.open_page(self.cur + 1)
-            elif self.page.strokes:
+            elif self.page.strokes and not self.local:
                 self.pages.append("%03d" % (page_key(self.pages[-1])[0] + 1))
                 self.info[self.pages[-1]] = {"paper": self.page_paper()}
                 self.open_page(len(self.pages) - 1)
+        elif key == "copy":
+            self.clip_copy()
+        elif key == "clip":
+            self.clip_take()
         elif key == "tools":
             self.palette()
         elif key == "eraser":
@@ -2729,17 +2808,19 @@ class Note:
         lcd = M5.Lcd
         paper_name = dict(PAPERS).get(self.page_paper(), "罫線")
         form = self.form()
-        items = ([("paste", "貼り付け")] if self.clip_has() and not form else []) + \
+        items = ([("back", "「%s」に戻る" % {DEFAULT_DOC: "ノート"}.get(self.back, self.back))] if self.local and self.back else []) + \
+            ([("paste", "貼り付け")] if self.clip_has() and not form else []) + \
             ([] if self.single else [("doc", "文書: %s（押すと選ぶ）" % self.doc)]) + \
             ([("sync", "いま同期する")] if self.cloud else []) + \
             [("paper", "このページの紙: %s（押すと変わる）" % paper_name),
                  ("delete", "このページを消す"),
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
+                 ("pc", "PC とつなぐ（切り抜きに書き込む）"),
                  ("help", "PC で見るには"),
                  ("close", "閉じる")]
         if self.single:
-            items = [it for it in items if it[0] not in ("delete", "help")]
-        if form:
+            items = [it for it in items if it[0] not in ("delete", "help", "pc")]
+        if form or self.local:
             items = [it for it in items if it[0] != "paper"]
         x, w, ih = 60, self.W - 120, 84
         y0 = self.BAR + 20
@@ -2762,6 +2843,14 @@ class Note:
             if not (x <= tx < x + w and y0 <= ty < y0 + ih * len(items)):
                 break
             key = items[(ty - y0) // ih][0]
+            if key == "back":
+                self.set_doc(self.back if self.back in list_docs() else DEFAULT_DOC)
+                self.open_page(self.cur)
+                return
+            if key == "pc":
+                self.draw_all()
+                self.pc_pair()
+                return
             if key == "doc":
                 self.draw_all()  # メニューを消してから一覧を出す
                 doc = self.pick_doc()
@@ -2809,13 +2898,157 @@ class Note:
                 self.calibrate()
                 break
             if key == "help":
-                self.message("ページは microSD の notes/%s/ に、001.svg のような SVG と、001.jpg のような画像で残ります。"
-                             "どちらも PC のブラウザで開けます。ファイルサーバーアプリを起動して、PC のブラウザで "
-                             "http://<出ている IP>/web/inkedit.html を開くと、PC でも見たり書き込んだりできます。"
-                             "そこから画像や PDF に書き込む文書も作れます。" % self.doc)
+                self.message("同期を入れていれば、PC のブラウザ版（ink-web）で、同じページを見たり書き込んだりできます。"
+                             "ファイルサーバーアプリでは、notes/%s/ に 001.jpg（画像）と 001.svg があります。" % self.doc
+                             if not self.local else "PC の切り抜きは、この Kindle の中だけにあります（新しい方から %d 枚）。"
+                             "［コピー］を押すと、書き込んだものが PC のクリップボードに入ります。" % pcclip.KEEP)
                 break
             break
         self.draw_all()
+
+    # --- PC の切り抜き（pcclip.py）
+
+    def clip_now(self):
+        """いまのページの切り抜き {"pc", "id", "w", "h"}。切り抜きのページでなければ None"""
+        return (self.info.get(self.pages[self.cur]) or {}).get("clip") if self.local else None
+
+    def pc_step(self):
+        """PC から届いたものを受ける。ペンも指も離れているときに呼ぶ"""
+        for e in self.pc.poll():
+            if e[0] == "offer":
+                # 開いた直後と、切り抜きを［コピー］し終えた（まだ書いていない）ときは、すぐ開く。ほかは帯に出して、押すのを待つ
+                done = self.local and self.page and (not self.page.strokes or self.copied == (self.pages[self.cur], len(self.page.strokes)))
+                if (done or not self.touched) and not (self.sel or self.poly):
+                    self.clip_take()
+                else:
+                    self.bar_now()
+            elif e[0] == "open":
+                self.clip_open(e[1], e[2])
+            elif e[0] == "gone":
+                self.message("その切り抜きは、もう PC に残っていませんでした。")
+                self.draw_all()
+            elif e[0] == "copied":
+                if e[1]:
+                    self.copied = (self.pages[self.cur], len(self.page.strokes))
+                    self.copy_t = time.ticks_ms()
+                    self.bar_now()
+                else:
+                    self.message("PC のクリップボードに入れられませんでした。元の切り抜きが PC に残っていないのかもしれません"
+                                 "（M5PcPen を起動し直すと消えます。PC が覚えておくのは 10 枚までです）。")
+                    self.draw_all()
+        if self.copy_t is not None and time.ticks_diff(time.ticks_ms(), self.copy_t) > 4000:
+            self.copy_t = None
+            self.bar_now()
+
+    def clip_take(self):
+        color = 1 if getattr(_lcd, "is_color", lambda: False)() else 0
+        self.pc.take(self.SW, self.SH - self.top, color)
+        self.bar_now()
+
+    def clip_open(self, c, jpg):
+        """届いた切り抜きを、新しいページにして開く"""
+        d = NOTES + "/" + pcclip.DOC
+        mkdirs(d)
+        if not exists(d + "/" + pcclip.LOCAL):  # 中身より先に置く（同期されないように）
+            with open(d + "/" + pcclip.LOCAL, "w") as f:
+                f.write("1")
+        if not self.local:
+            self.back = self.doc
+        self.set_doc(pcclip.DOC)
+        names = self.list_pages()
+        for n in names[:max(0, len(names) + 1 - pcclip.KEEP)]:
+            self.drop_page(n)
+        names = self.list_pages()
+        name = "%03d" % (page_key(names[-1])[0] + 1 if names else 1)
+        try:
+            with open(self.file(name, "bg.jpg"), "wb") as f:
+                f.write(jpg)
+        except OSError as e:
+            print("inknote: clip", e)
+            self.open_page(self.cur)
+            self.message("切り抜きを保存できませんでした。空きが足りないのかもしれません。")
+            self.draw_all()
+            return
+        self.info[name] = {"clip": {"pc": c[0], "id": c[1], "w": c[2], "h": c[3]}}
+        self.save_info()
+        self.pages = names + [name]
+        self.copy_t = None
+        self.eraser = False
+        self.open_page(len(self.pages) - 1)
+
+    def clip_copy(self):
+        c = self.clip_now()
+        if not c:
+            return
+        if not self.pc.copy(c, self.page.strokes, self.bg_rect(c["w"], c["h"])):
+            self.message("PC「%s」とつながっていません。同じ Wi-Fi にあるか、M5PcPen が動いているか、確かめてください。" % c["pc"])
+            self.draw_all()
+
+    def pc_pair(self):
+        """≡ の「PC とつなぐ」"""
+        lcd = M5.Lcd
+        x, w, ih = 60, self.W - 120, 84
+        y0 = self.BAR + 20
+        n = [0]
+
+        def show(title, rows, can):
+            n[0] = can
+            h = ih * (len(rows) + 2)
+            lcd.startWrite()
+            lcd.fillRect(x - 4, y0 - 4, w + 8, ih * 8 + 8, WHITE)
+            lcd.fillRect(x - 4, y0 - 4, w + 8, h + 8, BLACK)
+            lcd.fillRect(x, y0, w, h, WHITE)
+            lcd.setFont(lcd.FONTS.EFontJA24)
+            lcd.setTextColor(BLACK, WHITE)
+            for i, t in enumerate([title] + rows + ["やめる"]):
+                if i == 1 or can and i or i == len(rows) + 1:
+                    lcd.fillRect(x + 12, y0 + i * ih, w - 24, 2, BLACK)
+                lcd.drawString(t, x + 24, y0 + i * ih + (ih - 24) // 2)
+            self.pair_rows = len(rows)
+            lcd.endWrite()
+
+        def tap():
+            t = self.tap_now(100)
+            if t is None:
+                return None
+            i = (t[1] - y0) // ih - 1
+            inside = x <= t[0] < x + w
+            if inside and 0 <= i < n[0]:
+                return i
+            return -1 if not inside or i < -1 or i >= self.pair_rows else None
+
+        pc = self.pc.pair(tap, show)
+        self.draw_all()
+        if pc:
+            self.message("「%s」とつながりました。PC で画面の一部をクリップボードにコピーすると、ここに開けます"
+                         "（Windows は Win+Shift+S、Mac は Cmd+Ctrl+Shift+4）。" % pc)
+            self.draw_all()
+            self.touched = False
+
+    def tap_now(self, ms):
+        """ms だけ待って、触って離した所（論理座標）。触っていなければ None"""
+        t0 = time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), t0) < ms:
+            M5.update()
+            if M5.Touch.getCount() > 0:
+                x, y = M5.Touch.getX(), M5.Touch.getY()
+                while M5.Touch.getCount() > 0:
+                    M5.update()
+                    time.sleep_ms(20)
+                return x, y
+            if self.pen:
+                r = self.pen.read(10)
+                while r is not None:
+                    if r and self.pen.touch:
+                        p = _lcd.view_xy(*self.pen.fb())
+                        while self.pen.touch:
+                            self.pen.read(50)
+                        if p:
+                            return int(p[0] / self.S), int(p[1] / self.S)
+                    r = self.pen.read(0)
+            else:
+                time.sleep_ms(10)
+        return None
 
     def pick_doc(self):
         """文書の一覧を出して選んでもらう。選んだ名前か NEW_DOC か None（やめた）"""
@@ -2880,6 +3113,12 @@ class Note:
 
     def delete_page(self):
         p = self.page
+        if self.local and len(self.pages) == 1:
+            self.drop_page(self.pages[0])
+            self.page = None
+            self.set_doc(self.back if self.back in list_docs() else DEFAULT_DOC)
+            self.open_page(self.cur)
+            return
         self.want = True
         p.strokes = []
         p.rewrite()
@@ -2996,7 +3235,7 @@ class Note:
         stroke = None  # 書いている線: [色, array, 消しゴムか, 消した線]
         last_touch = raw_touch = False
         near_at = time.ticks_ms() - 1000  # ペンが近くにあった時刻
-        step_at = time.ticks_ms()
+        step_at = pc_at = time.ticks_ms()
         while True:
             if pen:
                 got = False
@@ -3017,6 +3256,10 @@ class Note:
                 if self.checked and not (pen and pen.near) and not M5.Touch.getCount() and \
                         not (self.sel or self.poly or self.shape or self.drag):
                     self.check_take()
+            if self.pc and not (pen and pen.near) and not M5.Touch.getCount() and not (self.shape or self.drag) and \
+                    time.ticks_diff(time.ticks_ms(), pc_at) > 100:
+                pc_at = time.ticks_ms()
+                self.pc_step()
             if self.tapped is not None and self.cloud and self.checking is None and not (pen and pen.near) and \
                     time.ticks_diff(time.ticks_ms(), self.tapped) > 2500:
                 self.send_page()
@@ -3086,7 +3329,7 @@ class Note:
         if stroke is None:
             if er:
                 self.sel_clear()
-            if not er and self.tool != "pen":
+            if not er and self.tool not in ("pen", "marker"):
                 stroke = ["shape"]
                 self.shape_begin(x, max(y, self.top))
                 return stroke
@@ -3107,13 +3350,16 @@ class Note:
             pts.extend((x, y, r4))
             return
         n = len(pts)
+        col = self.line_col()
+        if n and col == self.mcol:
+            r4 = pts[2]  # 蛍光ペンは、書き始めの太さのまま（SVG でも 1 本の線は 1 つの太さ）
         if n:
             dx, dy = x - pts[n - 3], y - pts[n - 2]
             if dx * dx + dy * dy < 4:  # 1 ドット程度しか動いていなければ足さない（点が増えすぎないように）
                 return
-            self.draw_st((self.col, array("h", [pts[n - 3], pts[n - 2], pts[n - 1], x, y, r4])), 4)
+            self.draw_st((col, array("h", [pts[n - 3], pts[n - 2], pts[n - 1], x, y, r4])), 4)
         else:
-            self.draw_st((self.col, array("h", [x, y, r4])), 4)
+            self.draw_st((col, array("h", [x, y, r4])), 4)
         pts.extend((x, y, r4))
 
     def end_stroke(self, stroke):
@@ -3129,8 +3375,9 @@ class Note:
         if stroke[2]:
             self.finish_erase(stroke[3])
             return
+        self.touched = True
         if len(stroke[1]) >= 3:
-            st = (self.col, stroke[1])
+            st = (self.line_col(), stroke[1])
             form = self.form()
             self.page.append(st)
             if form:
@@ -3153,7 +3400,7 @@ class Note:
         stroke = [1 if self.eraser else 0, array("h"), self.eraser, {}]
         if self.eraser:
             self.sel_clear()
-        if not self.eraser and self.tool != "pen":
+        if not self.eraser and self.tool not in ("pen", "marker"):
             stroke = ["shape"]
             self.shape_begin(int(x * self.S), max(self.top, int(y * self.S)))
         while M5.Touch.getCount() > 0:
@@ -3322,6 +3569,8 @@ def main():
         finally:
             if note.pen:
                 note.pen.close()
+            if note.pc:
+                note.pc.close()
 
 
 main()

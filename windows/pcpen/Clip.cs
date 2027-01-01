@@ -8,21 +8,25 @@ using System.Windows.Forms;
 
 namespace M5PcPen
 {
-    // 切り抜き（クリップボードにコピーされた画像）と、Kindle がその上に書いた線。
-    // 線は覚えておくだけで、［コピー］か［保存］のときに元の大きさの絵に描く。どれも画面側（UI のスレッド）から使う
+    // 手書きノートが［コピー］で送ってくる線。切り抜きのドット（左上が 0）で持つ
+    internal sealed class ClipItem
+    {
+        public Color Color;
+        public bool Fill, Multiply; // 塗りつぶし・下の字が見えるように重ねる（蛍光ペン）
+        public readonly List<PointF> Pts = new List<PointF>();
+        public readonly List<float> R = new List<float>(); // 半径
+    }
+
+    // 切り抜き（クリップボードにコピーされた画像）。線は Kindle が持っていて、［コピー］のたびに全部送ってくる。どれも画面側（UI のスレッド）から使う
     internal sealed class Clip : IDisposable
     {
         static long _lastId;
-        readonly List<Stroke> _order = new List<Stroke>();
-        readonly Dictionary<int, Stroke> _byId = new Dictionary<int, Stroke>();
-        Stroke _drawing;
-
         public readonly long Id;
-        public readonly Bitmap Img; // 無ければ null（アプリを起動し直した後に、Kindle だけが覚えている切り抜き）
+        public readonly Bitmap Img;
         public readonly ulong Hash;
         public readonly DateTime Time = DateTime.UtcNow;
         public bool Opened; // Kindle が開いた
-        public float Scale = 1; // 線の太さの倍率（Kindle が決める）
+        public readonly List<ClipItem> Items = new List<ClipItem>(); // 受け取っている途中の線
 
         public Clip(Bitmap img)
         {
@@ -33,48 +37,72 @@ namespace M5PcPen
             Hash = ClipboardImage.HashOf(img);
         }
 
-        public Clip(long id) { Id = id; }
-
-        public void Reset()
+        // 元の大きさの絵に線を載せる
+        public Bitmap Render()
         {
-            _order.Clear();
-            _byId.Clear();
-            _drawing = null;
-        }
-
-        public void Begin(int id, int color, int width)
-        {
-            if (_byId.TryGetValue(id, out var old)) _order.Remove(old);
-            _drawing = new Stroke { Id = id, Color = Math.Max(0, Math.Min(3, color)), Width = Math.Max(0, Math.Min(2, width)) };
-            _byId[id] = _drawing;
-            _order.Add(_drawing);
-        }
-
-        public void Add(float x, float y, float p)
-        {
-            if (_drawing == null) return;
-            _drawing.Pts.Add(new PointF(x, y));
-            _drawing.Pr.Add(p);
-        }
-
-        public void SetHidden(IEnumerable<int> ids, bool hidden)
-        {
-            foreach (int id in ids)
-                if (_byId.TryGetValue(id, out var s)) s.Hidden = hidden;
-        }
-
-        // 元の大きさの絵に線を載せる（withImage が false なら線だけで、背景は透明）
-        public Bitmap Render(bool withImage)
-        {
-            var bmp = new Bitmap(Img.Width, Img.Height, PixelFormat.Format32bppArgb);
+            var bmp = new Bitmap(Img.Width, Img.Height, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(bmp))
             {
-                if (withImage) g.DrawImage(Img, new Rectangle(0, 0, bmp.Width, bmp.Height), 0, 0, Img.Width, Img.Height, GraphicsUnit.Pixel);
+                g.DrawImage(Img, new Rectangle(0, 0, bmp.Width, bmp.Height), 0, 0, Img.Width, Img.Height, GraphicsUnit.Pixel);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                foreach (var s in _order)
-                    if (!s.Hidden) Canvas.DrawStroke(g, s, bmp.Size, Scale);
+                foreach (var it in Items)
+                {
+                    if (it.Pts.Count == 0) continue;
+                    if (it.Color.A == 255 && !it.Multiply) { Draw(g, it, it.Color); continue; }
+                    // 透けるものは、重なった所が濃くならないよう、別の絵に描いてから重ねる
+                    using (var over = new Bitmap(bmp.Width, bmp.Height, PixelFormat.Format32bppArgb))
+                    {
+                        using (var og = Graphics.FromImage(over))
+                        {
+                            og.SmoothingMode = SmoothingMode.AntiAlias;
+                            Draw(og, it, Color.FromArgb(255, it.Color));
+                        }
+                        Blend(bmp, over, it.Color.A, it.Multiply);
+                    }
+                }
             }
             return bmp;
+        }
+
+        static void Draw(Graphics g, ClipItem it, Color c)
+        {
+            using (var b = new SolidBrush(c))
+            {
+                if (it.Fill && it.Pts.Count > 2) g.FillPolygon(b, it.Pts.ToArray());
+                for (int i = 0; i < it.Pts.Count; i++)
+                {
+                    float r = Math.Max(0.25f, it.R[i]);
+                    g.FillEllipse(b, it.Pts[i].X - r, it.Pts[i].Y - r, 2 * r, 2 * r);
+                    if (i == 0) continue;
+                    using (var p = new Pen(c, Math.Max(0.5f, it.R[i - 1] + it.R[i])) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        g.DrawLine(p, it.Pts[i - 1], it.Pts[i]);
+                }
+            }
+        }
+
+        static unsafe void Blend(Bitmap dst, Bitmap src, int alpha, bool multiply)
+        {
+            var all = new Rectangle(0, 0, dst.Width, dst.Height);
+            var d = dst.LockBits(all, ImageLockMode.ReadWrite, PixelFormat.Format24bppRgb);
+            var s = src.LockBits(all, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int y = 0; y < all.Height; y++)
+                {
+                    byte* dp = (byte*)d.Scan0 + y * d.Stride, sp = (byte*)s.Scan0 + y * s.Stride;
+                    for (int x = 0; x < all.Width; x++, dp += 3, sp += 4)
+                    {
+                        int a = sp[3] * alpha;
+                        if (a == 0) continue;
+                        for (int k = 0; k < 3; k++)
+                        {
+                            int to = multiply ? dp[k] * sp[k] / 255 : sp[k];
+                            dp[k] = (byte)(dp[k] + (to - dp[k]) * a / 65025);
+                        }
+                    }
+                }
+            }
+            finally { dst.UnlockBits(d); src.UnlockBits(s); }
         }
 
         public void Dispose() => Img?.Dispose();

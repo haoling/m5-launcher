@@ -1,4 +1,6 @@
-// PC に書く（Mac 側）。Kindle Scribe などのペンの動きを Wi-Fi で受け取り、画面の上の透明な層に描く。
+// Kindle とのやりとり（Mac 側）。
+//  - 手書きノートへ: クリップボードにコピーされた画像を送り、書き込んだものをクリップボードに戻す
+//  - PC リモコンへ: 画面を見せ、マウスを動かし、書いた線を画面の上の透明な層に描く
 // Windows 版（windows/pcpen）と同じやりとり（windows/pcpen/README.md の「やりとり」）。
 //
 //   swift M5PcPen.swift            # そのまま動かす（初回は Xcode のコマンドラインツールが要る: xcode-select --install）
@@ -6,7 +8,9 @@
 //
 // - メニューバーにペンの印が出る。書く画面の選択・線を全部消す・線を見せる/隠す・終わる
 // - 層はマウスを素通りさせる。画面収録（スクリーンショット）には写らないようにしてある（Kindle に映す画面に線が入らないように）
-// - Kindle で［映す］を使うには、ターミナル（か M5PcPen）に「画面収録」の許可が要る（システム設定 → プライバシーとセキュリティ）
+// - 初めてつなぐ Kindle は、許可するかを聞く（画面を見る・マウスを動かせるようになるので）
+// - Kindle に画面を映すには「画面収録」、Kindle からクリックするには「アクセシビリティ」の許可が、ターミナル（か M5PcPen）に要る
+//   （システム設定 → プライバシーとセキュリティ）
 // - 画面の一部をクリップボードにコピーする（Cmd+Ctrl+Shift+4）と、その絵が Kindle に出る。Kindle で書いて［コピー］を押すと、
 //   線を載せた絵がクリップボードに入る。macOS が「ペーストを許可しますか」と聞いてきたら許可する
 import AppKit
@@ -71,9 +75,8 @@ final class Ink {
     }
 
     // size（ドットでもポイントでもよい）の大きさの、左上が原点の座標で描く
-    // 太さは画面の高さから決める。切り抜きでは Kindle が決めた倍率（lineScale）にする
-    func draw(in ctx: CGContext, size: CGSize, lineScale: CGFloat? = nil) {
-        let scale = lineScale ?? size.height / 1080
+    func draw(in ctx: CGContext, size: CGSize) {
+        let scale = size.height / 1080
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         for s in order where !s.hidden {
@@ -115,14 +118,48 @@ final class Ink {
 
 // MARK: - 切り抜き（クリップボードの画像）
 
+// 手書きノートが［コピー］で送ってくる線。切り抜きのドット（左上が 0）で持つ
+struct ClipItem {
+    let color: CGColor  // 透けない色
+    let alpha: CGFloat
+    let fill: Bool, multiply: Bool  // 塗りつぶし・下の字が見えるように重ねる（蛍光ペン）
+    var pts: [CGPoint] = []
+    var r: [CGFloat] = []  // 半径
+
+    func draw(in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.setAlpha(alpha)
+        if multiply { ctx.setBlendMode(.multiply) }
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)  // 重なった所が濃くならないよう、まとめてから重ねる
+        ctx.setFillColor(color)
+        ctx.setStrokeColor(color)
+        ctx.setLineCap(.round)
+        if fill, pts.count > 2 {
+            ctx.addLines(between: pts)
+            ctx.closePath()
+            ctx.fillPath()
+        }
+        for i in pts.indices {
+            let w = max(0.25, r[i])
+            ctx.fillEllipse(in: CGRect(x: pts[i].x - w, y: pts[i].y - w, width: 2 * w, height: 2 * w))
+            if i == 0 { continue }
+            ctx.setLineWidth(max(0.5, r[i - 1] + r[i]))
+            ctx.move(to: pts[i - 1])
+            ctx.addLine(to: pts[i])
+            ctx.strokePath()
+        }
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+}
+
 final class Clip {
     static var lastId = 0
     let id: Int
-    let img: CGImage?  // 無ければ nil（アプリを起動し直した後に、Kindle だけが覚えている切り抜き）
-    let ink = Ink()
+    let img: CGImage
     let time = Date()
     var opened = false
-    var scale: CGFloat = 1
+    var items: [ClipItem] = []  // 受け取っている途中の線（Kindle が持っていて、［コピー］のたびに全部送ってくる）
 
     init(_ img: CGImage) {
         // 起動し直しても番号が重ならないように、時刻から作る
@@ -131,28 +168,21 @@ final class Clip {
         self.img = img
     }
 
-    init(missing id: Int) {
-        self.id = id
-        img = nil
-    }
-
-    // 元の大きさの絵に線を載せる（withImage が false なら線だけで、背景は透明）
-    func render(withImage: Bool) -> CGImage? {
-        guard let img = img else { return nil }
+    // 元の大きさの絵に線を載せる
+    func render() -> CGImage? {
         let size = CGSize(width: img.width, height: img.height)
         guard let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        if withImage { ctx.draw(img, in: CGRect(origin: .zero, size: size)) }
+        ctx.draw(img, in: CGRect(origin: .zero, size: size))
         ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)  // 左上を原点に
-        ink.draw(in: ctx, size: size, lineScale: scale)
+        for it in items { it.draw(in: ctx) }
         return ctx.makeImage()
     }
 
     // w x h の JPEG（白黒か、カラー）
     func jpeg(w: Int, h: Int, color: Bool) -> Data? {
-        guard let img = img else { return nil }
         let w = max(1, min(4096, w)), h = max(1, min(4096, h))
         let cs = color ? CGColorSpace(name: CGColorSpace.sRGB)! : CGColorSpaceCreateDeviceGray()
         let info = color ? CGImageAlphaInfo.noneSkipLast.rawValue : CGImageAlphaInfo.none.rawValue
@@ -281,15 +311,46 @@ final class Capture {
 
 // MARK: - Kindle とのやりとり
 
+// つながっている Kindle 1 台
+final class Client {
+    let conn: NWConnection
+    var buf = Data()
+    var name = "Kindle", key = ""
+    var note = false  // 役: 手書きノート（切り抜きのやりとり）なら true、リモコンなら false
+    var allowed = false  // この Mac の人が許可した Kindle
+    var last = Date()  // 最後に何か届いた時刻
+    var work: Clip?  // 手書きノートから送られている途中の線（メインのスレッドだけが使う）
+    init(_ c: NWConnection) { conn = c }
+
+    func send(_ line: String) { conn.send(content: Data((line + "\n").utf8), completion: .contentProcessed { _ in }) }
+
+    // 絵を送る。番号は切り抜きのとき（画面の絵と見分けられるように）
+    func sendImage(_ jpg: Data, id: Int? = nil) {
+        var d = Data((id.map { "I \(jpg.count) \($0)\n" } ?? "I \(jpg.count)\n").utf8)
+        d.append(jpg)
+        conn.send(content: d, completion: .contentProcessed { _ in })
+    }
+
+    // 断って切る（行が届いてから切る）
+    func refuse(_ line: String) {
+        conn.send(content: Data((line + "\n").utf8), completion: .contentProcessed { [conn] _ in conn.cancel() })
+    }
+}
+
+// Kindle は鍵と役を名乗る。許可した鍵でなければ、ほかの行は受け取らない（画面を見る・マウスを動かせるので）。
+// リモコン（役 screen）は 1 台だけで、後から来た方に替わる。手書きノート（役 note）は何台でもよい
 final class Server {
-    var onLine: ((String) -> Void)?  // メインのスレッドで呼ぶ
-    var onConnect: ((String?) -> Void)?
+    var onLine: ((Client, String) -> Void)?  // ここから 4 つはメインのスレッドで呼ぶ
+    var onChange: (() -> Void)?  // つながった・切れた
+    var onReady: ((Client) -> Void)?  // 使えるようになった
+    var onAsk: ((Client) -> Void)?  // 初めての鍵
+    var keys: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "keys") ?? [])  // q の中だけで使う
     var screenW = 1920, screenH = 1080
     var name = Host.current().localizedName ?? "Mac"
     var grab: ((Int, Int, Bool, Bool) -> Data?)?  // 裏のスレッドで呼ぶ
     private var listener: NWListener?
-    private var conn: NWConnection?
-    private var buf = Data()
+    private var clients: [Client] = []
+    private var screen: Client?
     private let q = DispatchQueue(label: "m5pcpen.net")
     private var beaconTimer: DispatchSourceTimer?
     private var beaconFd: Int32 = -1
@@ -302,76 +363,119 @@ final class Server {
         startBeacon()
     }
 
-    private func accept(_ c: NWConnection) {
-        conn?.cancel()
-        conn = c
-        buf = Data()
-        c.stateUpdateHandler = { [weak self] st in
+    private func accept(_ nc: NWConnection) {
+        let c = Client(nc)
+        clients.append(c)
+        nc.stateUpdateHandler = { [weak self] st in
             switch st {
-            case .failed, .cancelled:
-                if self?.conn === c {
-                    self?.conn = nil
-                    DispatchQueue.main.async { self?.onConnect?(nil) }
-                }
+            case .failed, .cancelled: self?.gone(c)
             default: break
             }
         }
-        c.start(queue: q)
-        sendScreen()
+        nc.start(queue: q)
         receive(c)
     }
 
-    private func receive(_ c: NWConnection) {
-        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
-            guard let self = self, self.conn === c else { return }
+    private func gone(_ c: Client) {
+        c.conn.stateUpdateHandler = nil  // c と conn が互いを持ち続けないように
+        clients.removeAll { $0 === c }
+        if screen === c { screen = nil }
+        changed()
+    }
+
+    private func receive(_ c: Client) {
+        c.conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
+            guard let self = self else { return }
             if let d = data, !d.isEmpty {
-                self.buf.append(d)
-                while let i = self.buf.firstIndex(of: 10) {
-                    let lineData = self.buf.subdata(in: self.buf.startIndex..<i)
-                    self.buf.removeSubrange(self.buf.startIndex...i)
+                c.last = Date()
+                c.buf.append(d)
+                while let i = c.buf.firstIndex(of: 10) {
+                    let lineData = c.buf.subdata(in: c.buf.startIndex..<i)
+                    c.buf.removeSubrange(c.buf.startIndex...i)
                     guard let line = String(data: lineData, encoding: .utf8) else { continue }
-                    self.handle(line)
+                    self.handle(c, line)
                 }
             }
             if done || err != nil {
-                c.cancel()
+                c.conn.cancel()
                 return
             }
             self.receive(c)
         }
     }
 
-    private func handle(_ line: String) {
+    private func handle(_ c: Client, _ line: String) {
         if line.hasPrefix("H ") {
-            let peer = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            DispatchQueue.main.async { self.onConnect?(peer) }
+            // 名前は許可を聞く画面に出るので、長いものや改行を入れない
+            c.name = String(line.dropFirst(2).filter { !$0.isNewline }.prefix(40))
+        } else if line.hasPrefix("A ") {
+            let a = line.split(separator: " ")
+            guard a.count >= 3, a[1].count >= 16, c.key.isEmpty else { return }
+            c.key = String(a[1])
+            c.note = a[2] == "note"
+            if keys.contains(c.key) { ready(c) } else { DispatchQueue.main.async { self.onAsk?(c) } }
+        } else if !c.allowed {
+            return  // 許可されるまでは何も受け取らない
         } else if line.hasPrefix("G ") {
             let a = line.split(separator: " ").map(String.init)
-            guard a.count >= 3, let w = Int(a[1]), let h = Int(a[2]) else { return }
+            guard c === screen, a.count >= 3, let w = Int(a[1]), let h = Int(a[2]) else { return }
             let force = a.count > 3 && a[3] == "1"
             let color = a.count > 4 && a[4] == "1"
-            if let jpg = grab?(w, h, force, color) {
-                var d = Data("I \(jpg.count)\n".utf8)
-                d.append(jpg)
-                conn?.send(content: d, completion: .contentProcessed { _ in })
-            }
+            if let jpg = grab?(w, h, force, color) { c.sendImage(jpg) }
         } else if !line.isEmpty && line != "N" {
-            DispatchQueue.main.async { self.onLine?(line) }
+            DispatchQueue.main.async { self.onLine?(c, line) }
         }
     }
 
-    func send(_ line: String) {
-        q.async { self.conn?.send(content: Data((line + "\n").utf8), completion: .contentProcessed { _ in }) }
+    private func ready(_ c: Client) {
+        guard clients.contains(where: { $0 === c }) else { return }  // 聞いている間に切れた（次につなぐときは聞かない）
+        c.allowed = true
+        if !c.note {
+            if let old = screen, old !== c { old.refuse("A 2") }
+            screen = c
+        }
+        c.send("A 1")
+        if !c.note { c.send("S \(screenW) \(screenH) \(name)") }
+        changed()
+        DispatchQueue.main.async { self.onReady?(c) }
     }
 
-    // 切り抜きの絵（番号つき。画面の絵と見分けられるように）
-    func sendClip(_ id: Int, _ jpg: Data) {
-        var d = Data("I \(jpg.count) \(id)\n".utf8)
-        d.append(jpg)
-        q.async { self.conn?.send(content: d, completion: .contentProcessed { _ in }) }
+    // 許可を聞いた答え
+    func answer(_ c: Client, _ ok: Bool) {
+        q.async {
+            if !ok { c.refuse("A 0"); return }
+            self.keys.insert(c.key)
+            UserDefaults.standard.set(Array(self.keys), forKey: "keys")
+            self.ready(c)
+        }
     }
 
-    var connected: Bool { conn != nil }
+    func forget() {
+        q.async {
+            self.keys = []
+            UserDefaults.standard.removeObject(forKey: "keys")
+            for c in self.clients { c.allowed = false; c.conn.cancel() }
+        }
+    }
+
+    // リモコンの相手に送る
+    func send(_ line: String) { q.async { self.screen?.send(line) } }
+
+    // 手書きノートを開いている Kindle 全部に送る
+    func sendNotes(_ line: String) { q.async { for c in self.clients where c.note && c.allowed { c.send(line) } } }
+
+    // いまの様子（メインのスレッドで使う写し。q を待つと、画面を撮っている間に互いを待って止まる）
+    private(set) var hasScreen = false
+    private(set) var peers: [String] = []
+
+    private func changed() {
+        let s = screen != nil, p = clients.filter { $0.allowed }.map { $0.name }
+        DispatchQueue.main.async {
+            self.hasScreen = s
+            self.peers = p
+            self.onChange?()
+        }
+    }
 
     func sendScreen() { send("S \(screenW) \(screenH) \(name)") }
 
@@ -382,7 +486,12 @@ final class Server {
         setsockopt(beaconFd, SOL_SOCKET, SO_BROADCAST, &on, socklen_t(MemoryLayout<Int32>.size))
         let t = DispatchSource.makeTimerSource(queue: q)
         t.schedule(deadline: .now(), repeating: 1)
-        t.setEventHandler { [weak self] in self?.beacon() }
+        t.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.beacon()
+            // Kindle は 3 秒ごとに何か送る。15 秒来なければ切れたとみなす
+            for c in self.clients where Date().timeIntervalSince(c.last) > 15 { c.conn.cancel() }
+        }
         t.resume()
         beaconTimer = t
     }
@@ -439,12 +548,13 @@ final class App: NSObject, NSApplicationDelegate {
     var kindleShown = true
     var color = 0
     var redrawPending = false
-    // 切り抜き: nextClip は最後にコピーされたもの（Kindle がまだ開いていないこともある）、clip は Kindle が書いているもの（nil なら画面に書いている）
-    var nextClip: Clip?
-    var clip: Clip?
+    var clips: [Clip] = []  // 切り抜き（古い順。新しい方から 10 枚だけ覚えておく）
     var autoItem: NSMenuItem!
     var pbCount = NSPasteboard.general.changeCount  // ここまでは見た（起動する前のものは送らない）
     var pbTimer: Timer?
+    var asking = false
+    var leftDown: CGPoint?  // 左のボタンを押している所
+    var lastClick: (Date, CGPoint, Int64) = (.distantPast, .zero, 0)  // 続けて押したら、ダブルクリックにする
 
     var screen: NSScreen {
         let all = NSScreen.screens
@@ -478,6 +588,10 @@ final class App: NSObject, NSApplicationDelegate {
         autoItem.target = self
         menu.addItem(autoItem)
         menu.addItem(.separator())
+        let forget = NSMenuItem(title: "Kindle の許可を全部取り消す", action: #selector(forgetAll), keyEquivalent: "")
+        forget.target = self
+        menu.addItem(forget)
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: "終わる", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
         menu.delegate = self
@@ -486,12 +600,23 @@ final class App: NSObject, NSApplicationDelegate {
         useScreen()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil,
                                                queue: .main) { [weak self] _ in self?.useScreen() }
-        server.onLine = { [weak self] l in self?.apply(l) }
-        server.onConnect = { [weak self] peer in
-            self?.statusLine.title = peer.map { "\($0) とつながっています" } ?? "Kindle を待っています"
-            self?.status.button?.title = peer == nil ? "✎" : "✎●"
-            if peer != nil { self?.offerClip() }  // つながる前に切り抜いていたら出す
-            if peer == nil { self?.overlay.view.cursor = nil; self?.redraw() }
+        server.onLine = { [weak self] c, l in
+            if c.note { self?.applyNote(c, l) } else { self?.apply(l) }
+        }
+        // 窓を出している間もほかの行を受け取れるように、メインの列（DispatchQueue.main）の外で出す
+        server.onAsk = { [weak self] c in _ = Timer.scheduledTimer(withTimeInterval: 0, repeats: false) { _ in self?.ask(c) } }
+        server.onReady = { [weak self] c in if c.note { self?.offerClip(c) } }  // つながる前に切り抜いていたら出す
+        server.onChange = { [weak self] in
+            guard let self = self else { return }
+            let p = self.server.peers
+            self.statusLine.title = p.isEmpty ? "Kindle を待っています" : p.joined(separator: "・") + " とつながっています"
+            self.status.button?.title = p.isEmpty ? "✎" : "✎●"
+            if !self.server.hasScreen {
+                self.overlay.view.cursor = nil
+                if let at = self.leftDown { self.post(.leftMouseUp, at) }  // 押したまま切れた
+                self.leftDown = nil
+                self.redraw()
+            }
         }
         server.grab = { [weak self] w, h, force, color in
             guard let self = self else { return nil }
@@ -505,7 +630,7 @@ final class App: NSObject, NSApplicationDelegate {
             a.messageText = "Kindle を待つ口（TCP \(tcpPort) 番）を開けませんでした: \(error)"
             a.runModal()
         }
-        print("PC に書く: Kindle で「PC に書く」を開くと、この Mac（\(server.name)）が出ます。終わるときは Ctrl+C か、メニューバーの ✎ から")
+        print("Kindle の「PC リモコン」か「手書きノート」から、この Mac（\(server.name)）につなげます。終わるときは Ctrl+C か、メニューバーの ✎ から")
     }
 
     // screencapture -D の番号（1 から、NSScreen.screens の順）
@@ -543,7 +668,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     @objc func clearAll() {
         // 線は Kindle が持っているので、Kindle に消してもらう（Kindle で戻せる）
-        if server.connected { server.send("C") } else { ink.reset(); redraw() }
+        if server.hasScreen { server.send("C") } else { ink.reset(); redraw() }
     }
 
     @objc func pickScreen(_ item: NSMenuItem) {
@@ -577,36 +702,126 @@ final class App: NSObject, NSApplicationDelegate {
         let pb = NSPasteboard.general
         guard let data = pb.data(forType: .png) ?? pb.data(forType: .tiff),
               let img = NSBitmapImageRep(data: data)?.cgImage else { return false }
-        nextClip = Clip(img)
-        offerClip()
+        let c = Clip(img)
+        clips = Array((clips + [c]).suffix(10))
+        server.sendNotes("Q \(c.id) \(img.width) \(img.height)")
         return true
     }
 
-    func offerClip() {
+    func offerClip(_ to: Client) {
         // Kindle が一度開いたものと、古いものは、つなぎ直しても出さない
-        guard let c = nextClip, let img = c.img, !c.opened, Date().timeIntervalSince(c.time) < 300 else { return }
-        server.send("Q \(c.id) \(img.width) \(img.height)")
+        guard let c = clips.last, !c.opened, Date().timeIntervalSince(c.time) < 300 else { return }
+        to.send("Q \(c.id) \(c.img.width) \(c.img.height)")
     }
 
-    // これから来る線の相手を選ぶ（0 なら画面）
-    func target(_ id: Int, _ scale: CGFloat) {
-        if id == 0 { clip = nil; return }
-        if clip?.id != id { clip = nextClip?.id == id ? nextClip : Clip(missing: id) }
-        clip?.scale = scale
-        clip?.opened = true
-        overlay.view.cursor = nil
-    }
-
-    func copyClip(_ id: Int) {
-        var ok = false
-        if let c = clip, c.id == id, let out = c.render(withImage: true),
-           let png = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) {
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            ok = pb.setData(png, forType: .png)
-            pbCount = pb.changeCount  // 自分で入れた絵を、また Kindle へ送らない
+    // 手書きノートからの行
+    func applyNote(_ from: Client, _ line: String) {
+        let a = line.split(separator: " ")
+        guard a.count > 1, let n = Int(a[1]) else { return }
+        switch a[0] {
+        case "T":  // T <番号> <幅> <高さ> <カラー>: 切り抜きの絵が欲しい
+            if a.count >= 4, let c = clips.first(where: { $0.id == n }),
+               let jpg = c.jpeg(w: Int(a[2]) ?? 0, h: Int(a[3]) ?? 0, color: a.count > 4 && a[4] == "1") {
+                c.opened = true
+                from.sendImage(jpg, id: n)
+            } else {
+                from.send("L \(n) 0")
+            }
+        case "J":  // J <番号> <rrggbb> <濃さ 0〜255> <1 塗り + 2 下が透ける>: 線を始める（番号は切り抜き）
+            guard a.count >= 5, let rgb = Int(a[2], radix: 16), let al = Int(a[3]), let fl = Int(a[4]) else { return }
+            from.work = clips.first { $0.id == n }
+            from.work?.items.append(ClipItem(
+                color: CGColor(srgbRed: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                               blue: CGFloat(rgb & 255) / 255, alpha: 1),
+                alpha: CGFloat(al) / 255, fill: fl & 1 != 0, multiply: fl & 2 != 0))
+        case "P":  // P <x> <y> <半径> ...（切り抜きのドットの 8 倍）
+            guard let c = from.work, !c.items.isEmpty else { return }
+            let v = a.dropFirst().map { CGFloat(Int($0) ?? 0) / 8 }
+            for i in stride(from: 0, to: v.count - 2, by: 3) {
+                c.items[c.items.count - 1].pts.append(CGPoint(x: v[i], y: v[i + 1]))
+                c.items[c.items.count - 1].r.append(v[i + 2])
+            }
+        case "U": copyClip(from, n)  // U <番号>: 送った線を載せてクリップボードへ
+        default: return
         }
-        server.send("L \(id) \(ok ? 1 : 0)")
+    }
+
+    func copyClip(_ from: Client, _ id: Int) {
+        var ok = false
+        from.work = nil
+        if let c = clips.first(where: { $0.id == id }) {
+            if let out = c.render(), let png = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                ok = pb.setData(png, forType: .png)
+                pbCount = pb.changeCount  // 自分で入れた絵を、また Kindle へ送らない
+            }
+            c.items = []
+        }
+        from.send("L \(id) \(ok ? 1 : 0)")
+    }
+
+    // --- 許可
+
+    func ask(_ c: Client) {
+        if asking { server.answer(c, false); return }
+        asking = true
+        defer { asking = false }
+        let al = NSAlert()
+        al.messageText = "Kindle「\(c.name)」が、この Mac につなごうとしています。許可しますか？"
+        al.informativeText = "許可すると、この Kindle から、画面を見る・マウスを動かす・クリップボードの画像を受け取って書き戻す、ができるようになります。"
+            + "自分の Kindle を今つないだのでなければ、「許可しない」を選んでください。"
+        al.addButton(withTitle: "許可しない")
+        al.addButton(withTitle: "許可する")
+        NSApp.activate(ignoringOtherApps: true)
+        server.answer(c, al.runModal() == .alertSecondButtonReturn)
+    }
+
+    @objc func forgetAll() { server.forget() }
+
+    // --- マウス
+
+    func post(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton = .left, clicks: Int64 = 1) {
+        let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: button)
+        e?.setIntegerValueField(.mouseEventClickState, value: clicks)
+        e?.post(tap: .cghidEventTap)
+    }
+
+    // M <x> <y> <0 動かす|1 左を押す|2 左を離す|3 右クリック|4 ホイール> <目盛り>
+    func mouse(_ a: [Substring]) {
+        guard a.count >= 4 else { return }
+        if !AXIsProcessTrusted() {
+            // 許可がまだ: 押したときだけ、システムの案内を出す
+            if a[3] == "1" {
+                _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                server.send("K （Mac の「アクセシビリティ」の許可がまだです）")
+            }
+            return
+        }
+        // マウスの座標は、メインの画面の左上が原点
+        let fr = screen.frame, top = NSScreen.screens[0].frame.maxY
+        let p = CGPoint(x: fr.minX + f(a[1]) * (fr.width - 1), y: top - fr.maxY + f(a[2]) * (fr.height - 1))
+        switch a[3] {
+        case "0":
+            if leftDown != nil { leftDown = p }
+            post(leftDown == nil ? .mouseMoved : .leftMouseDragged, p)
+        case "1":
+            let same = Date().timeIntervalSince(lastClick.0) < NSEvent.doubleClickInterval && hypot(p.x - lastClick.1.x, p.y - lastClick.1.y) < 4
+            lastClick = (Date(), p, same ? lastClick.2 + 1 : 1)
+            leftDown = p
+            post(.leftMouseDown, p, clicks: lastClick.2)
+        case "2":
+            leftDown = nil
+            post(.leftMouseUp, p, clicks: lastClick.2)
+        case "3":
+            post(.rightMouseDown, p, .right)
+            post(.rightMouseUp, p, .right)
+        case "4":
+            post(.mouseMoved, p)
+            let n = Int32(max(-20, min(20, a.count > 4 ? Int(a[4]) ?? 0 : 0))) * 3
+            CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: n, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+        default: break
+        }
     }
 
     func f(_ s: Substring) -> CGFloat { CGFloat(Int(s) ?? 0) / 10000 }
@@ -614,17 +829,8 @@ final class App: NSObject, NSApplicationDelegate {
     func apply(_ line: String) {
         let a = line.split(separator: " ")
         guard let cmd = a.first else { return }
-        let ink = clip?.ink ?? self.ink
         switch cmd {
-        case "D": target(a.count > 1 ? Int(a[1]) ?? 0 : 0, a.count > 2 ? CGFloat(Int(a[2]) ?? 1000) / 1000 : 1)
-        case "T":
-            guard a.count >= 4, let c = clip, c.id == Int(a[1]) else { return }
-            if let jpg = c.jpeg(w: Int(a[2]) ?? 0, h: Int(a[3]) ?? 0, color: a.count > 4 && a[4] == "1") {
-                server.sendClip(c.id, jpg)
-            } else {
-                server.send("L \(c.id) 0")
-            }
-        case "U": copyClip(a.count > 1 ? Int(a[1]) ?? 0 : 0)
+        case "M": mouse(a); return
         case "Z": ink.reset()
         case "B":
             guard a.count >= 4 else { return }
@@ -653,14 +859,6 @@ final class App: NSObject, NSApplicationDelegate {
 
     // ダウンロードフォルダに PNG で保存（線だけなら背景は透明）
     func save(withScreen: Bool) {
-        if let c = clip {
-            if let img = c.render(withImage: withScreen) {
-                write(img, "pcpen-clip-", withScreen)
-            } else {
-                server.send("K （失敗: 元の切り抜きがありません）")
-            }
-            return
-        }
         let px = screen.convertRectToBacking(screen.frame)
         let w = Int(px.width), h = Int(px.height)
         let display = displayNumber()
