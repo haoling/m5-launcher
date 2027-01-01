@@ -36,6 +36,22 @@ def fake_screen(w, h, n):
     return b.getvalue()
 
 
+def draw(im, strokes, scale):
+    """線を載せる（太さは Windows 版と同じ決め方）。"""
+    from PIL import Image, ImageDraw
+
+    w, h = im.size
+    over = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(over)
+    cols = [(32, 32, 32, 255), (229, 57, 53, 255), (30, 99, 214, 255), (255, 214, 0, 110)]
+    for s in strokes:
+        pts = [(x * w / 10000, y * h / 10000) for x, y, _p in s["pts"]]
+        width = 26 * (1 + 0.5 * s["w"]) if s["c"] == 3 else [2.5, 5, 10][s["w"]]
+        if len(pts) > 1:
+            d.line(pts, fill=cols[s["c"]], width=max(1, round(width * scale)), joint="curve")
+    return Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--to", default="255.255.255.255", help="名乗りを送る先（qemu の試験なら 127.0.0.1）")
@@ -43,6 +59,8 @@ def main():
     ap.add_argument("--name", default="FAKE-PC")
     ap.add_argument("--png")
     ap.add_argument("--seconds", type=float, default=0)
+    ap.add_argument("--clip", action="append", default=[],
+                    help="<秒>:<画像>[:<書き戻す先>] つながってからその秒に、切り抜きとして送る。［コピー］で線を載せて書き戻す")
     ap.add_argument("--send", action="append", default=[], help="つながって 2 秒後に送る行（例: C）")
     args = ap.parse_args()
     w, h = (int(v) for v in args.size.split("x"))
@@ -65,6 +83,7 @@ def main():
     t_end = time.time() + args.seconds if args.seconds else None
     lines_seen = []
     n_g = 0
+    clips, target, scale, screen_ink = {}, 0, 1, None
     try:
         while not (t_end and time.time() > t_end):
             try:
@@ -77,7 +96,15 @@ def main():
             buf = b""
             t_conn = time.time()
             pending = list(args.send)
+            todo = [v.split(":") for v in args.clip]
             while not (t_end and time.time() > t_end):
+                if todo and time.time() - t_conn > float(todo[0][0]):
+                    from PIL import Image
+
+                    v = todo.pop(0)
+                    cid = 1000 + len(clips)
+                    clips[cid] = (Image.open(v[1]).convert("RGB"), v[2] if len(v) > 2 else None)
+                    c.sendall("Q {} {} {}\n".format(cid, *clips[cid][0].size).encode())
                 if pending and time.time() - t_conn > 2:
                     c.sendall((pending.pop(0) + "\n").encode())
                 try:
@@ -103,6 +130,29 @@ def main():
                             jpg = fake_screen(int(a[1]), int(a[2]), n_g)
                             c.sendall(f"I {len(jpg)}\n".encode() + jpg)
                             print("> frame", a[1], a[2], len(jpg))
+                        continue
+                    if a[0] == "D":  # 線の相手。線はすぐ後の Z で送り直される
+                        if target == 0 and int(a[1]):
+                            screen_ink = (strokes, order)
+                            strokes, order = {}, []
+                        elif target and int(a[1]) == 0:
+                            strokes, order = screen_ink
+                        target, scale = int(a[1]), int(a[2]) / 1000
+                        continue
+                    if a[0] == "T":
+                        import io
+
+                        b = io.BytesIO()
+                        clips[int(a[1])][0].resize((int(a[2]), int(a[3]))).convert("RGB" if a[4] == "1" else "L").save(b, "JPEG", quality=85)
+                        c.sendall(f"I {len(b.getvalue())} {a[1]}\n".encode() + b.getvalue())
+                        continue
+                    if a[0] == "U":
+                        im, path = clips[int(a[1])]
+                        out = draw(im, [s for s in order if not s["hidden"]], scale)
+                        if path:
+                            out.save(path)
+                            print("wrote", path, out.size, "scale", scale)
+                        c.sendall(f"L {a[1]} 1\n".encode())
                         continue
                     if a[0] == "W":
                         c.sendall(f"K fake-{a[1]}.png\n".encode())
@@ -132,16 +182,9 @@ def main():
     vis = [s for s in order if not s["hidden"]]
     print(f"lines={len(lines_seen)} P={n_p} O={n_o} strokes={len(order)} visible={len(vis)}")
     if args.png:
-        from PIL import Image, ImageDraw
+        from PIL import Image
 
-        im = Image.new("RGB", (w, h), "white")
-        d = ImageDraw.Draw(im, "RGBA")
-        cols = [(32, 32, 32, 255), (229, 57, 53, 255), (30, 99, 214, 255), (255, 214, 0, 110)]
-        for s in vis:
-            pts = [(x * w / 10000, y * h / 10000) for x, y, _p in s["pts"]]
-            width = 26 if s["c"] == 3 else [3, 5, 10][s["w"]]
-            if len(pts) > 1:
-                d.line(pts, fill=cols[s["c"]], width=int(width * h / 1080), joint="curve")
+        im = draw(Image.new("RGB", (w, h), "white"), vis, h / 1080)
         im.save(args.png)
         print("wrote", args.png)
 

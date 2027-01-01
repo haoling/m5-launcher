@@ -242,50 +242,55 @@ namespace M5PcPen
             _dirty = true;
         }
 
-        PointF Px(PointF p) => new PointF(p.X * _bounds.Width, p.Y * _bounds.Height);
+        void DrawSegment(Graphics g, Stroke s, int i) => DrawSegment(g, s, i, _bounds.Size, Scale);
 
-        float WidthAt(Stroke s, int i)
+        void DrawStroke(Graphics g, Stroke s) => DrawStroke(g, s, _bounds.Size, Scale);
+
+        // size の大きさの絵に描く（切り抜き Clip からも使う）。scale は線の太さの倍率
+        static PointF Px(PointF p, Size size) => new PointF(p.X * size.Width, p.Y * size.Height);
+
+        static float WidthAt(Stroke s, int i, float scale)
         {
             float p = i < s.Pr.Count ? s.Pr[i] : 1f;
-            return Math.Max(1f, Widths[s.Width] * Scale * (0.35f + 0.65f * p));
+            return Math.Max(1f, Widths[s.Width] * scale * (0.35f + 0.65f * p));
         }
 
-        void DrawSegment(Graphics g, Stroke s, int i)
+        static void DrawSegment(Graphics g, Stroke s, int i, Size size, float scale)
         {
             var c = Colors[s.Color];
             if (i == 0)
             {
-                float w = WidthAt(s, 0);
-                var p = Px(s.Pts[0]);
+                float w = WidthAt(s, 0, scale);
+                var p = Px(s.Pts[0], size);
                 using (var b = new SolidBrush(c))
                     g.FillEllipse(b, p.X - w / 2, p.Y - w / 2, w, w);
                 return;
             }
-            float wd = (WidthAt(s, i - 1) + WidthAt(s, i)) / 2;
+            float wd = (WidthAt(s, i - 1, scale) + WidthAt(s, i, scale)) / 2;
             using (var pen = new Pen(c, wd) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                g.DrawLine(pen, Px(s.Pts[i - 1]), Px(s.Pts[i]));
+                g.DrawLine(pen, Px(s.Pts[i - 1], size), Px(s.Pts[i], size));
         }
 
-        void DrawStroke(Graphics g, Stroke s)
+        public static void DrawStroke(Graphics g, Stroke s, Size size, float scale)
         {
             if (s.Pts.Count == 0) return;
             if (s.Color != Marker)
             {
                 for (int i = 0; i < s.Pts.Count; i++)
-                    DrawSegment(g, s, i);
+                    DrawSegment(g, s, i, size, scale);
                 return;
             }
-            float w = MarkerWidth * Scale * (1 + 0.5f * s.Width);
+            float w = MarkerWidth * scale * (1 + 0.5f * s.Width);
             var c = Colors[Marker];
             if (s.Pts.Count == 1)
             {
-                var p = Px(s.Pts[0]);
+                var p = Px(s.Pts[0], size);
                 using (var b = new SolidBrush(c))
                     g.FillEllipse(b, p.X - w / 2, p.Y - w / 2, w, w);
                 return;
             }
             var pts = new PointF[s.Pts.Count];
-            for (int i = 0; i < pts.Length; i++) pts[i] = Px(s.Pts[i]);
+            for (int i = 0; i < pts.Length; i++) pts[i] = Px(s.Pts[i], size);
             using (var pen = new Pen(c, w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 g.DrawLines(pen, pts);
         }

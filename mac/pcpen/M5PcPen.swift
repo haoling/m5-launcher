@@ -7,6 +7,8 @@
 // - メニューバーにペンの印が出る。書く画面の選択・線を全部消す・線を見せる/隠す・終わる
 // - 層はマウスを素通りさせる。画面収録（スクリーンショット）には写らないようにしてある（Kindle に映す画面に線が入らないように）
 // - Kindle で［映す］を使うには、ターミナル（か M5PcPen）に「画面収録」の許可が要る（システム設定 → プライバシーとセキュリティ）
+// - 画面の一部をクリップボードにコピーする（Cmd+Ctrl+Shift+4）と、その絵が Kindle に出る。Kindle で書いて［コピー］を押すと、
+//   線を載せた絵がクリップボードに入る。macOS が「ペーストを許可しますか」と聞いてきたら許可する
 import AppKit
 import Foundation
 import Network
@@ -69,8 +71,9 @@ final class Ink {
     }
 
     // size（ドットでもポイントでもよい）の大きさの、左上が原点の座標で描く
-    func draw(in ctx: CGContext, size: CGSize) {
-        let scale = size.height / 1080
+    // 太さは画面の高さから決める。切り抜きでは Kindle が決めた倍率（lineScale）にする
+    func draw(in ctx: CGContext, size: CGSize, lineScale: CGFloat? = nil) {
+        let scale = lineScale ?? size.height / 1080
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         for s in order where !s.hidden {
@@ -107,6 +110,60 @@ final class Ink {
                 ctx.strokePath()
             }
         }
+    }
+}
+
+// MARK: - 切り抜き（クリップボードの画像）
+
+final class Clip {
+    static var lastId = 0
+    let id: Int
+    let img: CGImage?  // 無ければ nil（アプリを起動し直した後に、Kindle だけが覚えている切り抜き）
+    let ink = Ink()
+    let time = Date()
+    var opened = false
+    var scale: CGFloat = 1
+
+    init(_ img: CGImage) {
+        // 起動し直しても番号が重ならないように、時刻から作る
+        Clip.lastId = max(Clip.lastId + 1, Int(Date().timeIntervalSince1970) - 1_767_225_600)
+        id = Clip.lastId
+        self.img = img
+    }
+
+    init(missing id: Int) {
+        self.id = id
+        img = nil
+    }
+
+    // 元の大きさの絵に線を載せる（withImage が false なら線だけで、背景は透明）
+    func render(withImage: Bool) -> CGImage? {
+        guard let img = img else { return nil }
+        let size = CGSize(width: img.width, height: img.height)
+        guard let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        if withImage { ctx.draw(img, in: CGRect(origin: .zero, size: size)) }
+        ctx.translateBy(x: 0, y: size.height)
+        ctx.scaleBy(x: 1, y: -1)  // 左上を原点に
+        ink.draw(in: ctx, size: size, lineScale: scale)
+        return ctx.makeImage()
+    }
+
+    // w x h の JPEG（白黒か、カラー）
+    func jpeg(w: Int, h: Int, color: Bool) -> Data? {
+        guard let img = img else { return nil }
+        let w = max(1, min(4096, w)), h = max(1, min(4096, h))
+        let cs = color ? CGColorSpace(name: CGColorSpace.sRGB)! : CGColorSpaceCreateDeviceGray()
+        let info = color ? CGImageAlphaInfo.noneSkipLast.rawValue : CGImageAlphaInfo.none.rawValue
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: info) else { return nil }
+        let r = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.setFillColor(gray: 1, alpha: 1)  // 透けている所は白
+        ctx.fill(r)
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: r)
+        guard let out = ctx.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
     }
 }
 
@@ -307,6 +364,13 @@ final class Server {
         q.async { self.conn?.send(content: Data((line + "\n").utf8), completion: .contentProcessed { _ in }) }
     }
 
+    // 切り抜きの絵（番号つき。画面の絵と見分けられるように）
+    func sendClip(_ id: Int, _ jpg: Data) {
+        var d = Data("I \(jpg.count) \(id)\n".utf8)
+        d.append(jpg)
+        q.async { self.conn?.send(content: d, completion: .contentProcessed { _ in }) }
+    }
+
     var connected: Bool { conn != nil }
 
     func sendScreen() { send("S \(screenW) \(screenH) \(name)") }
@@ -375,6 +439,12 @@ final class App: NSObject, NSApplicationDelegate {
     var kindleShown = true
     var color = 0
     var redrawPending = false
+    // 切り抜き: nextClip は最後にコピーされたもの（Kindle がまだ開いていないこともある）、clip は Kindle が書いているもの（nil なら画面に書いている）
+    var nextClip: Clip?
+    var clip: Clip?
+    var autoItem: NSMenuItem!
+    var pbCount = NSPasteboard.general.changeCount  // ここまでは見た（起動する前のものは送らない）
+    var pbTimer: Timer?
 
     var screen: NSScreen {
         let all = NSScreen.screens
@@ -400,6 +470,14 @@ final class App: NSObject, NSApplicationDelegate {
         scr.submenu = screensMenu
         menu.addItem(scr)
         menu.addItem(.separator())
+        let send = NSMenuItem(title: "クリップボードの画像を Kindle へ", action: #selector(sendClipboard), keyEquivalent: "")
+        send.target = self
+        menu.addItem(send)
+        autoItem = NSMenuItem(title: "切り抜き（クリップボードの画像）を自動で Kindle へ", action: #selector(toggleAuto), keyEquivalent: "")
+        autoItem.state = UserDefaults.standard.bool(forKey: "noAutoClip") ? .off : .on
+        autoItem.target = self
+        menu.addItem(autoItem)
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: "終わる", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
         menu.delegate = self
@@ -412,6 +490,7 @@ final class App: NSObject, NSApplicationDelegate {
         server.onConnect = { [weak self] peer in
             self?.statusLine.title = peer.map { "\($0) とつながっています" } ?? "Kindle を待っています"
             self?.status.button?.title = peer == nil ? "✎" : "✎●"
+            if peer != nil { self?.offerClip() }  // つながる前に切り抜いていたら出す
             if peer == nil { self?.overlay.view.cursor = nil; self?.redraw() }
         }
         server.grab = { [weak self] w, h, force, color in
@@ -419,6 +498,8 @@ final class App: NSObject, NSApplicationDelegate {
             let display = DispatchQueue.main.sync { self.displayNumber() }
             return self.capture.grab(display: display, w: w, h: h, force: force, color: color)
         }
+        // クリップボードが変わったことを知らせる仕組みは無いので、番号をときどき見る（中身は読まない）
+        pbTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.checkClipboard() }
         do { try server.start() } catch {
             let a = NSAlert()
             a.messageText = "Kindle を待つ口（TCP \(tcpPort) 番）を開けませんでした: \(error)"
@@ -471,12 +552,79 @@ final class App: NSObject, NSApplicationDelegate {
         useScreen()
     }
 
+    // --- 切り抜き
+
+    @objc func toggleAuto() {
+        let on = autoItem.state != .on
+        autoItem.state = on ? .on : .off
+        UserDefaults.standard.set(!on, forKey: "noAutoClip")
+    }
+
+    func checkClipboard() {
+        let pb = NSPasteboard.general
+        if pb.changeCount == pbCount { return }
+        pbCount = pb.changeCount
+        guard autoItem.state == .on, let types = pb.types else { return }
+        // 字もあるもの（Excel や Word のコピーは絵も一緒に入る）と、ファイルのコピー（絵はファイルの印）は送らない
+        if types.contains(.string) || types.contains(.fileURL) { return }
+        if types.contains(.png) || types.contains(.tiff) { takeClipboard() }
+    }
+
+    @objc func sendClipboard() { if !takeClipboard() { NSSound.beep() } }
+
+    @discardableResult
+    func takeClipboard() -> Bool {
+        let pb = NSPasteboard.general
+        guard let data = pb.data(forType: .png) ?? pb.data(forType: .tiff),
+              let img = NSBitmapImageRep(data: data)?.cgImage else { return false }
+        nextClip = Clip(img)
+        offerClip()
+        return true
+    }
+
+    func offerClip() {
+        // Kindle が一度開いたものと、古いものは、つなぎ直しても出さない
+        guard let c = nextClip, let img = c.img, !c.opened, Date().timeIntervalSince(c.time) < 300 else { return }
+        server.send("Q \(c.id) \(img.width) \(img.height)")
+    }
+
+    // これから来る線の相手を選ぶ（0 なら画面）
+    func target(_ id: Int, _ scale: CGFloat) {
+        if id == 0 { clip = nil; return }
+        if clip?.id != id { clip = nextClip?.id == id ? nextClip : Clip(missing: id) }
+        clip?.scale = scale
+        clip?.opened = true
+        overlay.view.cursor = nil
+    }
+
+    func copyClip(_ id: Int) {
+        var ok = false
+        if let c = clip, c.id == id, let out = c.render(withImage: true),
+           let png = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            ok = pb.setData(png, forType: .png)
+            pbCount = pb.changeCount  // 自分で入れた絵を、また Kindle へ送らない
+        }
+        server.send("L \(id) \(ok ? 1 : 0)")
+    }
+
     func f(_ s: Substring) -> CGFloat { CGFloat(Int(s) ?? 0) / 10000 }
 
     func apply(_ line: String) {
         let a = line.split(separator: " ")
         guard let cmd = a.first else { return }
+        let ink = clip?.ink ?? self.ink
         switch cmd {
+        case "D": target(a.count > 1 ? Int(a[1]) ?? 0 : 0, a.count > 2 ? CGFloat(Int(a[2]) ?? 1000) / 1000 : 1)
+        case "T":
+            guard a.count >= 4, let c = clip, c.id == Int(a[1]) else { return }
+            if let jpg = c.jpeg(w: Int(a[2]) ?? 0, h: Int(a[3]) ?? 0, color: a.count > 4 && a[4] == "1") {
+                server.sendClip(c.id, jpg)
+            } else {
+                server.send("L \(c.id) 0")
+            }
+        case "U": copyClip(a.count > 1 ? Int(a[1]) ?? 0 : 0)
         case "Z": ink.reset()
         case "B":
             guard a.count >= 4 else { return }
@@ -505,6 +653,14 @@ final class App: NSObject, NSApplicationDelegate {
 
     // ダウンロードフォルダに PNG で保存（線だけなら背景は透明）
     func save(withScreen: Bool) {
+        if let c = clip {
+            if let img = c.render(withImage: withScreen) {
+                write(img, "pcpen-clip-", withScreen)
+            } else {
+                server.send("K （失敗: 元の切り抜きがありません）")
+            }
+            return
+        }
         let px = screen.convertRectToBacking(screen.frame)
         let w = Int(px.width), h = Int(px.height)
         let display = displayNumber()
@@ -528,19 +684,22 @@ final class App: NSObject, NSApplicationDelegate {
                 ctx.translateBy(x: 0, y: CGFloat(h))
                 ctx.scaleBy(x: 1, y: -1)  // 左上を原点に
                 self.ink.draw(in: ctx, size: CGSize(width: w, height: h))
-                guard let img = ctx.makeImage(),
-                      let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else { return }
-                let fmt = DateFormatter()
-                fmt.dateFormat = "yyyyMMdd-HHmmss"
-                let name = "pcpen-\(fmt.string(from: Date()))\(withScreen ? "" : "-lines").png"
-                let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-                do {
-                    try png.write(to: dir.appendingPathComponent(name))
-                    self.server.send("K \(name)")
-                } catch {
-                    self.server.send("K （失敗: \(error.localizedDescription)）")
-                }
+                if let img = ctx.makeImage() { self.write(img, "pcpen-", withScreen) }
             }
+        }
+    }
+
+    func write(_ img: CGImage, _ head: String, _ withImage: Bool) {
+        guard let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else { return }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "\(head)\(fmt.string(from: Date()))\(withImage ? "" : "-lines").png"
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
+        do {
+            try png.write(to: dir.appendingPathComponent(name))
+            server.send("K \(name)")
+        } catch {
+            server.send("K （失敗: \(error.localizedDescription)）")
         }
     }
 }

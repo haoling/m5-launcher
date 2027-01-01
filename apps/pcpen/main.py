@@ -20,13 +20,19 @@
 # - Scribe は横に持つと、枠も横長になる（傾きセンサーで自動。[向き] で手で回すこともできる）
 # - ブラウザのタブにも書ける（Pages の pcpen.html で作るブックマークレット）。Wi-Fi があればネットの中継（コード）で、
 #   無ければ Bluetooth（Chrome の Web Bluetooth。Kindle が BLE のペリフェラル「M5 PC Pen xxxx」になる）でつなぐ
+# - 切り抜きに書く: PC で画面の一部をクリップボードにコピーすると、PC が「Q」で知らせ、
+#   枠がその絵に替わる。書いて［コピー］を押すと、元の大きさの絵に線を載せたものが PC のクリップボードに入る。［画面］で PC の画面に戻る
+# - ［ペン］を押すと ペン → 矢印 → 四角 と変わる。矢印と四角は、ペンでなぞって離すと、始めと終わりの点から形にする
 # - ペンの向き合わせは手書きノートのもの（/sd/config/inknote.json）を使う。ペンの無い Kindle（Colorsoft など）は指で書く
 #
 # 送る行（UTF-8、1 行 1 命令。座標は枠の左上 0・右下 10000）:
 #   H <名前>  Z（全部消す。続けて送り直す）  B <番号> <色> <太さ>  P <x> <y> <筆圧 0〜10000> ...  E
 #   X <番号>...（隠す）  R <番号>...（また見せる）  O <x> <y> <0 消す|1 ペン|2 消しゴム> <色>  V <0|1>  N（生きている）
 #   G <幅> <高さ> <1 なら変わっていなくても> <1 ならカラー>（画面の絵が欲しい）  W <0 線だけ|1 線と画面>（PC のダウンロードに保存）
+#   切り抜き: D <番号> <線の太さの倍率×1000>（これから送る線の相手。0 なら PC の画面）  T <番号> <幅> <高さ> <1 ならカラー>（切り抜きの絵が欲しい）
+#   U <番号>（線を載せて PC のクリップボードへ）
 # 受け取る行: S <幅> <高さ> <PC の名前>（画面の大きさ）  C（PC のメニューで「線を全部消す」）  I <バイト数>（続けて画面の JPEG）  K <ファイル名>（保存した）
+#   Q <番号> <幅> <高さ>（新しい切り抜き）  I <バイト数> <番号>（続けて切り抜きの JPEG）  L <番号> <1 できた|0 だめ>（U の返事）
 import json
 import os
 import socket
@@ -70,6 +76,9 @@ COLORS = ("黒", "赤", "青", "蛍光")  # PC 側（Canvas.cs）の色の並び
 COLOR_RGB = (0x202020, 0xE53935, 0x1E63D6, 0xFFD600)  # カラーの画面でカラーで映しているときの、Kindle 側の線の色
 WIDTHS = (("細", 1.2), ("中", 2.2), ("太", 4.0))  # Scribe に出す線の半径（0.1 mm 単位）
 MARKER_R = 9.0
+TOOLS = ("ペン", "矢印", "四角")
+CLIP_ZOOM = 3  # 切り抜きの 1 ドットを、Kindle の何ドットまで広げるか（小さい切り抜きを広げすぎると、戻したとき字が潰れる）
+PC_THIN = 2.5  # PC 側の「細」の太さ（倍率 1 のときのドット数。Canvas.cs の Widths[0]）
 ERASER_R = 14  # 消しゴムの半径（論理座標）
 BAR, STATUS, MARGIN = 64, 34, 10
 FRAME_KEY = 7301  # 映した PC の画面の絵（_lcd.jpg_load の呼び名）
@@ -220,6 +229,7 @@ class Link:
         self.screen = (1920, 1080)
         self.buf = b""
         self.need = 0
+        self.need_id = 0
         self.out = []
         self.last_try = 0
         self.last_sent = 0
@@ -610,7 +620,7 @@ class Link:
         return True
 
     def recv(self):
-        """PC から来たものの並び（行は str、画面の絵は bytes）。切れたら None。"""
+        """PC から来たものの並び（行は str、画面の絵は bytes、切り抜きの絵は (番号, bytes)）。切れたら None。"""
         items = []
         if self.ble:
             items = self._ble_pump()
@@ -644,7 +654,8 @@ class Link:
             if self.need:  # 「I <バイト数>」の後の JPEG を待っている
                 if len(self.buf) < self.need:
                     break
-                items.append(bytes(self.buf[:self.need]))
+                data = bytes(self.buf[:self.need])
+                items.append((self.need_id, data) if self.need_id else data)
                 self.buf = self.buf[self.need:]
                 self.need = 0
                 continue
@@ -658,7 +669,9 @@ class Link:
             except UnicodeError:
                 continue
             if line.startswith("I "):
-                self.need = int(line[2:])
+                f = line.split()
+                self.need = int(f[1])
+                self.need_id = int(f[2]) if len(f) > 2 else 0  # 番号があれば切り抜きの絵
                 continue
             items.append(line)
         return items
@@ -699,6 +712,12 @@ class App:
         self.pending = None  # 書いている間に届いた絵（離してから出す）
         self.force = True  # 次は変わっていなくても送ってもらう
         self.req_t = self.last_ink = time.ticks_ms()
+        self.tool = 0  # TOOLS の何番目か
+        self.clip = None  # 切り抜きに書いているとき (番号, 幅, 高さ)
+        self.clip_new = None  # 書きかけがある間に届いた、次の切り抜き
+        self.clip_saved = True  # 切り抜きの線は［コピー］した（または何も書いていない）
+        self.toast_t = None  # 知らせを出した時刻（出していなければ None）
+        self.screen_work = None  # 切り抜きに書いている間、PC の画面の方の線などをしまっておく
         self.strokes = []
         self.by_id = {}
         self.next_id = 1
@@ -756,15 +775,20 @@ class App:
         self.ox, self.oy = x0, y0
         det = self.ax * self.by - self.bx * self.ay
         self.det = det if det else 1
-        pw, ph = self.link.screen
+        pw, ph = self.clip[1:] if self.clip else self.link.screen
         top = BAR + STATUS
         aw, ah = self.W - 2 * MARGIN, self.H - top - MARGIN
+        if self.clip:
+            k = CLIP_ZOOM * self.W0 / self.SW
+            aw, ah = min(aw, max(60, int(pw * k))), min(ah, max(60, int(ph * k)))
         if aw * ph > ah * pw:
             w, h = ah * pw // ph, ah
         else:
             w, h = aw, aw * ph // pw
-        self.pad = ((self.W - w) // 2, top + (ah - h) // 2, w, h)
+        w, h = max(1, w), max(1, h)
+        self.pad = ((self.W - w) // 2, top + (self.H - top - MARGIN - h) // 2, w, h)
         self.force = True  # 枠の大きさが変わったかもしれないので、絵を送り直してもらう
+        self.send_target()
         self.draw_all(True)
 
     def s2l(self, sx, sy):
@@ -799,18 +823,25 @@ class App:
             a.extend((x, y, self.r4(s, pts[i + 2])))
         return a
 
+    def look(self):
+        """枠に出す絵: 0 無し・1 白黒・2 カラー。切り抜きは必ず出す（カラーの画面ならカラーで）。"""
+        if self.clip:
+            return 2 if self.color_screen else 1
+        return self.mirror
+
     def ink(self, a, mode, color=0):
         """線を描く。PC の画面を映しているときは、暗い所でも見えるよう白い縁を付ける。
         カラーで映しているときは線も色で（ほかは黒）"""
-        if self.mirror and self.frame and not self.picking:
+        if self.look() and self.frame and not self.picking:
             h = array("h", a)
             grow = max(4, int(self.dpmm * 0.4 * 4))
             for j in range(2, len(h), 3):
                 h[j] += grow
             _lcd.ink(h, WHITE, mode)
-        _lcd.ink(a, COLOR_RGB[color] if self.mirror == 2 else BLACK, mode)
+        _lcd.ink(a, COLOR_RGB[color] if self.look() == 2 else BLACK, mode)
 
     def draw_all(self, flash=False):
+        self.toast_t = None
         lcd = M5.Lcd
         lcd.startWrite()
         try:
@@ -836,14 +867,14 @@ class App:
         x0, x1 = min(x0, x1), max(x0, x1)
         y0, y1 = min(y0, y1), max(y0, y1)
         _lcd.ink_fill(x0, y0, x1 - x0, y1 - y0, WHITE, 2)
-        if self.mirror and self.frame and not self.picking:
+        if self.look() and self.frame and not self.picking:
             # 白黒で映すときは、白と黒だけにする（灰色が残ると、ペンの線を速い書き換えで出せない）。
             # カラーのときはそのまま（色が出るぶん、線の書き換えが遅くなる見込み）
             k = self.SW / self.W0  # 論理座標 1 = 回した向きのスプライトの何ドットか
             fw, fh = self.frame
             try:
                 _lcd.jpg_draw(FRAME_KEY, 0, 0, fw, fh, int(px * k), int(py * k), int(pw * k), int(ph * k))
-                if self.mirror == 1:
+                if self.look() == 1:
                     _lcd.dither()
             except (OSError, ValueError) as e:
                 print("pcpen: frame draw", e)
@@ -865,16 +896,23 @@ class App:
         lcd.setFont(lcd.FONTS.EFontJA24)
         lcd.setTextSize(1)
         items = [("終了", "quit", False), (COLORS[self.color], "color", False),
-                 (WIDTHS[self.width_i][0], "width", False), ("消", "eraser", self.eraser),
-                 ("戻す", "undo", False), ("全消", "clear", False),
-                 ("出す" if not self.shown else "隠す", "show", not self.shown), (("映す", "白黒", "カラー")[self.mirror], "mirror", self.mirror > 0),
-                 ("保存", "save", False), ("向き", "rot", False)]
+                 (WIDTHS[self.width_i][0], "width", False), (TOOLS[self.tool], "tool", self.tool > 0),
+                 ("消", "eraser", self.eraser), ("戻す", "undo", False), ("全消", "clear", False)]
+        if self.clip:
+            items += [("コピー", "copy", True), ("画面", "screen", False)]
+        else:
+            items += [("出す" if not self.shown else "隠す", "show", not self.shown),
+                      (("映す", "白黒", "カラー")[self.mirror], "mirror", self.mirror > 0)]
+        items += [("保存", "save", False), ("向き", "rot", False)]
         gap = 6
-        bw = min(100, (self.W - gap) // len(items) - gap)
+        # 幅は字の長さに合わせ、余りを同じだけ足す（縦に持つと狭いので）
+        tws = [max(32, lcd.textWidth(t) + 4) for t, _k, _on in items]
+        extra = max(0, min(40, (self.W - gap * (len(items) + 1) - sum(tws)) // len(items)))
         by, bh = 8, BAR - 18
         self.buttons = []
         x = gap
-        for label, key, on in items:
+        for (label, key, on), tw in zip(items, tws):
+            bw = tw + extra
             fg, bg = (WHITE, BLACK) if on else (BLACK, WHITE)
             lcd.fillRect(x, by, bw, bh, BLACK)
             if not on:
@@ -887,6 +925,10 @@ class App:
 
     def status_text(self):
         L = self.link
+        if self.clip_new:
+            return "新しい切り抜きあり。押すと開く（書きかけは消えます）"
+        if self.clip and L.connected():
+            return "切り抜き（%d×%d）　書いたら［コピー］" % self.clip[1:]
         if L.peer == BLE:
             if not L.ble:
                 return "Bluetooth: 準備できませんでした。もう一度試しています…　押すと選び直す"
@@ -968,6 +1010,7 @@ class App:
     def new_stroke(self, eraser):
         s = Stroke(self.next_id, self.color, self.width_i, eraser)
         self.next_id += 1
+        self.clip_saved = False
         if not eraser:
             self.strokes.append(s)
             self.by_id[s.id] = s
@@ -1012,7 +1055,37 @@ class App:
             self.hits = []
             return
         self.link.send("E")
+        if self.tool:
+            s = self.to_shape(s)
         self.undo.append(("add", [s]))
+
+    def to_shape(self, s):
+        """なぞった線 s を、始めと終わりの点からの矢印・四角に置き換える。"""
+        px, py, pw, ph = self.pad
+        p = s.pts
+        x0, y0, x1, y1 = p[0] * pw / 10000, p[1] * ph / 10000, p[-3] * pw / 10000, p[-2] * ph / 10000
+        dx, dy = x1 - x0, y1 - y0
+        d = (dx * dx + dy * dy) ** 0.5
+        if d < 8:
+            return s  # 点を打っただけ
+        if self.tool == 1:
+            k = min(d * 0.5, 16 + 5 * self.width_i) / d  # 矢の羽の長さ
+            ux, uy = dx * k, dy * k
+            b1 = (x1 - 0.87 * ux + 0.5 * uy, y1 - 0.87 * uy - 0.5 * ux)
+            b2 = (x1 - 0.87 * ux - 0.5 * uy, y1 - 0.87 * uy + 0.5 * ux)
+            pts = ((x0, y0), (x1, y1), b1, (x1, y1), b2)
+        else:
+            pts = ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))
+        self.link.send("X %d" % s.id)  # なぞった線は捨てる
+        self.strokes.remove(s)
+        del self.by_id[s.id]
+        n = self.new_stroke(False)
+        for x, y in pts:
+            n.pts.extend((min(10000, max(0, int(x * 10000 / pw))), min(10000, max(0, int(y * 10000 / ph))), 10000))
+        self.link.send("P " + " ".join(str(v) for v in n.pts))
+        self.link.send("E")
+        self.repaint_pad()
+        return n
 
     def erase_at(self, u, v):
         px, py, pw, ph = self.pad
@@ -1040,6 +1113,7 @@ class App:
                     break
 
     def set_hidden(self, ss, hidden):
+        self.clip_saved = False
         for s in ss:
             s.hidden = hidden
         if ss:
@@ -1063,6 +1137,7 @@ class App:
     def replay(self):
         """つないだ（つなぎ直した）ときに、線を全部送り直す。"""
         L = self.link
+        self.send_target()
         L.send("Z")
         L.send("V %d" % (1 if self.shown else 0))
         for s in self.strokes:
@@ -1078,9 +1153,62 @@ class App:
             L.send("X " + " ".join(hid))
         L.flush()
 
+    # --- 切り抜き（PC のクリップボードの絵）
+
+    def send_target(self):
+        """これから送る線の相手を PC に知らせる。太さの倍率は、Kindle で見た太さの割合のまま PC の絵に載るように決める。"""
+        if not self.clip:
+            self.link.send("D 0 1000")
+            return
+        dots = self.pad[2] * self.SW / self.W0  # 枠の幅（Kindle のドット数）
+        thin = 2 * WIDTHS[0][1] / 10 * self.dpmm * self.clip[1] / dots  # 「細」が切り抜きの何ドットにあたるか
+        self.link.send("D %d %d" % (self.clip[0], max(1, int(thin / PC_THIN * 1000))))
+
+    def unsaved(self):
+        return self.clip and not self.clip_saved and any(not s.hidden for s in self.strokes)
+
+    def got_clip(self, c):
+        if self.clip and c[0] == self.clip[0]:
+            return
+        if self.unsaved() or self.cur:
+            self.clip_new = c  # 書きかけを勝手に消さない。上の帯を押したら開く
+            self.status_now()
+        else:
+            self.open_clip(c)
+
+    def open_clip(self, c):
+        """切り抜き c に書き始める。None なら PC の画面に戻る。"""
+        self.send_hover(0, 0, 0)
+        if not self.clip and c:
+            self.screen_work = (self.strokes, self.by_id, self.undo, self.color, self.width_i)
+            # 切り抜きの色と太さは別に覚える（初めは赤の中）
+            self.color = int(self.conf.get("clip_color", 1)) % len(COLORS)
+            self.width_i = int(self.conf.get("clip_width", 1)) % len(WIDTHS)
+        self.clip, self.clip_new, self.clip_saved = c, None, True
+        self.picking = False
+        self.frame = self.pending = None
+        if c:
+            self.strokes, self.by_id, self.undo = [], {}, []
+        else:
+            self.strokes, self.by_id, self.undo, self.color, self.width_i = self.screen_work
+            self.screen_work = None
+            self.tool = 0
+        self.eraser = False
+        self.req_t = time.ticks_ms() - BLE_POLL_MS
+        self.layout()
+        self.replay()
+
+    def copy_clip(self):
+        if not self.link.connected():
+            self.toast("PC とつながっていないので、コピーできません")
+            return
+        self.link.send("U %d" % self.clip[0])
+
     # --- ペンの位置の印（PC に出す）
 
     def send_hover(self, u, v, mode):
+        if self.clip:
+            return  # 切り抜きは PC の画面に出ていない
         h = (u, v, mode) if mode else None
         if h == self.hover:
             return
@@ -1113,7 +1241,9 @@ class App:
             key = self.hit(x, y)
             if key == "quit":
                 raise SystemExit(0)
-            if key == "pick" and self.link.peer:
+            if key == "pick" and self.clip_new:
+                self.press(key)
+            elif key == "pick" and self.link.peer:
                 self.show_pick(False)
             return
         key = self.hit(x, y)
@@ -1125,12 +1255,25 @@ class App:
             raise SystemExit(0)
         if key == "color":
             self.color = (self.color + 1) % len(COLORS)
-            self.conf["color"] = self.color
+            self.conf["clip_color" if self.clip else "color"] = self.color
             self.eraser = False
         elif key == "width":
             self.width_i = (self.width_i + 1) % len(WIDTHS)
-            self.conf["width"] = self.width_i
+            self.conf["clip_width" if self.clip else "width"] = self.width_i
             self.eraser = False
+        elif key == "tool":
+            # 消しゴムのときに押したら、まず今の道具に戻す
+            if not self.eraser:
+                self.tool = (self.tool + 1) % len(TOOLS)
+            self.eraser = False
+        elif key == "copy":
+            self.copy_clip()
+            return
+        elif key == "screen":
+            if self.unsaved() and not self.ask("コピーしていない書き込みがあります。", "消して画面に戻る"):
+                return
+            self.open_clip(None)
+            return
         elif key == "eraser":
             self.eraser = not self.eraser
         elif key == "undo":
@@ -1163,7 +1306,10 @@ class App:
             self.layout()
             return
         elif key == "pick":
-            self.show_pick(True)
+            if self.clip_new:
+                self.open_clip(self.clip_new)
+            elif not (self.clip and self.link.connected()):
+                self.show_pick(True)
             return
         save_conf(self.conf)
         self.draw_bar_now()
@@ -1179,18 +1325,27 @@ class App:
         if not self.link.connected():
             self.toast("PC とつながっていないので、保存できません")
             return
+        choice = self.menu("PC のダウンロードフォルダに保存", (
+            ("lines", "線だけ（背景は透明）"), ("both", "線と切り抜き" if self.clip else "線と PC の画面"), ("cancel", "やめる")))
+        if choice != "cancel":
+            self.link.send("W %d" % (1 if choice == "both" else 0))
+            self.link.flush()
+
+    def ask(self, text, yes):
+        return self.menu(text, (("yes", yes), ("cancel", "やめる"))) == "yes"
+
+    def menu(self, title, items):
+        """真ん中に箱を出して 1 つ選ばせる。箱の外なら "cancel"。"""
         lcd = M5.Lcd
-        px, py, pw, ph = self.pad
-        items = [("lines", "線だけ（背景は透明）"), ("both", "線と PC の画面"), ("cancel", "やめる")]
-        bw, bh = min(560, pw - 40), 70
-        x = px + (pw - bw) // 2
-        y0 = py + (ph - (bh + 16) * len(items) - 50) // 2
+        bw, bh = min(560, self.W - 80), 70
+        x = (self.W - bw) // 2
+        y0 = BAR + STATUS + (self.H - BAR - STATUS - (bh + 16) * len(items) - 50) // 2
         lcd.startWrite()
         lcd.fillRect(x - 20, y0 - 20, bw + 40, (bh + 16) * len(items) + 70, BLACK)
         lcd.fillRect(x - 17, y0 - 17, bw + 34, (bh + 16) * len(items) + 64, WHITE)
         lcd.setFont(lcd.FONTS.EFontJA24)
         lcd.setTextColor(BLACK)
-        lcd.drawString("PC のダウンロードフォルダに保存", x, y0)
+        lcd.drawString(title, x, y0)
         boxes = []
         y = y0 + 50
         for key, label in items:
@@ -1206,9 +1361,7 @@ class App:
             if bx <= tx < bx + w and by <= ty < by + h:
                 choice = key
         self.draw_all()
-        if choice != "cancel":
-            self.link.send("W %d" % (1 if choice == "both" else 0))
-            self.link.flush()
+        return choice
 
     def wait_tap(self):
         """指かペンで触って離すのを待ち、触った所（論理座標）を返す。"""
@@ -1236,20 +1389,22 @@ class App:
                 time.sleep_ms(20)
 
     def toast(self, text):
-        """枠の下の方に、短い知らせを出す（次に描き直すまで）。"""
+        """画面の下の方に、短い知らせを出す（3 秒で消す）。"""
         lcd = M5.Lcd
-        px, py, pw, ph = self.pad
         lcd.startWrite()
         lcd.setFont(lcd.FONTS.EFontJA24)
-        tw = min(pw - 20, lcd.textWidth(text) + 40)
-        x, y = px + (pw - tw) // 2, py + ph - 70
+        tw = min(self.W - 20, lcd.textWidth(text) + 40)
+        x, y = (self.W - tw) // 2, self.H - 90
+        self.toast_t = time.ticks_ms()
         lcd.fillRect(x, y, tw, 50, BLACK)
         lcd.setTextColor(WHITE)
-        lcd.drawCenterString(text, px + pw // 2, y + 13)
+        lcd.drawCenterString(text, self.W // 2, y + 13)
         lcd.setTextColor(BLACK)
         lcd.endWrite()
 
     def choose(self, name):
+        if self.clip and name != self.link.peer:
+            self.open_clip(None)  # 切り抜きは、もとの PC にしか無い
         self.conf["pc"] = name
         save_conf(self.conf)
         self.picking = False
@@ -1268,7 +1423,7 @@ class App:
         else:
             ok = L.connect(name, self.name)
         if ok:
-            if L.screen != old:
+            if L.screen != old and not self.clip:
                 self.layout()
             else:
                 self.draw_all(True)
@@ -1302,15 +1457,30 @@ class App:
             self.status_now()
             return
         for line in lines:
+            if isinstance(line, tuple):  # 切り抜きの絵。切り替えた後に届いた古いものは捨てる
+                if self.clip and self.clip[0] == line[0]:
+                    self.got_frame(line[1])
+                continue
             if isinstance(line, bytes):
-                self.got_frame(line)
+                if not self.clip:
+                    self.got_frame(line)
                 continue
             f = line.split(" ", 3)
             if f[0] == "S" and len(f) >= 3:
                 scr = (int(f[1]), int(f[2]))
                 if scr != L.screen:
                     L.screen = scr
-                    self.layout()
+                    if not self.clip:
+                        self.layout()
+            elif f[0] == "Q" and len(f) >= 4:  # PC で切り抜きがコピーされた
+                self.got_clip((int(f[1]), max(1, int(f[2])), max(1, int(f[3]))))
+            elif f[0] == "L" and len(f) >= 3:
+                if f[2] == "1":
+                    if self.clip and self.clip[0] == int(f[1]):
+                        self.clip_saved = True
+                    self.toast("PC のクリップボードに入れました")
+                else:
+                    self.toast("コピーできませんでした（元の切り抜きが PC にありません）")
             elif f[0] == "C":
                 self.clear()
             elif f[0] == "J" and len(f) > 1:  # 中継・Bluetooth: 今つながっているブラウザの数。増えたら線を全部送り直す
@@ -1326,9 +1496,17 @@ class App:
 
     def ask_frame(self):
         """PC の画面が変わっていたら送ってもらう（書いている間とその直後は聞かない）。"""
-        if not (self.mirror and self.link.connected()) or self.picking or self.cur:
+        if not (self.look() and self.link.connected()) or self.picking or self.cur:
             return
         now = time.ticks_ms()
+        if self.clip:  # 切り抜きは変わらないので、枠の大きさが決まるたびに 1 回だけもらう
+            if self.pending is not None:
+                self.got_frame(self.pending)
+            elif self.force:
+                self.force = False
+                k = self.SW / self.W0
+                self.link.send("T %d %d %d %d" % (self.clip[0], int(self.pad[2] * k), int(self.pad[3] * k), 1 if self.look() == 2 else 0))
+            return
         poll = BLE_POLL_MS if self.link.ble else POLL_MS
         if time.ticks_diff(now, self.last_ink) < QUIET_MS or time.ticks_diff(now, self.req_t) < poll:
             return
@@ -1348,7 +1526,7 @@ class App:
             self.pending = data
             return
         self.pending = None
-        if not self.mirror:
+        if not self.look():
             return
         try:
             w, h, _ow, _oh = _lcd.jpg_load(FRAME_KEY, data, 0, 0)
@@ -1448,6 +1626,8 @@ class App:
                 last_net = now
                 self.poll_net()
                 self.ask_frame()
+                if self.toast_t is not None and time.ticks_diff(now, self.toast_t) > 3000:
+                    self.draw_all()
                 self.link.flush()
                 if pen:
                     self.check_tilt()
