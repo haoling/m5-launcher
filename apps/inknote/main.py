@@ -113,20 +113,17 @@ STAMPS = _stamps()
 
 def load_conf():
     try:
-        with open(CONF) as f:
-            return json.load(f)
+        return inksvg.read_json(CONF)
     except (OSError, ValueError):
         return {}
 
 
 def save_conf(c):
     try:
-        with open(CONF + ".new", "w") as f:
-            json.dump(c, f)
+        inksvg.write_json(CONF + ".new", c)
         os.rename(os.sd_map(CONF + ".new"), os.sd_map(CONF))
     except (OSError, AttributeError):
-        with open(CONF, "w") as f:
-            json.dump(c, f)
+        inksvg.write_json(CONF, c)
 
 
 def load_styles():
@@ -604,9 +601,7 @@ class Page:
             self.dirty_x = True
             return
         with open(self.path + ".new", "wb") as f:
-            f.write(self._header())
-            for st in self.strokes:
-                f.write(self._rec(st))
+            f.write(b"".join([self._header()] + [self._rec(st) for st in self.strokes]))  # まとめて 1 回で（inksvg.read_json と同じわけ）
         os.rename(sd_path(self.path + ".new"), sd_path(self.path))
         self.dirty_jpg = True
         self.dirty_x = True
@@ -1117,16 +1112,14 @@ class Note:
 
     def load_info(self):
         try:
-            with open(self.dir + "/" + INFO) as f:
-                d = json.load(f)
+            d = inksvg.read_json(self.dir + "/" + INFO)
             return d if isinstance(d, dict) else {}
         except (OSError, ValueError):
             return {}
 
     def save_info(self):
         p = self.dir + "/" + INFO
-        with open(p + ".new", "w") as f:
-            json.dump(self.info, f)
+        inksvg.write_json(p + ".new", self.info)
         os.rename(sd_path(p + ".new"), sd_path(p))
 
     def stamp(self, name):
