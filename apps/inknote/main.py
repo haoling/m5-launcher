@@ -2644,10 +2644,10 @@ class Note:
         if out[1]:
             if self.single:
                 raise blockrun.Trouble("1 ページだけ開いているので、次のページを作れません")
-            out[1] = self.copied(out[1])
+            out[1] = self.to_copy(out[1])
         return out
 
-    def copied(self, sts):
+    def to_copy(self, sts):
         """次のページに写すもの（部品とロックしたもの）"""
         gs = set(grp(c) for c, _p in sts if inksvg.is_part(c))
         return [st for st in sts if is_locked(st[0]) or grp(st[0]) in gs]
@@ -2659,7 +2659,7 @@ class Note:
         ps = self.parts_all(sts)
         new = list(sts)
         self.with_values(new, ps, parts.next_values([p[2] for p in ps], now))
-        return self.refreshed(self.copied(new), now)
+        return self.refreshed(self.to_copy(new), now)
 
     def add_next(self, sts):
         """すぐ後ろに、大きさ・紙・敷いた画像が同じで、線が sts のページを足して開く"""
