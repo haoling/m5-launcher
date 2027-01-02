@@ -519,7 +519,7 @@ def views(parts, now):
 
 def changes(old, new):
     """部品の並び old と new の、違う値（tap の返事と同じ形。無くなった鍵は None）"""
-    return {i: d for i, d in enumerate([{k: q.get(k) for k in ("value", "at", "view") if q.get(k) != p.get(k)}
+    return {i: d for i, d in enumerate([{k: q.get(k) for k in ("value", "at", "view", "tint") if q.get(k) != p.get(k)}
                                         for p, q in zip(old, new)]) if d}
 
 
