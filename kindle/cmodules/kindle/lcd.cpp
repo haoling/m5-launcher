@@ -1067,29 +1067,47 @@ const uint8_t BAYER[8][8] = {
 };
 }  // namespace
 
-// dither(): スプライト全体を白と黒だけにする（組織的ディザ 8x8）。灰色の絵を、灰色を出せない速い書き換え（DU / A2）で
+// dither([x, y, w, h]): スプライト全体（か、回転なしのドットの矩形の中だけ）を白と黒だけにする（組織的ディザ 8x8）。灰色の絵を、灰色を出せない速い書き換え（DU / A2）で
 // 出すため（flush は灰色が 1 画素でもあると GL16 に落とす）。ほぼ白・ほぼ黒は、点が散らないようにそのまま白・黒にする
-static mp_obj_t l_dither(void) {
+static mp_obj_t l_dither(size_t n_args, const mp_obj_t *args) {
     need();
+    int x0 = 0, y0 = 0, x1 = SW, y1 = SH;
+    if (n_args >= 4) {
+        int x = I(args[0]), y = I(args[1]), w = I(args[2]), h = I(args[3]);
+        x0 = x < 0 ? 0 : x;
+        y0 = y < 0 ? 0 : y;
+        x1 = x + w > SW ? SW : x + w;
+        y1 = y + h > SH ? SH : y + h;
+        if (x0 >= x1 || y0 >= y1) return mp_const_none;
+    }
     uint8_t *px = (uint8_t *)sp->getBuffer();
-    for (int y = 0; y < SH; y++) {
+    for (int y = y0; y < y1; y++) {
         uint8_t th[8];
         for (int i = 0; i < 8; i++) th[i] = (uint8_t)(34 + BAYER[y & 7][i] * 3);  // 34〜223
         uint8_t *row = px + (size_t)y * SW * CB;
         if (CB == 1) {
-            for (int x = 0; x < SW; x++) row[x] = row[x] > th[x & 7] ? 0xFF : 0x00;
+            for (int x = x0; x < x1; x++) row[x] = row[x] > th[x & 7] ? 0xFF : 0x00;
         } else {
-            for (int x = 0; x < SW; x++) {
+            for (int x = x0; x < x1; x++) {
                 uint8_t *q = row + x * 3;
                 int v = (q[0] * 77 + q[1] * 150 + q[2] * 29) >> 8;
                 q[0] = q[1] = q[2] = v > th[x & 7] ? 0xFF : 0x00;
             }
         }
     }
-    mark_all();
+    if (n_args < 4) {
+        mark_all();
+        return mp_const_none;
+    }
+    // (x0, y0) からの矩形は回転なしのドットなので、じかに「まだ出していない範囲」に足す
+    if (x0 < dx0) dx0 = x0;
+    if (y0 < dy0) dy0 = y0;
+    if (x1 > dx1) dx1 = x1;
+    if (y1 > dy1) dy1 = y1;
+    if (!pending_mode || epd_mode < pending_mode) pending_mode = epd_mode;
     return mp_const_none;
 }
-static MP_DEFINE_CONST_FUN_OBJ_0(l_dither_obj, l_dither);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(l_dither_obj, 0, 4, l_dither);
 
 // --- 手書き（ノートアプリ）: スプライトのドット（回転なし）にじかに描く。字や図形と違い拡大しないので、画面の細かさのまま線が引ける
 //

@@ -279,12 +279,14 @@ final class Overlay {
 final class Capture {
     var last: [UInt8]?
 
-    // screen の番号（screencapture -D は 1 から）で撮り、w x h の JPEG にする。変わっていなければ nil
-    func grab(display: Int, w: Int, h: Int, force: Bool, color: Bool) -> Data? {
-        let tmp = NSTemporaryDirectory() + "m5pcpen-shot.png"
+    // screen の番号（screencapture -D は 1 から）で撮り、w x h の JPEG にする。変わっていなければ nil。
+    // quality（1〜100）があれば速さ優先: 撮るときの書き出しと縮め方も軽くする（大きい画面の PNG は、作るのも読むのも遅い）
+    func grab(display: Int, w: Int, h: Int, force: Bool, color: Bool, quality: Int? = nil) -> Data? {
+        let kind = quality == nil ? "png" : "jpg"
+        let tmp = NSTemporaryDirectory() + "m5pcpen-shot." + kind
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        p.arguments = ["-x", "-D", String(display), "-t", "png", tmp]  // -x: 音を出さない（マウスの矢印は -C を付けなければ写らない）
+        p.arguments = ["-x", "-D", String(display), "-t", kind, tmp]  // -x: 音を出さない（マウスの矢印は -C を付けなければ写らない）
         do { try p.run() } catch { return nil }
         p.waitUntilExit()
         guard let src = NSImage(contentsOfFile: tmp)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
@@ -296,11 +298,11 @@ final class Capture {
         let cs = color ? CGColorSpace(name: CGColorSpace.sRGB)! : CGColorSpaceCreateDeviceGray()
         let info = color ? CGImageAlphaInfo.noneSkipLast.rawValue : CGImageAlphaInfo.none.rawValue
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: info) else { return nil }
-        ctx.interpolationQuality = .high
+        ctx.interpolationQuality = quality == nil ? .high : .medium
         ctx.draw(src, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let out = ctx.makeImage() else { return nil }
         let rep = NSBitmapImageRep(cgImage: out)
-        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+        return rep.representation(using: .jpeg, properties: [.compressionFactor: Double(quality ?? 85) / 100])
     }
 
     static let tw = 64, th = 36
@@ -371,7 +373,7 @@ final class Server {
     var keys: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "keys") ?? [])  // q の中だけで使う
     var screenW = 1920, screenH = 1080
     var name = Host.current().localizedName ?? "Mac"
-    var grab: ((Int, Int, Bool, Bool) -> Data?)?  // 裏のスレッドで呼ぶ
+    var grab: ((Int, Int, Bool, Bool, Int?) -> Data?)?  // 裏のスレッドで呼ぶ
     private var listener: NWListener?
     private var clients: [Client] = []
     private var screen: Client?
@@ -455,7 +457,12 @@ final class Server {
             guard c === screen, a.count >= 3, let w = Int(a[1]), let h = Int(a[2]) else { return }
             let force = a.count > 3 && a[3] == "1"
             let color = a.count > 4 && a[4] == "1"
-            if let jpg = grab?(w, h, force, color) { c.sendImage(jpg) }
+            let quality = a.count > 5 ? Int(a[5]).map { max(1, min(100, $0)) } : nil
+            if let jpg = grab?(w, h, force, color, quality) {
+                c.sendImage(jpg)
+            } else if quality != nil {
+                c.send("F")  // 速さ優先のときは、変わっていないことも答える（Kindle がすぐ次を聞けるように）
+            }
         } else if !line.isEmpty && line != "N" {
             DispatchQueue.main.async { self.onLine?(c, line) }
         }
@@ -973,10 +980,10 @@ final class App: NSObject, NSApplicationDelegate {
                 self.redraw()
             }
         }
-        server.grab = { [weak self] w, h, force, color in
+        server.grab = { [weak self] w, h, force, color, quality in
             guard let self = self else { return nil }
             let display = DispatchQueue.main.sync { self.displayNumber() }
-            return self.capture.grab(display: display, w: w, h: h, force: force, color: color)
+            return self.capture.grab(display: display, w: w, h: h, force: force, color: color, quality: quality)
         }
         bt.onState = { [weak self] s in
             guard let self = self, self.btItem.state == .on else { return }

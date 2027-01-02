@@ -122,7 +122,8 @@ namespace M5PcPen
             Lines.Enqueue(new KeyValuePair<Client, string>(c, "!connected"));
         }
 
-        // G <幅> <高さ> <必ず> <カラー>: 画面を撮って、前に送ったときから変わっていれば（必ず が 1 なら必ず）「I <バイト数>」と JPEG を送る
+        // G <幅> <高さ> <必ず> <カラー> [<画質>]: 画面を撮って、前に送ったときから変わっていれば（必ず が 1 なら必ず）「I <バイト数>」と JPEG を送る。
+        // 画質（1〜100）が付いていれば速さ優先: 軽い撮り方をして、変わっていなければ「F」と答える（Kindle がすぐ次を聞けるように）
         void SendFrame(Client c, string[] a)
         {
             var cap = Capture;
@@ -130,10 +131,16 @@ namespace M5PcPen
             int w = int.Parse(a[1]), h = int.Parse(a[2]);
             bool force = a.Length > 3 && a[3] == "1";
             bool color = a.Length > 4 && a[4] == "1";
-            byte[] jpg;
-            try { jpg = cap.Grab(w, h, force, color); }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine("capture: " + ex.Message); return; }
-            if (jpg == null) return;
+            int quality;
+            if (a.Length <= 5 || !int.TryParse(a[5], out quality)) quality = 0;
+            byte[] jpg = null;
+            try { jpg = quality > 0 ? cap.GrabFast(w, h, force, color, quality) : cap.Grab(w, h, force, color); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine("capture: " + ex.Message); }
+            if (jpg == null)
+            {
+                if (quality > 0) c.Send("F");
+                return;
+            }
             c.SendRaw(Encoding.ASCII.GetBytes("I " + jpg.Length + "\n"), jpg);
         }
 
