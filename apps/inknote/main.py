@@ -1015,6 +1015,7 @@ class Note:
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
         self.paper = self.conf.get("paper", "lines")
         self.eraser = False
+        self.opened = None  # いちばん後に開いた文書
         self.tool = self.conf.get("tool", "pen")
         self.marker_i = int(self.conf.get("marker", 3)) % len(COLORS)  # 蛍光ペンの色は、ペンの色と別に覚える
         self.mcol = inksvg.marker_col(COLORS[self.marker_i][1]) if INK2 else 0
@@ -1150,6 +1151,12 @@ class Note:
             at = self.conf.get("at") or {}
             at[self.doc] = i
             self.conf["at"] = at
+            if self.opened != self.doc:  # 前に使った道具が残っていると、書けないように見えるので、段のある文書はペンから始める
+                self.opened = self.doc
+                if self.marks():
+                    self.eraser = False
+                    if self.tool not in ("pen", "marker"):
+                        self.tool = self.conf["tool"] = "pen"
             save_conf(self.conf)
         self.draw_all(flash=True)
         self.recount()
@@ -3717,7 +3724,8 @@ class Note:
         """文書の一覧を出して選んでもらう。選んだ名前か NEW_DOC か None（やめた）"""
         lcd = M5.Lcd
         new = dict([("/" + t[0], "＋ 新しい" + t[0]) for t in TEMPLATES], **{NEW_DOC: "＋ 新しいノート", DEFAULT_DOC: "ノート"})
-        docs = [NEW_DOC] + ["/" + t[0] for t in TEMPLATES] + list_docs()
+        docs = list_docs()
+        docs = [NEW_DOC] + ["/" + t[0] for t in TEMPLATES if t[0] not in docs] + docs  # もう作ったひな形は出さない
         x, w, ih = 60, self.W - 120, 72
         y0 = self.BAR + 20
         per = max(1, (self.H - y0 - 40) // ih - 1)  # 1 行は「前へ・次へ・やめる」
