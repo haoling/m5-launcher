@@ -27,7 +27,7 @@ from launcher import gfx
 from launcher.nap import nap
 
 import sdata
-from sdata import ANTI, COLORS, CROSS, EMPTY, LINE
+from sdata import COLORS, CROSS, EMPTY, LINE
 
 W, H = 632, 840
 M5.set_logical(W, H)
@@ -733,7 +733,7 @@ class App:
 
     def tools(self, gm):
         """下の 2 段の道具 [(名前, 箱)]。名前は 0（線）/ 色の番号 / "undo" など / (もと, 変えた後)。"""
-        r1 = [0] + gm.pens() + ["undo", "reset"]
+        r1 = [0] + gm.inks() + ["undo", "reset"]
         r2 = (list(sdata.MERGES) if len(gm.ks) == 3 else []) + ["out", "hint", "check"]
         out = []
         for names, y in ((r1, ROW1_Y), (r2, ROW2_Y)):
@@ -772,7 +772,7 @@ class App:
             box(x, y, w, h, on)
             lcd.fillCircle(x + 24, cy, 15, BG)
             lcd.fillCircle(x + 24, cy, 13, COLORS[name][1])
-            text_mid(COLORS[name][0], x + 36, y, w - 40, h, BG if on else FG, SMALL if name == ANTI else BIG)
+            text_mid(COLORS[name][0], x + 36, y, w - 40, h, BG if on else FG, BIG)
 
     def play(self, i):
         st, lcd = self.store, M5.Lcd
@@ -784,8 +784,8 @@ class App:
         marked = [False]  # ヒント・まちがいの印が盤に出ているか
         shown = [None]  # 出している文
         dirty = [False, 0]  # 残していない変更があるか・その時刻
-        rules = ("同じ色のマスは、全部が輪の同じ側です。", "赤と青は必ず反対側です。", "3色のうち2色が同じ側で、残りの1色だけが反対側です。")
-        guide = HOWTO if gm.stage.k == 1 else rules[gm.stage.k - 1] + HOWTO
+        rules = ("赤と青は必ず反対側です。", "3色のうち2色が同じ側で、残りの1色だけが反対側です。")
+        guide = rules[gm.stage.k - 2] + HOWTO
 
         def say(t):
             if t == shown[0]:
@@ -941,7 +941,7 @@ class App:
                 changed()
                 clear_marks()
                 if gm.m != before[3]:
-                    if self.pen not in [0] + gm.pens():
+                    if self.pen not in [0] + gm.inks():
                         self.pen = gm.eff(self.pen)
                     draw_board()
                     say(guide)
@@ -957,7 +957,7 @@ class App:
             else:  # 色を変える
                 gm.set_merge(name)
                 set_bare(False)
-            if self.pen not in [0] + gm.pens():
+            if self.pen not in [0] + gm.inks():
                 self.pen = gm.eff(self.pen)
             changed()
             draw_board()
@@ -1118,7 +1118,7 @@ class App:
             elif kind == "A":  # ページ送りボタン: 1 手戻す / 道具を替える
                 do_tool("undo")
             elif kind == "C":
-                ps = [0] + gm.pens()
+                ps = [0] + gm.inks()
                 do_tool(ps[(ps.index(self.pen) + 1) % len(ps)])
 
 

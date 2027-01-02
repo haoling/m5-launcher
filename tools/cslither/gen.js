@@ -27,7 +27,7 @@ function region() {
   return g;
 }
 function paint(g) { // 3 色なら、どれか 1 色だけが反対側
-  const col = Array(n * n).fill(0), base = R() < .5 ? 1 : 0, odd = k === 1 ? 0 : 1 + (R() * k | 0), dens = { 1: .28, 2: .34, 3: .36 }[k];
+  const col = Array(n * n).fill(0), base = R() < .5 ? 1 : 0, odd = 1 + (R() * k | 0), dens = { 2: .34, 3: .36 }[k];
   for (let c = 1; c <= k; c++) {
     let m = Math.round(n * n * dens / k);
     for (const i of shuf([...g.keys()])) { if (!m) break; if (g[i] !== (c === odd ? 1 - base : base) || col[i] || nb(i).some(x => x >= 0 && col[x] === c)) continue; col[i] = c; m--; }

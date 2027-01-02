@@ -12,15 +12,12 @@ SAVE = "/sd/config/cslither.json"
 
 # 辺の状態
 EMPTY, LINE, CROSS = 0, 1, 2
-# 書き込みの色: 1〜3 は問題と同じ色、ANTI は「その色の反対側」（1 色の問題だけで使う）
-ANTI = 9
 
 # 色の番号 → (名前, 塗る色, その上に書く字の色)。Colorsoft で見分けやすい色
 COLORS = {
     1: ("赤", 0xE00010, 0xFFFFFF),
     2: ("青", 0x0028D0, 0xFFFFFF),
     3: ("黄", 0xFFD000, 0x000000),
-    ANTI: ("反対", 0x909090, 0x000000),
 }
 MERGES = ((3, 1), (3, 2), (2, 1))  # 3 色の問題で選べる「色を変える」（もと, 変えた後）
 NUM = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
@@ -312,7 +309,7 @@ class Game:
             o, m = int(o), (int(m[0]), int(m[1])) if m else 0
         except (ValueError, AttributeError, IndexError):
             return
-        ok = set(self.ks + [0, ANTI])
+        ok = set(self.ks + [0])
         if (len(e) == len(self.e) and len(c) == len(self.c) and max(e) <= CROSS and set(c) <= ok and o in ok
                 and (not m or len(self.ks) == 3 and m in MERGES)):
             self.e, self.c, self.o, self.m = e, c, o, m
@@ -330,15 +327,8 @@ class Game:
         """今の盤にある色。"""
         return sorted({self.eff(k) for k in self.ks})
 
-    def pens(self):
-        """書き込みに使える色。"""
-        ks = self.inks()
-        return ks + [ANTI] if len(self.ks) == 1 else ks
-
     def side(self, k):
         """色 k の本当の側（1 が内）。"""
-        if k == ANTI:
-            return 1 - self.side(self.ks[0])
         return self.inside[self.base.index(k)]
 
     # ---- 操作
@@ -387,7 +377,7 @@ class Game:
             self.e, self.c, self.o, self.m = [0] * len(self.e), [0] * len(self.c), 0, 0
 
     def next_outside(self):
-        ks = [0] + self.pens()
+        ks = [0] + self.inks()
         self._snap()
         self.o = ks[(ks.index(self.eff(self.o)) + 1) % len(ks)]
 
@@ -722,7 +712,7 @@ class Game:
 class Store:
     """クリアの記録と途中の盤面。
 
-    {"clear": [0, 3, ...], "play": {"3": Game.encode()}, "last": 最後に遊んだ問題, "v": 1}   番号は 0 から
+    {"clear": [0, 3, ...], "play": {"3": Game.encode()}, "last": 最後に遊んだ問題, "v": 2}   番号は 0 から
     """
 
     def __init__(self, path=None):
@@ -736,7 +726,7 @@ class Store:
                 break
             except (OSError, ValueError):
                 pass
-        if not isinstance(d, dict):
+        if not isinstance(d, dict) or d.get("v") != 2:  # 1 は、1 色の問題があったころの番号
             return
         try:
             self.clear = set(int(v) for v in d.get("clear") or [])
@@ -755,7 +745,7 @@ class Store:
         tmp = self.path + ".tmp"
         try:
             with open(tmp, "w") as f:
-                json.dump({"clear": sorted(self.clear), "play": self.play, "last": self.last, "v": 1}, f)
+                json.dump({"clear": sorted(self.clear), "play": self.play, "last": self.last, "v": 2}, f)
             try:
                 os.remove(self.path)
             except OSError:

@@ -11,7 +11,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 APP = os.path.join(ROOT, "apps", "cslither")
 sys.path.insert(0, APP)
 import sdata  # noqa: E402
-from sdata import ANTI, CROSS, EMPTY, LINE, Game, Solver  # noqa: E402
+from sdata import CROSS, EMPTY, LINE, Game, Solver  # noqa: E402
 
 STAGES = sdata.load_stages(os.path.join(APP, "stages.txt"))
 
@@ -127,17 +127,22 @@ class GameTest(unittest.TestCase):
             g.tap_edge(5)
         self.assertEqual(g.hist, [], "ひと回りしたら手に残らない")
 
-    def test_merge_and_pens(self):
+    def test_merge_and_inks(self):
         g = Game(first(k=3))
-        self.assertEqual(g.pens(), [1, 2, 3])
+        self.assertEqual(g.inks(), [1, 2, 3])
         g.set_merge((3, 1))
-        self.assertEqual((g.pens(), g.eff(3)), ([1, 2], 1))
+        self.assertEqual((g.inks(), g.eff(3)), ([1, 2], 1))
         g.set_merge((3, 2))
         self.assertEqual(g.eff(3), 2)
         g.set_merge((3, 2))
         self.assertEqual(g.m, 0)
         self.assertEqual(sum(1 for a, b in sdata.MERGES if g.side(a) == g.side(b)), 1, "まとめられる組は 1 つだけ")
-        self.assertEqual(Game(first(k=1)).pens(), [1, ANTI])
+
+    def test_two_or_three_colors(self):
+        """1 色の問題は無い（2 色は必ず反対側なので、色は 2 つから）。"""
+        for st in STAGES:
+            self.assertIn(st.k, (2, 3))
+            self.assertEqual(len(set(st.colors()) - {0}), st.k)
 
     def test_wrong(self):
         g = Game(first(k=2))
@@ -171,9 +176,10 @@ class GameTest(unittest.TestCase):
             s.save()
             t = sdata.Store(p)
             self.assertEqual((t.clear, t.play, t.last), ({3}, {"4": "x"}, 4))
-            with open(p, "w") as f:
-                json.dump([1], f)
-            self.assertEqual(sdata.Store(p).clear, set())
+            for old in ([1], {"clear": [1], "play": {}, "last": 1, "v": 1}):  # 壊れた記録と、前の番号の記録は使わない
+                with open(p, "w") as f:
+                    json.dump(old, f)
+                self.assertEqual(sdata.Store(p).clear, set())
 
     def test_cross_rest(self):
         """線の数が合った数字の残りの辺だけが、1 手でバツになる。"""

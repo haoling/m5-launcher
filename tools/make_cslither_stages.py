@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "apps", "cslither"))
 import sdata  # noqa: E402
 
 OUT = os.path.join(ROOT, "apps", "cslither", "stages.txt")
-SETS = ((5, 1, 5), (5, 2, 15), (7, 2, 25), (7, 3, 25), (10, 2, 20), (10, 3, 30))  # 大きさ、色数、問題数
+SETS = ((5, 2, 20), (7, 2, 25), (7, 3, 25), (10, 2, 20), (10, 3, 30))  # 大きさ、色数、問題数
 POOL = 3  # 候補を問題数の何倍作るか
 # 解くと出る絵（10x10、3 色の 30 問のうち 10 問）。# が輪の内側。穴は作れない
 PICTURES = {
@@ -65,7 +65,7 @@ def make(n, k, count, seed, pics=()):
 def main():
     jobs = []
     with ProcessPoolExecutor(os.cpu_count()) as ex:
-        for s, (n, k, count) in enumerate(SETS):
+        for s, (n, k, count) in enumerate(SETS, 1):
             pics = list(PICTURES.items()) if (n, k) == (10, 3) else []
             jobs.append((count - len(pics), [ex.submit(make, n, k, count, 1000 * s + j) for j in range(POOL)],
                          ex.submit(make, n, k, len(pics), 7, pics) if pics else None))
