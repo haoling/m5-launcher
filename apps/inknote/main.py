@@ -52,6 +52,7 @@ BLACK = 0x000000
 WHITE = 0xFFFFFF
 NOTES = "/sd/notes"
 DEFAULT_DOC = "note"
+HOME = 3, 2  # 文書の一覧の列と行
 NEW_DOC = "/new"  # 文書の一覧の「＋ 新しいノート」
 TEMPLATES = (("日記", "diary"),)  # 新しい文書のひな形（templates/<名前>.svg）。並びの鍵は "/<名前>"
 INBOX_CONF = "/sd/config/inbox.json"
@@ -1204,11 +1205,11 @@ class Note:
         if not self.local:
             self.conf["doc"] = doc
 
-    def list_pages(self):
+    def list_pages(self, d=None):
         """ページの名前（001、002-1 など）の並び。順番は名前で決まる"""
         names = set()
         try:
-            for n in os.listdir(sd_path(self.dir)):
+            for n in os.listdir(sd_path(d or self.dir)):
                 k, _d, ext = n.partition(".")
                 if ext in ("ink", "bg.jpg", "svg") and page_key(k):
                     names.add(k)
@@ -1291,9 +1292,10 @@ class Note:
 
     def rename_doc(self, old, new):
         os.rename(sd_path(NOTES + "/" + old), sd_path(NOTES + "/" + new))
-        m = self.conf.get("at") or {}
-        if old in m:
-            m[new] = m.pop(old)
+        for k in ("at", "cover"):
+            m = self.conf.get(k) or {}
+            if old in m:
+                m[new] = m.pop(old)
         self.xdirty = set()
         save_conf(self.conf)
 
@@ -1304,6 +1306,8 @@ class Note:
                 os.rename(sd_path(self.file(old, ext)), sd_path(self.file(new, ext)))
         if old in self.info:
             self.info[new] = self.info.pop(old)
+        if (self.conf.get("cover") or {}).get(self.doc) == old:
+            self.set_cover(self.doc, new)
         self.save_info()
 
     def svg_changed(self, doc, name):
@@ -1322,6 +1326,8 @@ class Note:
             remove(self.file(name, ext))
         self.info.pop(name, None)
         self.save_info()
+        if (self.conf.get("cover") or {}).get(self.doc) == name:
+            self.set_cover(self.doc, None)
 
     def say(self, text):
         """待っている間に出す（触らなくても次へ進む）"""
@@ -3299,24 +3305,8 @@ class Note:
                 self.pc_pair()
                 return
             if key == "doc":
-                self.draw_all()  # メニューを消してから一覧を出す
-                doc = self.pick_doc()
-                if doc and doc[0] == "/" and doc != NEW_DOC:
-                    for t in TEMPLATES:
-                        if doc == "/" + t[0]:
-                            import launcher
-
-                            self.new_from(t[0], "%s/templates/%s.svg" % (launcher.app_dir(), t[1]))
-                    return
-                if doc == NEW_DOC or doc and doc != self.doc:
-                    if doc == NEW_DOC:
-                        self.new_doc()
-                    else:
-                        self.set_doc(doc)
-                    self.open_page(self.cur)
-                    self.show_notices()
-                    return
-                break
+                self.home(True)
+                return
             if key == "paper":
                 keys = [k for k, _n in PAPERS]
                 now = self.page_paper()
@@ -4025,53 +4015,264 @@ class Note:
                 time.sleep_ms(10)
         return None
 
-    def pick_doc(self):
-        """文書の一覧を出して選んでもらう。選んだ名前か NEW_DOC か None（やめた）"""
-        lcd = M5.Lcd
-        new = dict([("/" + t[0], "＋ 新しい" + t[0]) for t in TEMPLATES], **{NEW_DOC: "＋ 新しいノート", DEFAULT_DOC: "ノート"})
-        docs = list_docs()
-        docs = [NEW_DOC] + ["/" + t[0] for t in TEMPLATES if t[0] not in docs] + docs  # もう作ったひな形は出さない
-        x, w, ih = 60, self.W - 120, 72
-        y0 = self.BAR + 20
-        per = max(1, (self.H - y0 - 40) // ih - 1)  # 1 行は「前へ・次へ・やめる」
-        top = (docs.index(self.doc) // per) * per if self.doc in docs else 0
-        while True:
-            shown = docs[top:top + per]
-            rows = len(shown) + 1
-            lcd.startWrite()
-            lcd.fillRect(x - 4, y0 - 4, w + 8, ih * rows + 8, BLACK)
-            lcd.fillRect(x, y0, w, ih * rows, WHITE)
+    # --- 文書の一覧（起動したときと、≡ の「文書」）
+    #
+    # 絵は、ページの画像（NNN.jpg）を縮めて使う。まだ無い・古いものは、一覧を出したあとで 1 枚ずつ作る。
+    # どのページを絵にするかは inknote.json の "cover"（{文書: ページの名前}。無ければ最後のページ）
+
+    def doc_pages(self, doc):
+        return self.list_pages(NOTES + "/" + doc)
+
+    def cover(self, doc, pages):
+        """絵にするページの名前。ページが無ければ None"""
+        c = (self.conf.get("cover") or {}).get(doc)
+        return c if c in pages else pages[-1] if pages else None
+
+    def set_cover(self, doc, name):
+        """name が None なら、最後のページ"""
+        m = self.conf.setdefault("cover", {})
+        if name:
+            m[doc] = name
+        else:
+            m.pop(doc, None)
+        save_conf(self.conf)
+
+    def thumb(self, doc, name):
+        """絵のファイル（無ければ None）と、作り直すか"""
+        base = "%s/%s/%s" % (NOTES, doc, name)
+        ink, jpg = stamp_of(base + ".ink"), stamp_of(base + ".jpg")
+        if ink:
+            return base + ".jpg" if jpg else None, not jpg or jpg[1] < ink[1]
+        return base + ".bg.jpg" if exists(base + ".bg.jpg") else None, False
+
+    def thumb_make(self, doc, name):
+        """ページの画像を作る。スプライトに描くので、あとで一覧を描き直すこと"""
+        was, cur = self.doc, self.cur
+        self.set_doc(doc)
+        if name in self.pages:
+            self.cur = self.pages.index(name)
+            p = self.page = Page(self.page_path(self.cur), self.SW, self.SH)
+            self._form = self._marks = self._prog = self._ruled = None
+            sheet.dy = 0
+            self.draw_all(None)
+            try:
+                _lcd.save_jpg(sd_path(p.jpg()), 0, self.top, self.SW, self.SH - self.top, 85)
+            except (OSError, AttributeError) as e:
+                print("inknote: thumb", e)
+            self.page = None
+        self.set_doc(was)
+        self.cur = min(cur, len(self.pages) - 1)
+
+    def home_draw(self, docs, top, back, flash=False):
+        """一覧を描く。(押せる所 [(x, y, w, h, 鍵), ...], 作る絵 [(文書, ページ), ...])"""
+        lcd, W, H = M5.Lcd, self.W, self.H
+        cols, rows = HOME
+        gap, foot = 16, 64
+        hh = self.BAR + 8
+        cw = (W - gap * (cols + 1)) // cols
+        ch = (H - hh - foot - gap * rows) // rows
+        per = cols * rows
+        hits, todo = [], []
+
+        def btn(x, y, w, h, label, key):
+            lcd.fillRect(x, y, w, h, BLACK)
+            lcd.fillRect(x + 2, y + 2, w - 4, h - 4, WHITE)
+            lcd.drawCenterString(label, x + w // 2, y + (h - 24) // 2)
+            hits.append((x, y, w, h, key))
+
+        def fit(t, w):
+            if lcd.textWidth(t) <= w:
+                return t
+            while t and lcd.textWidth(t + "…") > w:
+                t = t[:-1]
+            return t + "…"
+
+        lcd.startWrite()
+        try:
+            lcd.fillScreen(WHITE)
             lcd.setFont(lcd.FONTS.EFontJA24)
-            lcd.setTextColor(BLACK, WHITE)
-            for i, d in enumerate(shown):
-                yy = y0 + i * ih
-                if i:
-                    lcd.fillRect(x + 12, yy, w - 24, 2, BLACK)
-                label = ("● " if d == self.doc else "") + new.get(d, d)
-                lcd.drawString(label, x + 24, yy + (ih - 24) // 2)
-            yy = y0 + len(shown) * ih
-            lcd.fillRect(x, yy, w, 2, BLACK)
-            third = w // 3
-            for k, label in enumerate(("◀ 前", "やめる", "次 ▶")):
-                lcd.drawCenterString(label, x + third * k + third // 2, yy + (ih - 24) // 2)
-            lcd.endWrite()
-            t = self.wait_tap()
+            lcd.setTextColor(BLACK)  # 地は塗らない（枠の線を消さないように）
+            bh = self.BAR - 18
+            btn(8, 8, 84, bh, "戻る" if back else "終了", "quit")
+            x = W - 8
+            for key, label in [(NEW_DOC, "＋ ノート")] + [("/" + t[0], "＋ " + t[0]) for t in TEMPLATES if t[0] not in docs]:
+                x -= 132
+                btn(x, 8, 124, bh, label, key)
+            lcd.drawString("文書を選ぶ", 112, 8 + (bh - 24) // 2)
+            lcd.fillRect(0, self.BAR - 2, W, 2, BLACK)
+            for i, d in enumerate(docs[top:top + per]):
+                x, y = gap + (i % cols) * (cw + gap), hh + gap // 2 + (i // cols) * (ch + gap)
+                pages = self.doc_pages(d)
+                name = self.cover(d, pages)
+                edge = 5 if d == self.doc else 2  # いちばん後に開いていた文書は、太い枠
+                th = ch - 78
+                lcd.fillRect(x, y, cw, th, BLACK)
+                lcd.fillRect(x + edge, y + edge, cw - edge * 2, th - edge * 2, WHITE)
+                path, old = self.thumb(d, name) if name else (None, False)
+                if old:
+                    todo.append((d, name))
+                if path:
+                    self.thumb_draw(d, name, path, x + edge, y + edge, cw - edge * 2, th - edge * 2)
+                elif old:
+                    lcd.drawCenterString("…", x + cw // 2, y + th // 2 - 12)
+                lcd.drawString(fit("ノート" if d == DEFAULT_DOC else d, cw - 64), x + 2, y + th + 10)
+                lcd.drawString("%d ページ" % max(1, len(pages)), x + 2, y + th + 46)
+                hits.append((x, y, cw, th, d))
+                hits.append((x, y + th, cw - 60, 78, d))
+                btn(x + cw - 56, y + th + 12, 56, 56, "≡", ("cover", d))
+            if len(docs) > per:
+                y = H - foot + 4
+                if top:
+                    btn(gap, y, 120, 52, "◀ 前", ("top", top - per))
+                if top + per < len(docs):
+                    btn(W - gap - 120, y, 120, 52, "次 ▶", ("top", top + per))
+                lcd.drawCenterString("%d / %d" % (top // per + 1, (len(docs) + per - 1) // per), W // 2, y + 14)
+        finally:
+            _lcd.jpg_clear()
+            lcd._depth -= 1
+            lcd._show(flash)
+        return hits, todo
+
+    def thumb_draw(self, doc, name, path, x, y, w, h):
+        """絵を (x, y, w, h)（論理座標）に収めて描く。紙より右と下の余白は切る"""
+        S = self.S
+        x, y, w, h = int(x * S), int(y * S), int(w * S), int(h * S)
+        try:
+            with open(path, "rb") as f:
+                data = inksvg.read_all(f)
+            if data[:2] != b"\xff\xd8":
+                if INK2:
+                    iw, ih = png_size(data)
+                    k = min(w / iw, h / ih)
+                    iw, ih = max(1, int(iw * k)), max(1, int(ih * k))
+                    if _lcd.item_img(-1, data, iw, ih):
+                        _lcd.item_draw(-1, x + (w - iw) // 2, y + (h - ih) // 2, 255, 1)
+                return
+            _w, _h, ow, oh = _lcd.jpg_load(BG_KEY, data, w, h)
+            sw, sh = ow, oh
+            if not path.endswith(".bg.jpg"):
+                i = self.covers.get(doc)
+                if i is None:
+                    try:
+                        i = self.covers[doc] = inksvg.read_json("%s/%s/%s" % (NOTES, doc, INFO))
+                    except (OSError, ValueError):
+                        i = self.covers[doc] = {}
+                i = i.get(name) or {}
+                if i.get("w") and i.get("h"):
+                    m = self.geom().scale(i["w"], i["h"])
+                    sw, sh = min(ow, int(i["w"] * m)), min(oh, int(i["h"] * m))
+            k = min(w / sw, h / sh)
+            dw, dh = max(1, int(sw * k)), max(1, int(sh * k))
+            _lcd.jpg_draw(BG_KEY, 0, 0, sw, sh, x + (w - dw) // 2, y + (h - dh) // 2, dw, dh)
+        except (OSError, ValueError, MemoryError, KeyError) as e:
+            print("inknote: thumb", path, repr(e))
+
+    def cover_menu(self, doc):
+        pages = self.doc_pages(doc)
+        now = (self.conf.get("cover") or {}).get(doc)
+        at = pages.index(now) + 1 if now in pages else 0
+        k = self.box("「%s」のサムネイルにするページ（いまは%s）" % ("ノート" if doc == DEFAULT_DOC else doc, " %d ページ" % at if at else "最後のページ"),
+                     [[("いつも最後のページ", "last")]] + ([[("ページを指定する", "page")]] if pages else []) + [[("やめる", None)]])
+        if k == "last":
+            self.set_cover(doc, None)
+        elif k == "page":
+            v = self.ask("何ページ目をサムネイルにしますか（1〜%d）" % len(pages), at or len(pages))
+            try:
+                v = int(float(v))
+            except (TypeError, ValueError):
+                return
+            self.set_cover(doc, pages[max(1, min(len(pages), v)) - 1])
+
+    def home(self, back=False):
+        """文書の一覧を出し、選んだ文書を開く。「終了」なら False。back なら「戻る」で、いまの文書に戻る"""
+        self.leave_page(False)
+        self.page = None
+        self.sel = self.drag = None
+        sheet.dy, self.up_at = 0, None
+        self.covers = {}  # 文書の pages.json
+        docs = list_docs()
+        per = HOME[0] * HOME[1]
+        top = docs.index(self.doc) // per * per if self.doc in docs else 0
+        draw = True
+        flash = True
+        bad = set()  # 作れなかった絵
+        at = [time.ticks_ms()]
+
+        def tick():
+            """触られるのを待つ間の仕事。一覧を描き直すなら True"""
+            if time.ticks_diff(time.ticks_ms(), at[0]) < 100:
+                return False
+            at[0] = time.ticks_ms()
+            if self.pc:
+                self.pc.hold = self.checking is not None
+                for e in self.pc.poll():
+                    if e[0] == "offer":  # PC の切り抜き。届いたら開く
+                        self.pc.take(self.SW, self.SH - self.top, 1 if getattr(_lcd, "is_color", lambda: False)() else 0)
+                    elif e[0] == "open":
+                        self.clip_open(e[1], e[2])
+                        return True
+            if self.checking is not None:
+                self.check_step()
+                if self.checked:
+                    self.check_take(False)
+                    return True
+            elif self.want:
+                self.sync_start()
+            return False
+
+        while True:
+            if draw:
+                docs = list_docs()
+                top = min(top, (len(docs) - 1) // per * per)
+                self.covers = {}
+                hits, todo = self.home_draw(docs, top, back, flash)
+                todo = [v for v in todo if v not in bad]
+                draw = flash = False
+            t = self.tap_now(20 if todo else 100)
             if t is None:
+                if tick():
+                    if self.page is not None:  # 切り抜きが開いた
+                        return True
+                    draw = True
+                elif todo:
+                    v = todo.pop(0)
+                    bad.add(v)
+                    self.thumb_make(*v)
+                    draw = not todo or len(bad) % 3 == 0
+                    if not draw:
+                        continue
                 continue
-            tx, ty = t
-            if not (x <= tx < x + w and y0 <= ty < y0 + ih * rows):
-                return None
-            r = (ty - y0) // ih
-            if r < len(shown):
-                return shown[r]
-            k = (tx - x) // third
-            if k == 0 and top > 0:
-                top -= per
-            elif k == 2 and top + per < len(docs):
-                top += per
-            elif k == 1:
-                return None
-            self.draw_all()
+            for x, y, w, h, key in hits:
+                if x <= t[0] < x + w and y <= t[1] < y + h:
+                    break
+            else:
+                continue
+            if isinstance(key, tuple):
+                if key[0] == "top":
+                    top = key[1]
+                else:
+                    self.cover_menu(key[1])
+                draw = True
+                continue
+            if key == "quit":
+                if not back:
+                    return False
+                self.open_page(self.cur)
+            elif key == NEW_DOC:
+                self.new_doc()
+                self.open_page(self.cur)
+            elif key[0] == "/":
+                import launcher
+
+                for name, file in TEMPLATES:
+                    if key == "/" + name:
+                        self.new_from(name, "%s/templates/%s.svg" % (launcher.app_dir(), file))
+            else:
+                if key != self.doc:
+                    self.set_doc(key)
+                self.open_page(self.cur)
+            self.show_notices()
+            return True
 
     def message(self, text):
         from launcher import gfx
@@ -4201,8 +4402,11 @@ class Note:
     def run(self):
         if self.pen and not self.pen.calibrated:
             self.calibrate()
-        self.sync_start()  # ページは先に開き、同期は裏で
-        self.open_page(self.cur)
+        self.sync_start()  # 画面は先に出し、同期は裏で
+        if self.single or self.imported or os.getenv("INKNOTE_DEMO"):
+            self.open_page(self.cur)
+        elif not self.home():
+            return
         if self.imported:
             self.message("届いた文書を取り込みました: " + "、".join(self.imported))
             self.draw_all()
