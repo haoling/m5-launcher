@@ -358,6 +358,18 @@ class Game:
             self.hist.pop()
             self._tap = -1
 
+    def cross_rest(self, c):
+        """線の数が数字と合っているマス c の、まだ何も付けていない辺を全部バツにする（1 手）。変えた辺を返す。"""
+        ids = self.sv.sides[c][1:]
+        if sum(1 for i in ids if self.e[i] == LINE) != self.clues[c]:
+            return []
+        ids = [i for i in ids if self.e[i] == EMPTY]
+        if ids:
+            self._snap()
+            for i in ids:
+                self.e[i] = CROSS
+        return ids
+
     def begin(self):
         """なぞって続けて変える操作の始め（ここまでを 1 手にする）。"""
         self._snap()

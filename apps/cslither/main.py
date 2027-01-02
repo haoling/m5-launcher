@@ -62,7 +62,7 @@ BACK = (0, 0, 116, HDR)  # 左上のボタンを触れる範囲
 CLEAN = (W - 72, 6, 64, HDR - 12)
 EXTRA = (CLEAN[0] - 8 - 116, 6, 116, HDR - 12)  # 色を消す / 次へ / もう一度
 
-HOWTO = "点と点の間を触ると、線→×→消す、の順に変わります。長押しですぐ×。なぞると続けて引けます。"
+HOWTO = "触ると線→×→消す、長押しで×、なぞると続けて線。線の数が合った数字を長押しすると、残りが×。"
 
 
 class Quit(Exception):
@@ -158,11 +158,11 @@ def button(x, y, w, h, label, on=False, font=BIG):
 
 
 def cross(x, y, s, color, t):
-    """バツ（s 四方の箱の中、太さ t）。"""
+    """バツ（s 四方の箱の中、太さ t）。drawLine の斜めの線はふちがぼけて灰色になり、遅い書き換えになるので、三角形で塗る。"""
     lcd = M5.Lcd
-    for d in range(-(t // 2), t - t // 2):
-        lcd.drawLine(x + d, y, x + s + d, y + s, color)
-        lcd.drawLine(x + s + d, y, x + d, y + s, color)
+    for a, b in ((x, x + s), (x + s, x)):
+        lcd.fillTriangle(a, y, a + t, y, b, y + s, color)
+        lcd.fillTriangle(a + t, y, b + t, y + s, b, y + s, color)
 
 
 def fold(t, font):
@@ -261,6 +261,14 @@ class Board:
             return None
         return (y - self.y0) // self.cs * self.n + (x - self.x0) // self.cs
 
+    def number_at(self, x, y):
+        """触った位置が、数字のあるマスの真ん中のあたりなら、そのマス。"""
+        c = self.cell_at(x, y)
+        if c is None or self.gm.clues[c] < 0:
+            return None
+        cx, cy = self.mid(c)
+        return c if max(abs(x - cx), abs(y - cy)) <= self.cs * 28 // 100 else None
+
     def outside(self, x, y):
         """盤の外の、色の丸を並べる所か。"""
         return self.cell_at(x, y) is None and AREA_Y <= y < MSG_Y
@@ -337,7 +345,7 @@ class Board:
             else:
                 lcd.fillRect(x + w // 2 - t // 2, y, t, h, FG)
         else:
-            cross(x + w // 2 - m, y + h // 2 - m, m * 2, FG, 2)
+            cross(x + w // 2 - m - 1, y + h // 2 - m, m * 2, FG, 2)
         if mark:
             frame(x, y, w, h, 3)
 
@@ -987,8 +995,14 @@ class App:
             if ev is None:
                 now = time.ticks_ms()
                 if mode == "edge" and time.ticks_diff(now, down_at) > LONG_MS:
-                    mode = "done"  # 長押し: いきなりバツ（バツなら消す）
-                    if edge is not None:
+                    mode = "done"  # 長押し
+                    num = board.number_at(*start)
+                    if num is not None:  # 数字の上: 線の数が合っていれば、残りの辺を全部バツに
+                        ids = gm.cross_rest(num)
+                        if ids:
+                            board.update_edges(ids)
+                            changed()
+                    elif edge is not None:  # 辺の近く: いきなりバツ（バツなら消す）
                         set_edge(edge, EMPTY if gm.e[edge] == CROSS else CROSS)
                 elif mode is None and dirty[0] and time.ticks_diff(now, dirty[1]) > SAVE_IDLE_MS:
                     keep()

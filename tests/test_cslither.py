@@ -175,6 +175,21 @@ class GameTest(unittest.TestCase):
                 json.dump([1], f)
             self.assertEqual(sdata.Store(p).clear, set())
 
+    def test_cross_rest(self):
+        """線の数が合った数字の残りの辺だけが、1 手でバツになる。"""
+        g = Game(next(s for s in STAGES if 2 in s.clues()))
+        c = g.clues.index(2)
+        ids = g.sv.sides[c][1:]
+        g.tap_edge(ids[0], LINE)
+        self.assertEqual(g.cross_rest(c), [])  # まだ 1 本
+        g.tap_edge(ids[1], LINE)
+        before = g.e[:]
+        self.assertEqual(sorted(g.cross_rest(c)), sorted(ids[2:]))
+        self.assertEqual([g.e[i] for i in ids], [LINE, LINE, CROSS, CROSS])
+        self.assertEqual(g.cross_rest(c), [])  # もう残っていない
+        g.undo()
+        self.assertEqual(g.e, before)
+
 
 if __name__ == "__main__":
     unittest.main()
