@@ -2,10 +2,12 @@
 # PC（ink-web、MicroPython の WebAssembly 版）と Kindle（m5-launcher の手書きノート）が、このファイルをそのまま使う。直すのは ink-web の側。
 #
 #   await press(code, parts, 番目, ui) → (前のページの部品の並び, 新しいページの部品の並びか None)。やめたら None
+#   await added(code, parts, 段, ui, 前) → 部品の並び。段を足したとき。やめたら None（段を足さない）
 #   recount(code, parts, ui)           → 部品の並び。値を直したときに、「変わるたびに」だけを動かす
 #   check(code)                        → 検査だけ
-#   parts = {"name","group","kind","value","at",…} の並び（ページの順）。渡したものは変えない。動かせなければ Trouble を投げる
-#   ui = now() → (年, 月, 日, 時, 分)、confirm(文)・number(文, 今の数)・pick(文, 選択肢の並び) は await できること。やめたら None
+#   parts = {"name","group","kind","value","at","band",…} の並び（ページの順）。band は上から何番目の段のものか（段の部品は自分の番号、段の外なら None か無し）。
+#   press と added の最後の「前」は、前のページの parts（無ければ省く）。渡したものは変えない。動かせなければ Trouble を投げる
+#   ui = now() → (年, 月, 日, 時, 分)、confirm(文)・number(文, 今の数)・pick(文, 選択肢の並び)・date(文, "yyyy/MM/dd") → "yyyy/MM/dd" は await できること。やめたら None
 # 時間切れの KeyboardInterrupt は、ここでは捕まえない。
 
 MAX_LOOP = 10000  # 1 回押す間に、繰り返しが回れる数
@@ -26,8 +28,12 @@ class Quit(Exception):  # 「やめる」。変えたものを全部捨てる
 # ---------------------------------------------------------------- 動かす前の検査
 # 1 行に 1 つの文だけ、呼べるのは下の関数だけ、「.」と「[ ]」は使えない。だから、部品の値を変えることと聞くことしかできない。
 
-SYNC = ("値", "入れる", "見せる", "チェックの数", "合計", "押した時刻", "今", "日数", "日後", "つなぐ", "四捨五入", "切り上げ", "切り捨て", "整数", "余り", "やめる", "range")
-ASKS = ("聞く", "数を聞く", "選ぶ")
+SYNC = ("値", "入れる", "見せる", "チェックの数", "合計", "押した時刻", "今", "日数", "日後", "つなぐ", "四捨五入", "切り上げ", "切り捨て", "整数", "余り", "やめる", "range",
+        "色", "休日", "日付の形", "前の段", "最初の段")
+ASKS = ("聞く", "数を聞く", "選ぶ", "日付を聞く")
+SHOWS = ("見せる", "色")  # 「変わるたびに」だけ
+LIVE = ASKS + ("次のページ", "前の段")  # 押されたときと、段が足されたときだけ
+EVENTS = ("押されたとき", "段が足されたとき", "段ごとに")  # 後ろに ("名前") が付くきっかけ
 WORDS = ("and", "or", "not", "if", "else", "True", "False", "None", "await")
 OPS2 = ("==", "!=", "<=", ">=", "//")
 OPS1 = "+-*/<>(),"  # % は、文字に使うと書式になって止まらなくなるので、通さない
@@ -107,9 +113,9 @@ def _expr(ts, names, live):
                     raise Trouble("「" + t + "」の後ろに ( がありません")
                 if t in ASKS and (k == 0 or ts[k - 1][1] != "await"):
                     raise Trouble("「" + t + "」の前に await がありません")
-                if t == "見せる" and live:
-                    raise Trouble("「見せる」は、「何かが変わるたびに」の中で使います")
-                if (t in ASKS or t == "次のページ") and not live:
+                if t in SHOWS and live:
+                    raise Trouble("「" + t + "」は、「何かが変わるたびに」の中で使います")
+                if t in LIVE and not live:
                     raise Trouble("「" + t + "」は、「何かが変わるたびに」の中では使えません")
             elif call or t not in names:
                 raise Trouble("「" + t + "」は使えません")
@@ -124,7 +130,7 @@ def _expr(ts, names, live):
 
 
 def _name(t):
-    return t[0] == "w" and t[1][0] != "_" and t[1] not in WORDS + SYNC + ASKS + HEADS + ("次のページ", "押されたとき", "変わるたびに", "def", "async", "in", "return", "pass", "break", "continue")
+    return t[0] == "w" and t[1][0] != "_" and t[1] not in WORDS + SYNC + ASKS + HEADS + EVENTS + ("次のページ", "変わるたびに", "def", "async", "in", "return", "pass", "break", "continue")
 
 
 def check(code):
@@ -151,18 +157,21 @@ def check(code):
             raise Trouble("長すぎる行があります")
         if ind == 0:
             if t[0] == "@" and deco is None:
-                if not (t == ["@", "変わるたびに"] or (len(t) == 5 and t[1:3] == ["押されたとき", "("] and ts[3][0] == "s" and t[4] == ")")):
+                if not (t == ["@", "変わるたびに"] or (len(t) == 5 and t[1] in EVENTS and t[2] == "(" and ts[3][0] == "s" and t[4] == ")")):
                     raise Trouble("「" + s + "」は使えません")
                 deco = t[1]
                 out.append(s)
                 continue
-            live = deco == "押されたとき"
-            if live and not (len(t) == 7 and t[:2] == ["async", "def"] and _name(ts[2]) and t[3:] == ["(", "押した部品", ")", ":"]):
+            tap = deco == "押されたとき"
+            live = tap or deco == "段が足されたとき"
+            if tap and not (len(t) == 7 and t[:2] == ["async", "def"] and _name(ts[2]) and t[3:] == ["(", "押した部品", ")", ":"]):
                 raise Trouble("「押されたとき」の後ろの形が違います")
+            if deco == "段が足されたとき" and not (len(t) == 6 and t[:2] == ["async", "def"] and _name(ts[2]) and t[3:] == ["(", ")", ":"]):
+                raise Trouble("「段が足されたとき」の後ろの形が違います")
             if not live and not (deco and len(t) == 5 and w == "def" and _name(ts[1]) and t[2:] == ["(", ")", ":"]):
                 raise Trouble("「" + s + "」は、きっかけの外には書けません")
             deco = None
-            names = ["押した部品"] if live else []
+            names = ["押した部品"] if tap else []
             for j in range(k + 1, len(lines)):  # この動きの中の変数
                 if lines[j][0] == 0:
                     break
@@ -301,6 +310,14 @@ def text_of(p):
     return " ".join(s.split("\n"))
 
 
+COLORS = {"黒": "#000000", "赤": "#e5243f", "橙": "#ff8a00", "黄": "#ffd400", "緑": "#1fa84a", "青": "#1b74e4", "桃": "#ff3e8a", "白": "#ffffff"}
+
+
+def color_of(p):
+    """見せる文字（ink:id が v と label のもの）の色。None なら、いまの色のまま"""
+    return COLORS.get(p.get("tint")) or p.get("color")
+
+
 def label_of(p):
     """チェックとボタンの、横や中の文字（ink:id が label のもの）"""
     return " ".join((p.get("label") or p.get("name") or "").split("\n"))
@@ -345,39 +362,83 @@ def _read(v):
 def _form(form, n):
     y, m, d, hh, mm = n
     s = form.replace("曜", WEEK[(_days(y, m, d) + 3) % 7])
-    for k, v in (("yyyy", "%04d" % y), ("MM", "%02d" % m), ("dd", "%02d" % d), ("HH", "%02d" % hh), ("mm", "%02d" % mm)):
+    for k, v in (("yyyy", "%04d" % y), ("MM", "%02d" % m), ("dd", "%02d" % d), ("HH", "%02d" % hh), ("mm", "%02d" % mm), ("M", str(m)), ("d", str(d))):
         s = s.replace(k, v)
-    return int(s) if form in ("yyyy", "MM", "dd", "HH", "mm") else s
+    return int(s) if form in ("yyyy", "MM", "dd", "HH", "mm", "M", "d") else s
+
+
+def _named(z):
+    """法律が名前を付けた祝日か（振替休日と、はさまれた日は red で）。2007 年から"""
+    y, m, d = _date(z)
+    k = m * 100 + d
+    if y == 2019 and k in (501, 1022):
+        return True
+    if y == 2020 and m in (7, 8, 10):
+        return k in (723, 724, 810)
+    if y == 2021 and m in (7, 8, 10):
+        return k in (722, 723, 808)
+    if k in (101, 211, 429, 503, 504, 505, 1103, 1123):
+        return True
+    if k == 811:
+        return y >= 2016
+    if k == 223:
+        return y >= 2020
+    if k == 1223:
+        return y <= 2018
+    if (z + 3) % 7 == 1 and (m, (d + 6) // 7) in ((1, 2), (7, 3), (9, 3), (10, 2)):
+        return True
+    if m == 3 or m == 9:
+        return d == int((20.8431 if m == 3 else 23.2488) + 0.242194 * (y - 1980)) - (y - 1980) // 4
+    return False
+
+
+def red(z):
+    """通し番号 z の日が、土・日・祝日か"""
+    if (z + 3) % 7 in (0, 6) or _named(z) or _named(z - 1) and _named(z + 1):
+        return True
+    while _named(z - 1):  # 日曜の祝日の後の、初めての祝日でない日
+        z -= 1
+        if (z + 3) % 7 == 0:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- 動かす
 
 
+STILL = ("area", "band")  # 値が無く、押しても動かない部品
+
+
 class Form:
-    def __init__(self, code, parts, ui):
+    def __init__(self, code, parts, ui, before=None):
         self.parts = [dict(p) for p in parts]
         self.ui = ui
         self.now = tuple(ui.now())
         self.left = MAX_LOOP
         self.old = None  # 次のページを作った後は、前のページの部品
-        self.calcs = False
+        self.before = before or []
+        self.here = None  # いま動いている段の番号。段の外なら None
         self.taps = []
-        self.each = []
+        self.each = []  # (段の名前か None, 動き)
+        self.adds = []
         self.code = checked(code)
         env = {
-            "押されたとき": self._on, "変わるたびに": self.each.append, "_値": tidy, "_回": self._turn,
+            "押されたとき": self._on(self.taps), "段が足されたとき": self._on(self.adds), "段ごとに": self._on(self.each), "変わるたびに": self._on(self.each)(None), "_値": tidy, "_回": self._turn,
             "値": self.get, "入れる": self.put, "見せる": self.view, "チェックの数": self.count, "合計": self.total, "押した時刻": self.time,
             "今": self.today, "日数": self.span, "日後": self.after, "つなぐ": self.join, "四捨五入": self.round,
             "切り上げ": lambda x: tidy(-_floor(-num(x))), "切り捨て": lambda x: tidy(_floor(num(x))), "整数": lambda x: tidy(_floor(num(x))),
-            "余り": lambda a, b: tidy(num(a) % num(b)), "やめる": self.quit, "聞く": self.confirm, "数を聞く": self.number, "選ぶ": self.pick, "次のページ": self.page,
+            "余り": lambda a, b: tidy(num(a) % num(b)), "やめる": self.quit, "聞く": self.confirm, "数を聞く": self.number, "選ぶ": self.pick, "日付を聞く": self.date, "次のページ": self.page,
+            "色": self.tint, "休日": self.off, "日付の形": self.dress, "前の段": self.prev, "最初の段": self.first,
         }
         self._try(lambda: exec(self.code, env))
 
-    def _on(self, key):
-        def put(f):
-            self.taps.append((key, f))
-            return f
-        return put
+    def _on(self, to):
+        def on(key):
+            def put(f):
+                to.append((key, f))
+                return f
+            return put
+        return on
 
     def _try(self, f):
         try:
@@ -403,7 +464,7 @@ class Form:
     def handlers(self, i):
         """i 番目の部品を押したときの動き。名前に付けたものが先、まとまりに付けたものが後"""
         p = self.parts[i]
-        if not p.get("name") or p.get("kind") == "area":
+        if not p.get("name") or p.get("kind") in STILL:
             return []
         out = [f for k, f in self.taps if k == p["name"]]
         for g in groups(p):
@@ -412,17 +473,27 @@ class Form:
 
     async def press(self, i):
         fs = self.handlers(i)
-        if not fs:
+        if not fs or not await self._live(fs, self.parts[i].get("band"), self.parts[i]["name"]):
             return None
+        return (self.old, self.parts) if self.old else (self.parts, None)
+
+    async def _live(self, fs, here, *a):
+        """聞いてもよい動き。やめたら False"""
+        self.here = here
         try:
             for f in fs:
-                await f(self.parts[i]["name"])
+                await f(*a)
             self._each()
         except Quit:
-            return None
+            return False
         except Exception as e:
             raise self._why(e)
-        return (self.old, self.parts) if self.old else (self.parts, None)
+        return True
+
+    async def added(self, k):
+        """上から k 番目の段を足したとき"""
+        name = [p.get("name") for p in self.parts if p.get("kind") == "band" and p.get("band") == k][0]
+        return self.parts if await self._live([f for n, f in self.adds if n == name], k) else None
 
     def calc(self):
         try:
@@ -434,8 +505,17 @@ class Form:
     def _each(self):
         for p in self.parts:
             p.pop("view", None)
-        for f in self.each:
-            f()
+            p.pop("tint", None)
+        here = self.here
+        for name, f in self.each:
+            for k in [None] if name is None else self._bands(self.parts, name):
+                self.here = k
+                f()
+        self.here = here
+
+    def _bands(self, parts, name):
+        """その名前の段の番号（上から）"""
+        return sorted([p["band"] for p in parts if p.get("kind") == "band" and p.get("name") == name])
 
     def _turn(self):
         self.left -= 1
@@ -444,13 +524,22 @@ class Form:
 
     # --- 部品を操作する関数
     def find(self, name):
-        l = [p for p in self.parts if p.get("name") == name and p.get("kind") != "area"]
+        """いま動いている段の中を先に探し、無ければ段の外"""
+        every = [p for p in self.parts if p.get("name") == name and p.get("kind") not in STILL]
+        l = self._near(every)
         if len(l) != 1:
+            if every and not l:
+                raise Trouble("「" + show(name) + "」は、" + ("ほかの" if self.here is not None else "") + "段の中にあるので、ここからは使えません")
             raise Trouble("「" + show(name) + "」という名前の部品が" + ("、ほかにもあります" if l else "ありません"))
         return l[0]
 
+    def _near(self, l):
+        return self.here is not None and [p for p in l if p.get("band") == self.here] or [p for p in l if p.get("band") is None]
+
     def get(self, name):
-        p = self.find(name)
+        return self._value(self.find(name))
+
+    def _value(self, p):
         v = p.get("value", 0)
         if v == "" and p.get("kind") == "number":
             return 0  # まだ入れていない数
@@ -467,8 +556,44 @@ class Form:
     def view(self, name, v):
         self.find(name)["view"] = show(tidy(v))
 
+    def tint(self, name, color):
+        if color not in COLORS:
+            raise Trouble("「" + show(color) + "」という色はありません")
+        self.find(name)["tint"] = color
+
+    def _of(self, parts, k, name):
+        """k 番目の段の中の、その名前の部品の値。無ければ "" """
+        l = [p for p in parts if p.get("band") == k and p.get("name") == name and p.get("kind") not in STILL]
+        if len(l) > 1:
+            raise Trouble("「" + show(name) + "」という名前の部品が、ほかにもあります")
+        return self._value(l[0]) if l else ""
+
+    def _mine(self):
+        """いま動いている段の名前"""
+        return [p.get("name") for p in self.parts if p.get("kind") == "band" and p.get("band") == self.here][0]
+
+    def prev(self, name):
+        """同じ名前の段のうち、1 つ上のもの。ページの最初の段なら、前のページの最後のもの"""
+        if self.here is None:
+            raise Trouble("「前の段」は、段の中の部品で使います")
+        up = [k for k in self._bands(self.parts, self._mine()) if k < self.here]
+        if up:
+            return self._of(self.parts, up[-1], name)
+        up = self._bands(self.before, self._mine())
+        return self._of(self.before, up[-1], name) if up else ""
+
+    def first(self, name):
+        """同じ名前の段のうち、ページで一番上のもの。段の外からなら、その部品のある一番上の段"""
+        if self.here is not None:
+            return self._of(self.parts, self._bands(self.parts, self._mine())[0], name)
+        l = [p["band"] for p in self.parts if p.get("name") == name and p.get("band") is not None and p.get("kind") not in STILL]
+        return self._of(self.parts, min(l), name) if l else ""
+
     def _in(self, g):
-        l = [p for p in self.parts if g in groups(p) and p.get("kind") != "area"]
+        """まとまり。段の中からなら、その段の中（無ければ段の外）だけ。段の外からなら、ページの全部"""
+        l = [p for p in self.parts if g in groups(p) and p.get("kind") not in STILL]
+        if self.here is not None:
+            l = self._near(l)
         if not l:
             raise Trouble("「" + show(g) + "」というまとまりの部品がありません")
         return l
@@ -502,6 +627,14 @@ class Form:
         n = num(n)
         return "" if a is None or not -99999 < n < 99999 else _form("yyyy/MM/dd", _date(a + _floor(n)) + (0, 0))
 
+    def dress(self, a, form):
+        a = _read(a)
+        return "" if a is None else _form(form, _date(a) + (0, 0))
+
+    def off(self, a):
+        a = _read(a)
+        return a is not None and red(a)
+
     def join(self, *a):
         return tidy("".join([show(x) for x in a]))
 
@@ -513,6 +646,8 @@ class Form:
         raise Quit()
 
     def page(self):
+        if [p for p in self.parts if p.get("kind") == "band"]:
+            raise Trouble("段のあるページでは、「次のページを作る」は使えません")
         if self.old:
             raise Trouble("1 回に作れるページは 1 枚です")
         self._each()
@@ -540,8 +675,23 @@ class Form:
         return v
 
 
-async def press(code, parts, i, ui):
-    return await Form(code, parts, ui).press(i)
+    async def date(self, text, now=""):
+        a = _read(now)
+        v = await self.ui.date(show(text), _form("yyyy/MM/dd", self.now if a is None else _date(a) + (0, 0)))
+        if v is None:
+            raise Quit()
+        v = _read(v)
+        if v is None:
+            raise Trouble("日付ではありません")
+        return _form("yyyy/MM/dd", _date(v) + (0, 0))
+
+
+async def press(code, parts, i, ui, before=None):
+    return await Form(code, parts, ui, before).press(i)
+
+
+async def added(code, parts, k, ui, before=None):
+    return await Form(code, parts, ui, before).added(k)
 
 
 def recount(code, parts, ui):
