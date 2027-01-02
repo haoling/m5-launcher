@@ -1,7 +1,7 @@
 # 付箋ボード（Kindle。Kindle Scribe のペンで書く。ペンの無い Kindle では指で書く）
 #
 #   ┌──────────────────────────────────────────┐
-#   │[終了][全体][付箋][板:入][つなぐ][消][戻す][≡] │ ← 上の帯（指でもペンでも押せる）
+#   │[＜][終了][全体][付箋][板:入][つなぐ][消][戻す][残像][≡]│ ← 上の帯（指でもペンでも押せる）
 #   ├──────────────────────────────────────────┤
 #   │   ┌────┐                                 │
 #   │   │付箋 │──────┐                          │ ← 大きな板（画面 3 x 3 枚分）の一部を見ている
@@ -16,8 +16,11 @@
 #   （切にしておくと、付箋の外にはみ出しても板が汚れない）
 # - ペンのお尻（消しゴム）かサイドボタンを押しながら、または [消] を押してからなぞると、触れた線を消す
 # - 指で付箋を引きずると付箋が動き、つないだコネクタも付いてくる。付箋の無い所を引きずると板が動く
-# - 指で付箋を軽く触ると、付箋のメニュー（つなぐ・大きさ・消す）。コネクタを触ると、コネクタのメニュー（矢印・消す）
-# - ペンを近づけている間は、手のひらが触れても無視する
+# - 付箋の右下の印を触ると、手書きノートでその付箋を大きく開く（方眼などの紙も選べて、付箋ごとに残る）
+# - 指で付箋のほかの所を軽く触ると、付箋のメニュー（つなぐ・大きさ・消す）。コネクタを触ると、コネクタのメニュー（矢印・消す）
+# - 貼った画像を指で軽く触ると、全画面で出す（手書きノートで開く。そこから書き込める）。付箋・画像のメニューは指の長押しでも出る
+# - ペンを近づけている間と、その前から置いていた手は無視する。[＜] で上の帯を縮めると、指の長押しかペンでしか開かない
+# - [残像] で、画面を全部書き直して残像を消す
 # ペンが無いとき（Oasis・Colorsoft）: [描く] / [手] を切り替える。[描く] では指で書き、[手] では上の指の操作になる。
 #
 # - [付箋] を押してから板を触ると、そこに付箋を貼る。[つなぐ] を押してから付箋を 2 つ順に触ると、コネクタでつなぐ
@@ -27,10 +30,12 @@
 #   notes/<id>.ink で、手書きノートのページと同じ形式（付箋は手書きノートのページと同じ縦横比で、付箋の幅 = ページの幅）。
 #   全体を見たときと終わるときに /sd/boards/001.jpg（全体の画像）も書くので、ファイルサーバーアプリで PC から見られる
 # - 手書きノートと共通のクリップボード（/sd/config/inkclip.ink・inkclip.json）: 付箋のメニューから、中身をコピー・
-#   クリップボードから貼り付けができる
+#   クリップボードから貼り付けができる。≡ の「クリップボードの画像を貼る」で、画像だけを板に貼れる（縦横比を画像に合わせ、
+#   紙も影も無い付箋として持つ）。画像の中身は notes/img-<番号>（手書きノートと同じ）
 #
 # 座標: 板の上は 0.1 mm を 1 とする（機種の細かさによらない）。板の線の太さ（半径）は 0.01 mm を 1。
 # 画面に出すときに、スプライトのドット（手書きノートと同じく画面の細かさのまま）に直して _lcd.ink で描く。
+import json
 import os
 import sys
 import time
@@ -51,9 +56,14 @@ WIDTHS = (("細", 12), ("中", 22), ("太", 40))  # 線の太さの名前と半�
 ERASER_R = 120  # 消しゴムの半径（0.01 mm）
 NOTE_SIZES = (("小", 380), ("中", 520), ("大", 760))  # 付箋の幅（0.1 mm）。高さは手書きノートのページの縦横比で決める
 CLIP = "/sd/config/inkclip.ink"  # 手書きノートと共通のクリップボード（INK1 形式）
+STYLES = "/sd/config/inkstyles.json"  # 手書きノートの、線の見た目の表
+CLIP_IMG = "/sd/config/inkclip-img"  # クリップボードの画像の中身
 CLIP_META = "/sd/config/inkclip.json"
 ARROWS = ("→", "↔", "なし")  # コネクタの矢印（0: 先だけ、1: 両端、2: なし）
 LINK_R = 35  # コネクタの太さ（半径、0.01 mm）
+PAPERS = {"lines": 8, "grid": 5, "dots": 5}  # 付箋の紙の模様の間（ページの mm）。手書きノートと同じ
+OPEN_R = 80  # 付箋の右下の、大きく開く印の大きさ（0.1 mm）
+HOLD = 600  # 縮めた帯を、指の長押しで開く時間（ミリ秒）
 DOT_STEP = 100  # 板の点の間隔（0.1 mm）
 
 # 線の記録: 持ち主（0 = 板、ほか = 付箋の id）、色（0 = 黒）、点の数、点（x, y, r）の並び（int16）。
@@ -99,6 +109,19 @@ def bbox(pts):
     return b
 
 
+def corners(pts):
+    """画像の枠（4 つの角の点）の (x0, y0, x1, y1)"""
+    xs, ys = [pts[i] for i in range(0, len(pts), 3)], [pts[i] for i in range(1, len(pts), 3)]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def copy_file(src, dst):
+    with open(src, "rb") as f:
+        data = f.read()
+    with open(dst, "wb") as f:
+        f.write(data)
+
+
 def seg_dist2(px, py, ax, ay, bx, by):
     dx, dy = bx - ax, by - ay
     l2 = dx * dx + dy * dy
@@ -108,16 +131,17 @@ def seg_dist2(px, py, ax, ay, bx, by):
 
 
 class Note:
-    __slots__ = ("id", "x", "y", "w", "h")
+    __slots__ = ("id", "x", "y", "w", "h", "paper", "pic")
 
-    def __init__(self, id, x, y, w, h):
-        self.id, self.x, self.y, self.w, self.h = id, x, y, w, h
+    def __init__(self, id, x, y, w, h, paper="plain", pic=False):
+        self.id, self.x, self.y, self.w, self.h, self.paper = id, x, y, w, h, paper
+        self.pic = pic  # 板に貼った画像か（縦横比は画像のもの）
 
     def has(self, x, y):
         return self.x <= x < self.x + self.w and self.y <= y < self.y + self.h
 
     def to_json(self):
-        return {"id": self.id, "x": self.x, "y": self.y, "w": self.w, "h": self.h}
+        return {"id": self.id, "x": self.x, "y": self.y, "w": self.w, "h": self.h, "paper": self.paper, "pic": self.pic}
 
 
 def route(a, b):
@@ -164,8 +188,14 @@ class Board:
         self.note_bg = 0xFFF2A8 if self.color else WHITE
         self.conf = load_json(CONF)
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
+        self.thin = bool(self.conf.get("thin"))  # 上の帯を縮めているか
+        self.styles, self.looks = [], {}
+        self.item_keys, self.item_bad = {}, set()  # 画像の絵（番号と大きさ → _lcd.item_* の番号）と、出せなかったもの
+        if hasattr(_lcd, "item_img"):
+            _lcd.item_clear()  # 前に開いたアプリの絵が、同じ番号で残っている
         mkdirs(NOTE_DIR)
         self.load()
+        self.clean_images()
         path = find_pen()
         self.pen_path = path
         self.pen = None
@@ -191,7 +221,7 @@ class Board:
         # 板の大きさ: 初めて作るときに、この画面 3 x 3 枚分
         self.bw = int(d.get("w") or 3 * self.SW / self.dpmm * 10)
         self.bh = int(d.get("h") or 3 * (self.SH - self.top) / self.dpmm * 10)
-        self.notes = [Note(n["id"], n["x"], n["y"], n["w"], n["h"]) for n in d.get("notes", [])]
+        self.notes = [Note(n["id"], n["x"], n["y"], n["w"], n["h"], n.get("paper") or "plain", bool(n.get("pic"))) for n in d.get("notes", [])]
         self.links = [[l["a"], l["b"], l.get("arrow", 0)] for l in d.get("links", [])]
         self.next_id = int(d.get("next", 1))
         for n in self.notes:
@@ -220,6 +250,102 @@ class Board:
                 self.strokes.append((owner, col, pts))
         for n in self.notes:
             self.load_note_page(n.id)
+
+    def look(self, no):
+        """手書きノートで付けた色（見た目の番号）の見せ方（手書きノートと同じ）。線は (濃さ, 蛍光ペンか)、
+        画像は ("image", 中身の番号, 不透明度, 全画面で出せるか)、板に出さないもの（文字・隠したもの・部品）は ()。黒・白・知らない番号なら None"""
+        if not no or not hasattr(_lcd, "ink2"):
+            return None
+        if no not in self.looks:
+            if no > len(self.styles):  # 手書きノートで増えた分も読む（1 行に 1 つ、足すだけの表）
+                try:
+                    with open(STYLES, "rb") as f:
+                        self.styles = f.read().split(b"\n")[:-1]
+                except OSError:
+                    pass
+            v = None
+            try:
+                a = json.loads(self.styles[no - 1])
+                if a[:1] == "<":
+                    v = ()
+                    e = a.index(">")
+                    if a[:6] == "<image" and ' display="none"' not in a:
+                        o = a.find(' opacity="')
+                        al = float(a[o + 10:a.index('"', o + 10)]) if 0 <= o < e else 1.0
+                        v = "image", a[e + 1:], max(0, min(255, round(al * 255))), 'ink:role="mosaic"' not in a[:e]
+                    self.looks[no] = v
+                    return v
+                c = a[a.index(' stroke="#') + 10:][:6]
+                lum = (int(c[:2], 16) * 77 + int(c[2:4], 16) * 151 + int(c[4:], 16) * 28) >> 8
+                if 'ink:t="marker"' in a:
+                    v = min(200, max(130, lum + (255 - lum) // 2)), True
+                elif 40 <= lum < 250:
+                    v = min(175, lum), False
+            except (ValueError, IndexError):
+                pass
+            self.looks[no] = v
+        return self.looks[no]
+
+    def image(self, st):
+        """線の記録 st が画像なら、look の値。違えば None"""
+        v = self.look(st[1] >> 16)
+        return v if v and v[0] == "image" else None
+
+    def images_of(self, sts):
+        """画像の中身の番号"""
+        return set(v[1] for v in [self.image(st) for st in sts] if v)
+
+    def clean_images(self):
+        """どの付箋にも無くなった画像の中身を消す（始めるときだけ。動いている間は [戻す] で戻るかもしれない）"""
+        used = self.images_of(self.strokes)
+        if max([0] + [st[1] >> 16 for st in self.strokes]) > len(self.styles):
+            return  # 見た目の表が読めず、どれを使っているか分からない
+        for f in os.listdir(sd_path(NOTE_DIR)):
+            if f.startswith("img-") and f[4:] not in used:
+                os.remove(sd_path(NOTE_DIR + "/" + f))
+
+    def draw_image(self, v, x0, y0, x1, y1, box, mode):
+        """画像 v を (x0, y0)-(x1, y1) に、付箋の中 box からはみ出さないように描く"""
+        cx, cy = max(0, box[0]), max(self.top, box[1])
+        cw, ch = min(self.SW, box[2]) - cx, min(self.SH, box[3]) - cy
+        if cw <= 0 or ch <= 0 or x1 - x0 < 2 or y1 - y0 < 2:
+            return
+        k = (v[1], x1 - x0, y1 - y0)
+        key = self.item_keys.setdefault(k, len(self.item_keys) + 1)
+        ok = _lcd.item_has(key)
+        if not ok and key not in self.item_bad:
+            try:
+                with open("%s/img-%s" % (NOTE_DIR, v[1]), "rb") as f:
+                    ok = _lcd.item_img(key, f.read(), x1 - x0, y1 - y0)
+            except (OSError, MemoryError) as e:
+                print("board: image", repr(e))
+            if not ok:
+                self.item_bad.add(key)
+        _lcd.ink_clip(cx, cy, cw, ch)
+        if ok:
+            _lcd.item_draw(key, x0, y0, v[2], mode)
+        else:  # 出せない画像は、枠だけ
+            _lcd.ink(array("h", [x0, y0, 6, x1, y0, 6, x1, y1, 6, x0, y1, 6, x0, y0, 6]), BLACK, mode)
+        _lcd.ink_clip()
+
+    def image_at(self, sx, sy):
+        """画面の (sx, sy) に、全画面で出せる画像があれば (付箋, 付箋の中の何番目か)"""
+        if self.over or self.mode is not None:
+            return None
+        n = self.note_at(*self.to_board(sx, sy))
+        if n is None:
+            return None
+        x0, y0 = self.to_scr(n.x, n.y)
+        f = self.SW / (n.w * self.k())
+        x, y = (sx - x0) * f, (sy - y0) * f + self.top  # 付箋の中（ページのドット）
+        mine = [st for st in self.strokes if st[0] == n.id]
+        for i in range(len(mine) - 1, -1, -1):
+            v = self.image(mine[i])
+            if v:
+                a, b, c, d = corners(mine[i][2])
+                if a <= x <= c and b <= y <= d:
+                    return (n, i) if v[3] else None
+        return None
 
     def note_path(self, nid):
         return "%s/%d.ink" % (NOTE_DIR, nid)
@@ -395,23 +521,82 @@ class Board:
         k = self.k()
         sh = max(2, int(15 * k))  # 影 1.5 mm
         bd = max(1, int(3 * k)) if not sel else max(3, int(10 * k))
+        if n.pic:
+            bd = bd if sel else 1
+            sh = 0
         self.box(x0 + sh, y0 + sh, x1 + sh, y1 + sh, BLACK, mode)
         self.box(x0, y0, x1, y1, BLACK, mode)
         self.box(x0 + bd, y0 + bd, x1 - bd, y1 - bd, self.note_bg, mode)
         f = (x1 - x0) / self.SW  # 付箋の中身（ページのドット）→ 画面のドット
+        self.draw_paper(n.paper, x0 + bd, y0 + bd, x1 - bd, y1 - bd, f, mode)
         top = self.top
         for i, (owner, col, pts) in enumerate(self.strokes):
             if owner == n.id:
+                look = self.look(col >> 16)
+                if look == ():
+                    continue
+                if look and look[0] == "image":
+                    a, b, c, d = corners(pts)
+                    self.draw_image(look, int(x0 + a * f), int(y0 + (b - top) * f), int(x0 + c * f), int(y0 + (d - top) * f),
+                                    (x0 + bd, y0 + bd, x1 - bd, y1 - bd), mode)
+                    continue
                 sp = array("h", pts)
                 for j in range(0, len(pts), 3):
                     sp[j] = int(x0 + pts[j] * f)
                     sp[j + 1] = int(y0 + (pts[j + 1] - top) * f)
                     r = int(pts[j + 2] * f)
                     sp[j + 2] = r if r > 2 else 2
-                if col >> 16 and col & 1 and len(sp) == 12:
-                    continue  # 手書きノートで入れた文字・画像の枠（板には出せない）
-                _lcd.ink(sp, WHITE if col & 1 else BLACK, mode)
+                if look:
+                    _lcd.ink2(sp, look[0], mode, 255, 0, look[1])
+                else:
+                    _lcd.ink(sp, WHITE if col & 1 else BLACK, mode)
                 self.vis.append((owner, i, sp))
+        if not self.over and not n.pic:
+            a, b, c, d = self.open_box(n)
+            self.box(a, b, c, d, BLACK, mode)
+            self.box(a + 2, b + 2, c - 2, d - 2, WHITE, mode)
+            if b >= self.top:
+                e, r4 = (c - a) // 4, max(4, int(self.dpmm * 0.3 * 2))
+                _lcd.ink(array("h", [a + e, d - e, r4, c - e, b + e, r4]), BLACK, mode)
+                _lcd.ink(array("h", [a + 2 * e, b + e, r4, c - e, b + e, r4, c - e, b + 2 * e, r4]), BLACK, mode)
+                _lcd.ink(array("h", [a + e, b + 2 * e, r4, a + e, d - e, r4, a + 2 * e, d - e, r4]), BLACK, mode)
+
+    def open_box(self, n):
+        """付箋の右下の、大きく開く印（画面のドット）"""
+        x1, y1 = self.to_scr(n.x + n.w, n.y + n.h)
+        d = int(OPEN_R * self.k())
+        return x1 - d, y1 - d, x1, y1
+
+    def open_at(self, sx, sy):
+        """(sx, sy) が大きく開く印の上なら、その付箋"""
+        if self.over or self.mode is not None:
+            return None
+        n = self.note_at(*self.to_board(sx, sy))
+        if n is None or n.pic:
+            return None
+        a, b, c, d = self.open_box(n)
+        return n if a <= sx <= c and b <= sy <= d else None
+
+    def draw_paper(self, kind, x0, y0, x1, y1, f, mode):
+        """付箋の紙の模様。白と黒の点だけで描く（灰色を使うと、上に書くときに遅くなる）"""
+        step = int(self.dpmm * PAPERS.get(kind, 0)) * f
+        if step < 8 or not hasattr(_lcd, "ink2"):  # 細かすぎるときは出さない
+            return
+        top = max(self.top, y0)
+        ys = [int(y0 + step * i) for i in range(1, int((y1 - y0) / step) + 1)]
+        xs = [int(x0 + step * i) for i in range(1, int((x1 - x0) / step) + 1)]
+        for y in ys:
+            if not self.top <= y < min(y1, self.SH):
+                continue
+            if kind == "dots":
+                for x in xs:
+                    self.box(x, y, min(x + 2, x1), y + 2, BLACK, mode)
+            else:
+                _lcd.ink2(array("h", [x0, y, 2, x1 - 1, y, 2]), 170, mode)
+        if kind == "grid" and top < y1:
+            for x in xs:
+                if 0 <= x < min(x1, self.SW):
+                    _lcd.ink2(array("h", [x, top, 2, x, min(y1, self.SH) - 1, 2]), 170, mode)
 
     def link_pts(self, l):
         a, b = self.note(l[0]), self.note(l[1])
@@ -536,28 +721,28 @@ class Board:
         lcd.fillRect(0, self.BAR - 2, W, 2, BLACK)
         lcd.setFont(lcd.FONTS.EFontJA24)
         lcd.setTextSize(1)
-        items = [("終了", "quit", False), ("戻る" if self.over else "全体", "over", self.over),
+        items = [("＞", "wide", False)] if self.thin else [("＜", "thin", False), ("終了", "quit", False), ("戻る" if self.over else "全体", "over", self.over),
                  ("付箋", "add", self.mode == "add"),
                  ("板:入" if self.board_ink else "板:切", "boardink", False),
                  ("つなぐ", "link", self.mode == "link")]
-        if self.pen is None:
+        if self.pen is None and not self.thin:
             items.append(("手" if self.hand else "描く", "hand", False))
-        items += [("消", "eraser", self.eraser), ("戻す", "undo", False), ("≡", "menu", False)]
+        if not self.thin:
+            items += [("消", "eraser", self.eraser), ("戻す", "undo", False), ("残像", "clean", False), ("≡", "menu", False)]
         gap = 6
         # ボタンの幅は字の幅に合わせ、余りを均等に足す
-        ws = [lcd.textWidth(label) + 16 for label, _k, _on in items]
+        ws = [max(40, lcd.textWidth(label) + 10) for label, _k, _on in items]
         extra = (W - gap - sum(ws) - gap * len(items)) // len(items)
         if extra > 0:
-            ws = [w + min(extra, 84 - w) if w < 84 else w for w in ws]
-        x = gap + max(0, (W - gap - sum(ws) - gap * len(items)) // 2)
+            ws = [60] if self.thin else [w + min(extra, 84 - w) if w < 84 else w for w in ws]
+        x = gap if self.thin else gap + max(0, (W - gap - sum(ws) - gap * len(items)) // 2)
         by, bh = 8, self.BAR - 18
         self.buttons = []
         for (label, key, on), bw in zip(items, ws):
-            fg, bg = (WHITE, BLACK) if on else (BLACK, WHITE)
             lcd.fillRect(x, by, bw, bh, BLACK)
             if not on:
                 lcd.fillRect(x + 2, by + 2, bw - 4, bh - 4, WHITE)
-            lcd.setTextColor(fg, bg)
+            lcd.setTextColor(WHITE if on else BLACK)  # 地の色を塗らない（字の箱が枠に掛かって枠が切れる）
             lcd.drawCenterString(label, x + bw // 2, by + (bh - 24) // 2)
             self.buttons.append((x, by, bw, bh, key))
             x += bw + gap
@@ -711,7 +896,7 @@ class Board:
         h = self.note_h(size)
         x = int(max(0, min(self.bw - size, bx - size // 2)))
         y = int(max(0, min(self.bh - h, by - h // 2)))
-        n = Note(self.next_id, x, y, size, self.note_h(size))
+        n = Note(self.next_id, x, y, size, self.note_h(size), self.conf.get("note_paper", "plain"))
         self.next_id += 1
         self.notes.append(n)
         self.undo.append(("note+", n.id))
@@ -858,22 +1043,25 @@ class Board:
         for i, (_nm, s) in enumerate(NOTE_SIZES):
             if abs(s - n.w) < abs(NOTE_SIZES[size_i][1] - n.w):
                 size_i = i
-        key = self.choose("付箋", [("big", "大きく開く（手書きノートで書く）"),
+        pics = [i for i, st in enumerate([st for st in self.strokes if st[0] == n.id]) if self.image(st)] if n.pic else []
+        key = self.choose("画像" if n.pic else "付箋", [("full", "全画面で出す（書き込む）") if n.pic else
+                                   ("big", "大きく開く（手書きノートで書く）"),
                                    ("link", "ほかの付箋とつなぐ"),
                                    ("copy", "中身をクリップボードにコピー"),
                                    ("paste", "クリップボードから貼り付け"),
                                    ("size", "大きさ: %s（押すと変わる）" % NOTE_SIZES[size_i][0]),
-                                   ("del", "この付箋を消す"), ("close", "閉じる")])
+                                   ("del", "この画像を消す" if n.pic else "この付箋を消す"), ("close", "閉じる")])
         if key == "link":
             self.mode, self.link_from = "link", n.id
         elif key == "size":
             ns = NOTE_SIZES[(size_i + 1) % len(NOTE_SIZES)][1]
             self.undo.append(("size", n.id, (n.w, n.h)))
-            n.w, n.h = ns, self.note_h(ns)
+            n.w, n.h = ns, n.h * ns // n.w if n.pic else self.note_h(ns)
             n.x = int(max(0, min(self.bw - n.w, n.x)))
             n.y = int(max(0, min(self.bh - n.h, n.y)))
-            self.conf["note_size"] = (size_i + 1) % len(NOTE_SIZES)
-            save_json(CONF, self.conf)
+            if not n.pic:
+                self.conf["note_size"] = (size_i + 1) % len(NOTE_SIZES)
+                save_json(CONF, self.conf)
             self.save()
             self.dirty_jpg = True
             self.draw_view()
@@ -882,6 +1070,8 @@ class Board:
             self.delete_note(n)
         elif key == "big":
             self.open_big(n)
+        elif key == "full" and pics:
+            self.open_big(n, pics[0])
         elif key == "copy":
             k = self.copy_note(n)
             self.message("付箋の中身（%d 本の線）をクリップボードにコピーしました。手書きノートや、ほかの付箋に貼り付けられます。" % k
@@ -892,9 +1082,9 @@ class Board:
                 self.message("クリップボードが空です。手書きノートで線を選んでコピーするか、付箋の中身をコピーしてください。")
         self.draw_view()
 
-    def open_big(self, n):
+    def open_big(self, n, zoom=None):
         """付箋の中身を、手書きノートで 1 ページとして開く（同じプロセスの中で手書きノートを動かし、終わったら戻る）。
-        手書きノートは /sd/config/inknote.json の "open" を見て、そのファイルだけを開く。"""
+        手書きノートは /sd/config/inknote.json の "open" を見て、そのファイルだけを開く。zoom は、すぐに全画面で出す画像（付箋の中の何番目か）"""
         import launcher
         import run_app
 
@@ -908,7 +1098,9 @@ class Board:
         if any(st[0] == n.id for st in self.strokes):
             self.rewrite_strokes({n.id})  # いまの中身をファイルにそろえておく
         c = load_json(PEN_CONF)
-        c["open"] = {"path": self.note_path(n.id)}
+        c["open"] = {"path": self.note_path(n.id), "paper": n.paper}
+        if zoom is not None:
+            c["open"]["zoom"] = zoom
         save_json(PEN_CONF, c)
         self.save()
         if self.pen:
@@ -932,8 +1124,19 @@ class Board:
                 except OSError as e:
                     print("board: pen reopen failed", e)
                     self.pen = None
+            if hasattr(_lcd, "item_img"):
+                _lcd.item_clear()  # 手書きノートが、同じ番号に別の絵を入れている
+            self.item_keys, self.item_bad = {}, set()
             self.strokes = [st for st in self.strokes if st[0] != n.id]
             self.load_note_page(n.id)
+            c = load_json(PEN_CONF)
+            p = c.pop("openpaper", None)
+            if p:  # 手書きノートで紙を変えた。次に貼る付箋も、同じ紙にする
+                save_json(PEN_CONF, c)
+                if p[0] == self.note_path(n.id):
+                    n.paper = self.conf["note_paper"] = p[1]
+                    save_json(CONF, self.conf)
+                    self.save()
             self.undo = [op for op in self.undo if op[0] in ("move", "link+", "link-", "arrow", "flip", "note+", "size")]
             self.dirty_jpg = True
 
@@ -948,29 +1151,38 @@ class Board:
             for st in mine:
                 f.write(self._page_rec((0, st[1] & ~2, st[2])))  # ロックは外して写す
         os.rename(sd_path(CLIP + ".new"), sd_path(CLIP))
+        mkdirs(CLIP_IMG)
+        used, have = self.images_of(mine), os.listdir(sd_path(CLIP_IMG))
+        for f in have:
+            if f[4:] not in used:
+                os.remove(sd_path(CLIP_IMG + "/" + f))
+        for v in used:
+            self.take_image(v, NOTE_DIR, CLIP_IMG)
         save_json(CLIP_META, {"src": "board:%s/%d" % (DIR, n.id), "n": len(mine)})
         return len(mine)
 
-    def paste_note(self, n):
-        """クリップボードの線を、付箋の中身の同じ位置に足す（ページの大きさが違えば伸び縮みさせる）。"""
+    @staticmethod
+    def take_image(v, src, dst):
+        """画像の中身 v を、置き場 src から dst へ写す"""
+        try:
+            copy_file("%s/img-%s" % (src, v), "%s/img-%s" % (dst, v))
+        except OSError as e:
+            print("board: image", v, repr(e))
+
+    def clip_strokes(self):
+        """クリップボードの中身 [(色, 点)]。点は、この画面のページのドット（ページの大きさが違えば伸び縮みさせる）"""
         try:
             with open(CLIP, "rb") as f:
                 data = f.read()
         except OSError:
-            return 0
+            return []
         if data[:4] != b"INK1" or len(data) < 8:
-            return 0
+            return []
         head = array("h", data[4:8])
         fw, fh = head[0] or self.SW, head[1] or self.SH
         sx, sy = self.SW / fw, self.SH / fh
         a = array("h", data[8:])
-        # グループの番号は、この付箋で使っていない番号に付け直す
-        used = 0
-        for st in self.strokes:
-            if st[0] == n.id:
-                used = max(used, (st[1] & 0x7FFF) >> 4)
-        remap = {}
-        added = []
+        out = []
         i = look = 0
         while i + 2 <= len(a):
             col, k = a[i], a[i + 1]
@@ -985,19 +1197,71 @@ class Board:
             look = 0
             if fw != self.SW or fh != self.SH:
                 pts = array("h", [int(pts[j] * (sx if j % 3 != 1 else sy)) for j in range(len(pts))])
+            out.append((col, pts))
+        return out
+
+    def paste_note(self, n):
+        """クリップボードの線と画像を、付箋の中身の同じ位置に足す。"""
+        # グループの番号は、この付箋で使っていない番号に付け直す
+        used = max([0] + [(st[1] & 0x7FFF) >> 4 for st in self.strokes if st[0] == n.id])
+        remap = {}
+        added = []
+        for col, pts in self.clip_strokes():
             g = (col & 0x7FFF) >> 4
             if g:
                 if g not in remap:
                     used += 1
                     remap[g] = used
                 g = remap[g]
-            st = (n.id, (col & ~0xFFFF) | (col & 1) | (g << 4), pts)
-            self.strokes.append(st)
-            added.append(st)
+            added.append((n.id, (col & ~0xFFFF) | (col & 1) | (g << 4), pts))
         if added:
+            self.strokes += added
+            self.keep_images(added)
             self.rewrite_strokes({n.id})
             self.undo.append(("paste", added))
         return len(added)
+
+    def keep_images(self, sts):
+        """クリップボードから貼った画像の中身を、板の置き場に写す"""
+        for v in self.images_of(sts):
+            self.take_image(v, CLIP_IMG, NOTE_DIR)
+        self.item_bad = set()
+
+    def paste_images(self):
+        """クリップボードの画像を、1 枚ずつ、見ている所の真ん中に貼る。画像の上に書いた線（画像の中に収まるもの）も一緒に。貼った枚数を返す"""
+        sts = [(0, col, pts) for col, pts in self.clip_strokes()]
+        bx, by = self.to_board(self.SW // 2, (self.SH + self.top) // 2)
+        count = 0
+        for i, st in enumerate(sts):
+            v = self.image(st)
+            if not v or not v[3]:
+                continue
+            x0, y0, x1, y1 = corners(st[2])
+            if x1 - x0 < 2 or y1 - y0 < 2:
+                continue
+            f = self.SW / (x1 - x0)
+            self.add_note(bx + 60 * count, by + 60 * count)
+            n = self.notes[-1]
+            n.pic, n.paper = True, "plain"
+            n.h = min(self.bh, max(20, int(n.w * (y1 - y0) / (x1 - x0))))
+            n.y = int(max(0, min(self.bh - n.h, by + 60 * count - n.h // 2)))
+            mine = [st]
+            for o in sts[i + 1:]:
+                if self.look(o[1] >> 16) == () or self.image(o):
+                    continue
+                a, b, c, d = corners(o[2])
+                if x0 <= a and c <= x1 and y0 <= b and d <= y1:
+                    mine.append(o)
+            new = [(n.id, (o[1] & ~0xFFFF) | (o[1] & 1) | (1 << 4 if len(mine) > 1 else 0), array("h", [
+                max(2, int(p * f)) if j % 3 == 2 else max(-32768, min(32767, int((p - (x0, y0)[j % 3]) * f) + (0, self.top)[j % 3]))
+                for j, p in enumerate(o[2])])) for o in mine]
+            self.strokes += new
+            self.keep_images(new)
+            self.rewrite_strokes({n.id})
+            count += 1
+        if count:
+            self.save()
+        return count
 
     def link_menu(self, i):
         l = self.links[i]
@@ -1026,6 +1290,8 @@ class Board:
         items = [("width", "線の太さ: %s（押すと変わる）" % WIDTHS[self.width_i][0])]
         if self.pen:
             items.append(("calib", "ペンの向き合わせ"))
+        if hasattr(_lcd, "item_img"):
+            items.append(("image", "クリップボードの画像を貼る"))
         items += [("help", "PC で見るには"), ("clear", "板を全部消す"), ("close", "閉じる")]
         key = self.choose(None, items)
         if key == "width":
@@ -1036,6 +1302,13 @@ class Board:
             return self.menu()
         if key == "calib":
             self.calibrate()
+        elif key == "image":
+            self.over = False
+            if self.paste_images():
+                self.draw_view()
+                self.message("画像を貼りました。指で軽く触ると全画面、長押しでメニュー、引きずると動きます。")
+            else:
+                self.message("クリップボードに画像がありません。手書きノートで画像を選び、「操作」からコピーしてください。")
         elif key == "help":
             self.message("板の全体の画像が microSD の boards/001.jpg にできます（[全体] を見たときと、終わるとき）。"
                          "ファイルサーバーアプリを起動して、PC のブラウザから取り出せます。")
@@ -1085,9 +1358,37 @@ class Board:
             self.do_undo()
         elif key == "menu":
             self.menu()
+        elif key == "clean":
+            self.draw_view(flash=True)
+        elif key in ("thin", "wide"):
+            self.thin = self.conf["thin"] = key == "thin"
+            save_json(CONF, self.conf)
+            self.bar_now()
+
+    def bar_touch(self, x, y):
+        """指が帯に触れた。離したら、そこのボタンを押す。縮めた帯の「＞」だけは、長押しで開く（手のひらで開かないように）"""
+        key, t = self.hit(x, y), time.ticks_ms()
+        while M5.Touch.getCount() > 0:
+            if key == "wide" and time.ticks_diff(time.ticks_ms(), t) > HOLD:
+                self.press(key)
+                key = None
+            M5.update()
+            time.sleep_ms(20)
+        if key and key != "wide":
+            self.press(key)
 
     def tap(self, sx, sy):
         """紙の所を軽く触った（スプライトのドット）。"""
+        n = self.open_at(sx, sy)
+        if n is not None:
+            self.open_big(n)
+            self.draw_view(flash=True)
+            return
+        im = self.image_at(sx, sy)
+        if im:
+            self.open_big(*im)
+            self.draw_view(flash=True)
+            return
         bx, by = self.to_board(sx, sy)
         if self.mode == "add":
             self.mode = None
@@ -1165,7 +1466,12 @@ class Board:
     def finger(self, x, y):
         """指が紙の所に触れた（論理座標）。離すまで追って、軽く触ったか・引きずったかを決める。"""
         sx, sy = int(x * self.S), int(y * self.S)
-        if self.pen is None and not self.hand and self.mode is None and not self.over:
+        write = self.pen is None and not self.hand and self.mode is None and not self.over and not self.open_at(sx, sy)
+        if write and self.image_at(sx, sy):  # 画像の上で、動かさずに離したら全画面で出す。動かしたら書く
+            while M5.Touch.getCount() > 0 and abs(M5.Touch.getX() - x) + abs(M5.Touch.getY() - y) <= 8:
+                M5.update()
+            write = M5.Touch.getCount() > 0
+        if write:
             st = self.begin_stroke(sx, sy, self.eraser)
             while M5.Touch.getCount() > 0:
                 if st is not None:
@@ -1177,10 +1483,19 @@ class Board:
             return
         lx, ly = x, y
         moved = False
+        t = time.ticks_ms()
         while M5.Touch.getCount() > 0:
             lx, ly = M5.Touch.getX(), M5.Touch.getY()
             if abs(lx - x) + abs(ly - y) > 16:
                 moved = True
+            if not moved and self.mode is None and not self.over and time.ticks_diff(time.ticks_ms(), t) > HOLD:
+                n = self.note_at(*self.to_board(sx, sy))
+                if n is not None:
+                    while M5.Touch.getCount() > 0:
+                        M5.update()
+                        time.sleep_ms(10)
+                    self.note_menu(n)
+                    return
             M5.update()
             time.sleep_ms(10)
         if moved and self.mode is None:
@@ -1199,7 +1514,7 @@ class Board:
             return st
         x, y = p
         if st is None:
-            if y < self.top or self.over or self.mode is not None:
+            if y < self.top or self.over or self.mode is not None or self.open_at(x, y):
                 while pen.touch:
                     pen.read(50)
                 if y < self.top:
@@ -1277,7 +1592,8 @@ class Board:
             self.demo()
         pen = self.pen
         st = None
-        last_touch = False
+        last_touch = raw_touch = False
+        near_at = time.ticks_ms() - 1000  # ペンが近くにあった時刻
         while True:
             if pen:
                 got = False
@@ -1295,18 +1611,18 @@ class Board:
             down = M5.Touch.getCount() > 0 and not (pen and pen.near)
             if down and not last_touch:
                 x, y = M5.Touch.getX(), M5.Touch.getY()
-                if y < self.BAR:
-                    key = self.hit(x, y)
-                    while M5.Touch.getCount() > 0:
-                        M5.update()
-                        time.sleep_ms(20)
+                if pen and (raw_touch or time.ticks_diff(time.ticks_ms(), near_at) <= 500):
+                    pass  # ペンを離す前から置いていた手か、離した直後の手
+                elif y < self.BAR:
+                    self.bar_touch(x, y)
                     down = False
-                    if key:
-                        self.press(key)
                 else:
                     self.finger(x, y)
                     down = False
+            if pen and pen.near:
+                near_at = time.ticks_ms()
             last_touch = down
+            raw_touch = M5.Touch.getCount() > 0
             if not pen:
                 time.sleep_ms(10)
 
