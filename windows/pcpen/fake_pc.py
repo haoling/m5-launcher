@@ -17,7 +17,7 @@ import time
 BEACON_PORT, TCP_PORT = 47330, 47331
 
 
-def fake_screen(w, h, n):
+def fake_screen(w, h, n, q=85):
     """PC の画面の代わりの絵（窓と字と色の帯）を JPEG にする。"""
     from PIL import Image, ImageDraw
 
@@ -32,7 +32,7 @@ def fake_screen(w, h, n):
         d.rectangle((w * 0.75, h * (0.1 + i * 0.1), w * 0.95, h * (0.18 + i * 0.1)), fill=(i * 32, 255 - i * 32, 128))
     d.rectangle((0, h * 0.95, w, h), fill=(20, 20, 20))
     b = io.BytesIO()
-    im.convert("L").save(b, "JPEG", quality=85)
+    im.convert("L").save(b, "JPEG", quality=q)
     return b.getvalue()
 
 
@@ -119,9 +119,11 @@ def main():
         elif a[0] == "G":  # 画面の絵: 1（必ず）か、4 回に 1 回は「変わった」ことにして送る
             n_g += 1
             if (len(a) > 3 and a[3] == "1") or n_g % 4 == 0:
-                jpg = fake_screen(int(a[1]), int(a[2]), n_g)
+                jpg = fake_screen(int(a[1]), int(a[2]), n_g, int(a[5]) if len(a) > 5 else 85)
                 c.sendall(f"I {len(jpg)}\n".encode() + jpg)
                 print("> frame", a[1], a[2], len(jpg))
+            elif len(a) > 5:  # 速さ優先のときは、変わっていないことも答える
+                c.sendall(b"F\n")
         elif a[0] == "T":
             if int(a[1]) not in clips:
                 c.sendall(f"L {a[1]} 0\n".encode())

@@ -15,6 +15,8 @@
 # - [拡大]: PC の画面と Kindle の縦横比が合わないとき、短い方を枠いっぱいに合わせて大きく出す。はみ出した方は指でなぞって動かす
 #   （ペンの無い Kindle で書いている間は、指は書くのに使うので、[操作] にしてから動かす）
 # - 画面は 1 秒ごとに「G <幅> <高さ>」で聞き、PC は前に送ったときから変わっていれば絵を返す。書いている間と離してから 1.5 秒は映し直さない
+# - ≡ の「画質」を「速さ優先」にすると、縦横を半分・JPEG の画質を下げた白黒の絵を 0.1 秒ごとに聞き、白黒だけの速い書き換えで出す。
+#   残像がたまるので、動きが止まったら、同じ絵のままきれいな書き換えを 1 回する
 # - Scribe は横に持つと、枠も横長になる（傾きセンサーで自動。≡ の「向き」で手で回すこともできる）
 # - 切り抜きへの書き込みは、手書きノート（apps/inknote）で
 # - ペンの向き合わせは手書きノートのもの（/sd/config/inknote.json）を使う
@@ -51,6 +53,12 @@ FRAME_KEY = 7301  # 映した PC の画面の絵（_lcd.jpg_load の呼び名）
 QUIET_MS = 1500  # ペンを離してから、これだけたつまでは PC の画面を映し直さない
 POLL_MS = 1000  # PC の画面が変わったかを聞く間隔
 CLICK_MS = 300  # クリックしてから、画面を聞くまで
+# 速さ優先のとき
+FAST_SCALE = 0.5  # 頼む絵の縦横
+FAST_Q = 40  # JPEG の画質
+FAST_POLL = 100  # 返事が来てから、次を聞くまで
+FAST_WAIT = 700  # 「変わっていない」と答えない前の版の M5PcPen は、これだけ返事が無ければ次を聞く
+FAST_CLEAN = 2500  # これだけ変わらなければ、残像を消す
 LONG_MS = 600  # これより長く押したら右クリック
 WHEEL_STEP = 28  # なぞった長さ（論理座標）がこれだけで、ホイール 1 目盛り
 
@@ -203,6 +211,9 @@ class App:
         # PC の画面を枠に映すか: 0 映さない・1 白黒・2 カラー（カラーの画面の Kindle だけ）
         self.color_screen = bool(getattr(_lcd, "is_color", lambda: False)())
         self.mirror = int(self.conf.get("mirror", 1)) % (3 if self.color_screen else 2)
+        self.fast = bool(self.conf.get("fast"))  # 速さ優先（画質を落とした白黒で、速く映し直す）
+        self.asked = False  # 速さ優先で、絵を頼んで返事を待っている
+        self.ghost = None  # 速い書き換えを最後にした時刻（きれいに書き直したら None）
         self.frame = None  # 映している絵の (幅, 高さ)
         self.pending = None  # 書いている間に届いた絵（離してから出す）
         self.force = True  # 次は変わっていなくても送ってもらう
@@ -332,7 +343,7 @@ class App:
             for j in range(2, len(h), 3):
                 h[j] += grow
             _lcd.ink(h, WHITE, mode)
-        _lcd.ink(a, COLOR_RGB[color] if self.mirror == 2 else BLACK, mode)
+        _lcd.ink(a, COLOR_RGB[color] if self.mirror == 2 and not self.fast else BLACK, mode)
         self.clip(False)
 
     def clip(self, on):
@@ -364,29 +375,36 @@ class App:
         if not self.picking:
             self.repaint_pad()
 
-    def repaint_pad(self):
-        """枠の中を描き直す（消した・戻した・PC の画面が届いたとき）。"""
+    def repaint_pad(self, mode=2):
+        """枠の中を描き直す（消した・戻した・PC の画面が届いたとき）。mode が 4 なら、白黒だけの速い書き換え"""
         px, py, pw, ph = self.pad
         x0, y0 = self.l2s(px, py)
         x1, y1 = self.l2s(px + pw, py + ph)
         x0, x1 = min(x0, x1), max(x0, x1)
         y0, y1 = min(y0, y1), max(y0, y1)
-        _lcd.ink_fill(x0, y0, x1 - x0, y1 - y0, WHITE, 2)
+        _lcd.ink_fill(x0, y0, x1 - x0, y1 - y0, WHITE, mode)
         if self.mirror and self.frame and not self.picking:
             # 白黒で映すときは、白と黒だけにする（灰色が残ると、ペンの線を速い書き換えで出せない）。
             # カラーのときはそのまま（色が出るぶん、線の書き換えが遅くなる見込み）
             k = self.SW / self.W0  # 論理座標 1 = 回した向きのスプライトの何ドットか
             fw, fh = self.frame
+            _lcd.set_epd_mode(mode if mode == 4 else 1)
             try:
                 _lcd.jpg_draw(FRAME_KEY, self.view[0] * fw, self.view[1] * fh, pw / self.vw * fw, ph / self.vh * fh,
                               int(px * k), int(py * k), int(pw * k), int(ph * k))
-                if self.mirror == 1:
-                    _lcd.dither()
+                if self.mirror == 1 or self.fast:
+                    try:
+                        _lcd.dither(x0, y0, x1 - x0, y1 - y0)
+                    except TypeError:  # 前の実行環境は、画面全体だけ
+                        _lcd.dither()
             except (OSError, ValueError) as e:
                 print("pcpen: frame draw", e)
+            finally:
+                _lcd.set_epd_mode(1)
+            self.ghost = time.ticks_ms() if mode == 4 else None
         for s in self.strokes:
             if not s.hidden:
-                self.ink(self.ink_of(s), 2, s.color)
+                self.ink(self.ink_of(s), mode, s.color)
         self.flush()
 
     def flush(self):
@@ -674,7 +692,8 @@ class App:
         u, v = self.uv(lx, ly)
         self.link.send("M %d %d %d %d" % (min(10000, max(0, int(u * 10000))), min(10000, max(0, int(v * 10000))), kind, n))
         if kind:
-            self.req_t = time.ticks_ms() - POLL_MS + CLICK_MS  # 変わった画面を早めに聞く
+            self.req_t = time.ticks_ms() - (FAST_POLL if self.fast else POLL_MS - CLICK_MS)  # 変わった画面を早めに聞く
+            self.asked = False  # 前の返事を待たずに聞く
             self.last_ink = time.ticks_ms() - QUIET_MS
 
     def finger_view(self, x, y, click):
@@ -814,6 +833,7 @@ class App:
 
     def more(self):
         items = [("mirror", "画面を映す: " + ("しない", "白黒", "カラー")[self.mirror] + "（押すと変わる）"),
+                 ("fast", "画質: " + ("速さ優先（粗い白黒）" if self.fast else "きれい") + "（押すと変わる）"),
                  ("show", "PC に出した線を隠す" if self.shown else "PC に出した線を見せる"),
                  ("both", "線と PC の画面を、PC のダウンロードに保存"), ("lines", "線だけを保存（背景は透明）"),
                  ("rot", "向きを変える"), ("cancel", "閉じる")]
@@ -826,6 +846,11 @@ class App:
             self.force = True
             self.req_t = time.ticks_ms() - POLL_MS
             self.repaint_pad()
+        elif key == "fast":
+            self.fast = self.conf["fast"] = not self.fast
+            self.force = True
+            self.asked = False
+            self.req_t = time.ticks_ms() - POLL_MS
         elif key == "show":
             self.shown = not self.shown
             self.link.send("V %d" % (1 if self.shown else 0))
@@ -924,6 +949,7 @@ class App:
         for f in L.poll():
             if f == "up":
                 self.force = True
+                self.asked = False
                 self.req_t = time.ticks_ms() - POLL_MS
                 self.replay()
                 if self.picking:
@@ -936,6 +962,8 @@ class App:
                 if L.screen != self.scr:
                     self.view = None
                     self.layout()
+            elif f[0] == "F":  # 前に送ったときから変わっていない（速さ優先のときだけ答える）
+                self.replied()
             elif f[0] == "C":
                 self.clear()
             elif f[0] == "K":  # 保存できた: K <ファイル名>
@@ -954,7 +982,13 @@ class App:
         if not (self.mirror and self.link.on()) or self.picking or self.cur:
             return
         now = time.ticks_ms()
-        if time.ticks_diff(now, self.last_ink) < QUIET_MS or time.ticks_diff(now, self.req_t) < POLL_MS:
+        if time.ticks_diff(now, self.last_ink) < QUIET_MS:
+            return
+        if self.fast and self.ghost is not None and time.ticks_diff(now, self.ghost) > FAST_CLEAN:
+            self.repaint_pad()
+            now = time.ticks_ms()
+        # 速さ優先では、前の返事が来てから次を聞く（PC が撮るのに時間がかかっても、頼みがたまらない）
+        if time.ticks_diff(now, self.req_t) < (POLL_MS if not self.fast else FAST_WAIT if self.asked else FAST_POLL):
             return
         if self.pending is not None:
             self.got_frame(self.pending)
@@ -962,12 +996,25 @@ class App:
         self.req_t = now
         # 拡大していても画面全体をもらい、見る所を動かすのは Kindle だけで済ませる。PC のドットより細かくは頼まない（大きすぎる絵は読むのが遅いので 3000 まで）
         k = min(self.SW / self.W0, self.link.screen[0] / self.vw, 3000 / max(self.vw, self.vh))
-        self.link.send("G %d %d %d %d" % (int(self.vw * k), int(self.vh * k), 1 if self.force else 0, 1 if self.mirror == 2 else 0))
+        if self.fast:
+            k *= FAST_SCALE
+        g = "G %d %d %d %d" % (int(self.vw * k), int(self.vh * k), 1 if self.force else 0, 1 if self.mirror == 2 and not self.fast else 0)
+        if self.fast:
+            g += " %d" % FAST_Q
+            self.asked = True
+        self.link.send(g)
         self.force = False
+
+    def replied(self):
+        """速さ優先で頼んだ絵の返事が来た（描き終えてから呼ぶ）。次を聞くまでの時間をここから数える"""
+        if self.asked:
+            self.asked = False
+            self.req_t = time.ticks_ms()
 
     def got_frame(self, data):
         if self.cur or (self.pen and self.pen.touch):
             self.pending = data
+            self.asked = False
             return
         self.pending = None
         if not self.mirror:
@@ -979,7 +1026,8 @@ class App:
             return
         self.frame = (w, h)
         if not self.picking:
-            self.repaint_pad()
+            self.repaint_pad(4 if self.fast else 2)
+        self.replied()
 
     def check_tilt(self):
         t = self._tilt()
@@ -1069,7 +1117,8 @@ class App:
                 if self.cur not in (None, False):
                     continue  # 書いている間は、ほかのことをしない
             now = time.ticks_ms()
-            if time.ticks_diff(now, last_net) > 100:
+            # 絵が届いている途中は待たずに読む（読まないでいると、PC がその間、続きを送れない）
+            if self.link.need or time.ticks_diff(now, last_net) > (30 if self.fast else 100):
                 last_net = now
                 self.poll_net()
                 self.ask_frame()
