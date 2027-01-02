@@ -550,6 +550,17 @@ def marker_col(color):
     return _stroke_style(_put(_put(a, "opacity", "0.498"), "style", "mix-blend-mode:multiply"))
 
 
+def halo_col(color):
+    """線のふち（同じ形の太い線を、線の下に置く）の、色の欄。ブラウザ版の白ふちと同じ印"""
+    return _stroke_style(_put(_put(_BASE, "stroke", color), "ink:role", "halo"))
+
+
+def role_of(col):
+    """ink:role（halo・mosaic など）。無ければ None"""
+    s = STYLES[(col >> 16) - 1] if 0 < col >> 16 <= len(STYLES) else ""
+    return dict(_style(col)[1]).get("ink:role") if "ink:role=" in s else None
+
+
 def solid_col(color, role):
     """塗りと線が 1 つの色の形（矢印）の、色の欄"""
     a = _put(_put(_BASE, "fill", color), "stroke", color)

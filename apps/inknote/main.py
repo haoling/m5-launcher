@@ -75,10 +75,16 @@ WIDTHS = (("細", 1.2), ("中", 2.2), ("太", 4.0))  # 線の太さの名前と�
 ERASER_R = 12.0  # 消しゴムの半径（同じ単位）
 PAPERS = (("lines", "罫線"), ("grid", "方眼"), ("dots", "点"), ("plain", "無地"))
 # 道具（上の帯の「道具」ボタンで選ぶ）。帯に出す短い名前と、パレットの名前
-TOOLS = [t for t in (("select", "選択", "選択"), ("pen", "ペン", "ペン"), ("marker", "蛍光", "蛍光ペン"), ("arrow", "矢印", "矢印"),
+TOOLS = [t for t in (("select", "選択", "選択"), ("pen", "ペン", "ペン"), ("marker", "蛍光", "蛍光ペン"), ("edge", "縁取", "縁取り"), ("arrow", "矢印", "矢印"),
                      ("line", "直線", "直線"), ("rect", "四角", "四角"), ("circle", "円", "円"), ("ellipse", "楕円", "楕円"),
-                     ("poly", "多角", "多角形"), ("stamp", "印", "スタンプ")) if INK2 or t[0] not in ("marker", "arrow")]
+                     ("poly", "多角", "多角形"), ("stamp", "印", "スタンプ")) if INK2 or t[0] not in ("marker", "edge", "arrow")]
+LINES = ("pen", "marker", "edge")  # なぞった通りの線を書く道具
 MARKER_K = 8  # 蛍光ペンの太さ（同じ太さのペンの何倍か）
+EDGE_K = 3  # 縁取りの中の太さ（同じ太さのペンの何倍か）
+EDGE_MM = 0.35  # 縁取りのふちの幅
+EDGE_JOIN = 5000  # 続けて書いた縁取りを 1 つながりとみなす間（ミリ秒）
+ZOOM = "/sd/config/inkzoom.ink"  # 画像を全画面で出している間の、書き込みの置き場
+HOLD = 600  # 縮めた帯を、指の長押しで開く時間（ミリ秒）
 STAMP_MM = 7.0  # スタンプの大きさ（半分の幅、mm）
 
 
@@ -1019,6 +1025,10 @@ class Note:
         self.tool = self.conf.get("tool", "pen")
         self.marker_i = int(self.conf.get("marker", 3)) % len(COLORS)  # 蛍光ペンの色は、ペンの色と別に覚える
         self.mcol = inksvg.marker_col(COLORS[self.marker_i][1]) if INK2 else 0
+        self.set_edge(int(self.conf.get("edge", 7)) % len(COLORS))
+        self.edge_run = None  # 続けて書いている縁取り (ページ, グループの番号, 最後に書いた時刻)
+        self.thin = bool(self.conf.get("thin"))  # 上の帯を縮めているか
+        self.zoom = None  # 画像を全画面で出しているとき（zoom_open）
         if self.tool not in [t[0] for t in TOOLS]:
             self.tool = "pen"
         self.stamp_i = int(self.conf.get("stamp", 0)) % len(STAMPS)
@@ -1029,12 +1039,14 @@ class Note:
         self.drag = None
         # ほかのアプリ（付箋ボード）から 1 ページだけ開くとき: inknote.json の "open": {"path": ".ink のパス"}。
         # 読んだら取り除く。ページ送り・このページを消す・PC 用の画像・文書選びは出さず、[終了] で戻る
-        self.single = None
+        self.single = self.start = None  # start は、開いてすぐ全画面で出す画像の番号（付箋ボードで画像を触ったとき）
         op = self.conf.pop("open", None)
         if op is not None:
             save_conf(self.conf)
             if isinstance(op, dict) and op.get("path"):
-                self.single = op["path"]
+                self.single, self.start = op["path"], op.get("zoom")
+                if op.get("paper") in [k for k, _n in PAPERS]:  # 紙は、呼んだ側が付箋ごとに覚えている
+                    self.paper = op["paper"]
         self.item_keys = {}  # 文字・画像の絵（見た目の番号と大きさ → _lcd.item_* の番号）
         if INK2:
             _lcd.item_clear()  # アプリはランチャーと同じプロセスで動くので、前に開いたときの絵が同じ番号で残っている
@@ -1155,9 +1167,15 @@ class Note:
                 self.opened = self.doc
                 if self.marks():
                     self.eraser = False
-                    if self.tool not in ("pen", "marker"):
+                    if self.tool not in LINES:
                         self.tool = self.conf["tool"] = "pen"
             save_conf(self.conf)
+        i, self.start = self.start, None
+        if i is not None and 0 <= i < len(self.page.strokes) and self.is_photo(self.page.strokes[i][0]):
+            self.zoom_open(i)
+            if self.zoom:
+                self.zoom["exit"] = True  # ［戻る］で、呼んだアプリに戻る
+                return
         self.draw_all(flash=True)
         self.recount()
 
@@ -1508,7 +1526,7 @@ class Note:
 
     def page_paper(self):
         """いまのページの紙の種類"""
-        return self.paper if self.single else (self.info.get(self.pages[self.cur]) or {}).get("paper") or self.paper
+        return "plain" if self.zoom else self.paper if self.single else (self.info.get(self.pages[self.cur]) or {}).get("paper") or self.paper
 
     def paper_lines(self, x0, y0, x1, y1):
         """紙の模様を (x0, y0)-(x1, y1) の範囲だけ描く（スプライトのドット）。白黒だけ（A2 で出せる）。"""
@@ -1627,7 +1645,7 @@ class Note:
         lcd.setFont(lcd.FONTS.EFontJA24)
         lcd.setTextSize(1)
         lcd.setTextColor(BLACK, WHITE)
-        bw, gap, by, bh = 76, 6, 8, self.BAR - 18
+        bw, gap, by, bh = 60, 6, 8, self.BAR - 18
         self.buttons = []
 
         def btn(x, label, key, on=False, bw=bw):
@@ -1640,7 +1658,19 @@ class Note:
             self.buttons.append((x, by, bw, bh, key))
 
         x = gap
-        btn(x, "終了", "quit")
+        if self.thin:  # 縮めているとき。切り抜きが届いていたら、白黒を逆にして知らせる
+            btn(x, "＞", "wide", bool(self.pc and self.pc.offer))
+            lcd.setTextColor(BLACK, WHITE)
+            return
+        btn(x, "＜", "thin")
+        x += bw + gap
+        btn(x, "戻る" if self.zoom else "終了", "quit")
+        if self.zoom and not self.zoom["write"]:
+            if not self.zoom["ro"]:
+                btn(x + bw + gap, "書き込む", "zwrite", bw=120)
+            btn(W - gap - bw, "残像", "clean")
+            lcd.setTextColor(BLACK, WHITE)
+            return
         if not self.single:
             x += bw + gap
             btn(x, "◀", "prev")
@@ -1651,7 +1681,7 @@ class Note:
             label = "同期中" if self.checking else "未同期" if self.unsure else "%d / %d" % (self.cur + 1, n)
             self.unsure = False  # 次に帯を描き直すまで
             lcd.setTextColor(BLACK, WHITE)
-            lw = bw + 30
+            lw = bw + 44
             if self.local:
                 done = self.copy_t is not None
                 btn(x, "コピー済" if done else "コピー", "copy", done, lw)
@@ -1667,14 +1697,14 @@ class Note:
                 btn(x, "＋" if last else "▶", "next")
         right = [("操作" if self.sel else "≡", "menu", False), ("戻す", "undo", False),
                  ("削除", "delsel", False) if self.sel and not self.sel_locked() else ("消", "eraser", self.eraser),
-                 (self.tool_label(), "tools", False)]
+                 (self.tool_label(), "tools", False), ("残像", "clean", False)]
         form = None if self.sel else self.form()
         if form and not form[0]:  # 書ける所が無い
-            right = right[:2]
+            right = right[:2] + right[4:]
         x = W - gap
         for label, key, on in right:
             x -= bw
-            if x < 4 * (bw + gap) + 30:
+            if x < (2 * (bw + gap) if self.single else 4 * (bw + gap) + 110):
                 break
             btn(x, label, key, on)
             x -= gap
@@ -1754,6 +1784,8 @@ class Note:
                 base *= max(1, self.bg_rect(c["w"], c["h"])[2] / c["w"])
             if self.marking():
                 return max(2, int(base * MARKER_K * 4))
+            if self.edging():
+                return max(2, int(base * EDGE_K * 4))
             r = base * (0.45 + 0.75 * pressure) if pressure is not None else base
         return max(2, int(r * 4))
 
@@ -1782,7 +1814,7 @@ class Note:
     def finish_erase(self, hits):
         if not hits:
             return
-        idx = sorted(hits)
+        idx = sorted(self.with_halo(hits))
         removed = [(i, self.page.strokes[i]) for i in idx]
         for i in reversed(idx):
             del self.page.strokes[i]
@@ -1856,11 +1888,20 @@ class Note:
         self.marker_i = i
         self.mcol = inksvg.marker_col(COLORS[i][1])
 
+    def set_edge(self, i):
+        """縁取りの中の色。ふちは黒（中が黒なら白）"""
+        self.edge_i = i
+        self.ecol = inksvg.pen_col(COLORS[i][1])
+        self.hcol = inksvg.halo_col(inksvg.WHITE if COLORS[i][1] == inksvg.BLACK else inksvg.BLACK) if INK2 else 0
+
     def marking(self):
         return self.tool == "marker" and not self.form()
 
+    def edging(self):
+        return self.tool == "edge" and not self.form()
+
     def line_col(self):
-        return self.mcol if self.marking() else self.col
+        return self.mcol if self.marking() else self.ecol if self.edging() else self.col
 
     def tool_label(self):
         if self.form():
@@ -2390,6 +2431,9 @@ class Note:
         items.append(("unlock", "ロックを解く") if locked else ("lock", "ロックする（選ぶだけにする）"))
         if INK2 and not locked:
             items.append(("color", "色を変える"))
+        photo = [i for i in idx if self.is_photo(cols[idx.index(i)])]
+        if len(photo) == 1 and not self.zoom:
+            items.insert(0, ("zoom", "画像を全画面で出す（書き込む）"))
         items.append(("copy", "コピー"))
         if not locked:
             items.append(("cut", "切り取り"))
@@ -2400,6 +2444,9 @@ class Note:
         self.draw_all()
         if key in (None, "close"):
             self.sel_show(idx)
+            return
+        if key == "zoom":
+            self.zoom_open(photo[0])
             return
         if key == "group":
             gid = self.new_group()
@@ -2936,7 +2983,7 @@ class Note:
             if INK2:
                 cc = (w - 24) // len(COLORS)
                 for i, (name, _c) in enumerate(COLORS):
-                    cell(x0 + 12 + i * cc, rows_y[3], cc, name, ("color", i), i == (self.marker_i if self.marking() else self.color_i))
+                    cell(x0 + 12 + i * cc, rows_y[3], cc, name, ("color", i), i == (self.marker_i if self.marking() else self.edge_i if self.edging() else self.color_i))
             lcd.setTextColor(BLACK, WHITE)
             lcd._depth -= 1
             # スタンプの絵は、画面のドットで描く（白黒反転のセルには白で）
@@ -2973,13 +3020,15 @@ class Note:
             elif kind == "color":
                 if self.marking():
                     self.set_marker(v)
+                elif self.edging():
+                    self.set_edge(v)
                 else:
                     self.set_color(v)
             else:
                 self.stamp_i = v
                 self.tool = "stamp"
                 self.eraser = False
-            self.conf.update(tool=self.tool, width=self.width_i, stamp=self.stamp_i, color=self.color_i, marker=self.marker_i)
+            self.conf.update(tool=self.tool, width=self.width_i, stamp=self.stamp_i, color=self.color_i, marker=self.marker_i, edge=self.edge_i)
             save_conf(self.conf)
             if kind not in ("width", "color"):
                 break
@@ -2993,6 +3042,18 @@ class Note:
                 return key
         return None
 
+    def bar_touch(self, x, y):
+        """指が帯に触れた。離したら、そこのボタンを押す。縮めた帯の「＞」だけは、長押しで開く（手のひらで開かないように）"""
+        key, t = self.hit(x, y), time.ticks_ms()
+        while M5.Touch.getCount() > 0:
+            if key == "wide" and time.ticks_diff(time.ticks_ms(), t) > HOLD:
+                self.press(key)
+                key = None
+            M5.update()
+            time.sleep_ms(20)
+        if key and key != "wide":
+            self.press(key)
+
     def press(self, key):
         self.touched = True
         if key != "undo":
@@ -3000,7 +3061,25 @@ class Note:
         if key not in ("delsel", "undo", "menu"):
             self.sel_clear()
         if key == "quit":
+            if self.zoom and not self.zoom.get("exit"):
+                self.zoom_close()
+                return
             raise SystemExit(0)
+        if key in ("thin", "wide"):
+            self.thin = self.conf["thin"] = key == "thin"
+            save_conf(self.conf)
+            self.bar_now()
+            return
+        if key == "clean":
+            self.draw_all(flash=True)
+            return
+        if key == "zwrite":
+            self.zoom["write"] = True
+            self.eraser = False
+            if self.tool not in LINES:
+                self.tool = "pen"
+            self.bar_now()
+            return
         if self.single and key in ("prev", "next"):
             return
         if key == "prev":
@@ -3067,6 +3146,8 @@ class Note:
                  ("close", "閉じる")]
         if self.single:
             items = [it for it in items if it[0] not in ("delete", "help", "pc")]
+        if self.zoom:
+            items = [it for it in items if it[0] not in ("sync", "paper", "back")]
         if form or self.local or not self.single and self.ruled():
             items = [it for it in items if it[0] != "paper"]
         x, w, ih = 60, self.W - 120, 84
@@ -3121,7 +3202,10 @@ class Note:
                 keys = [k for k, _n in PAPERS]
                 now = self.page_paper()
                 self.paper = keys[(keys.index(now) + 1) % len(keys)] if now in keys else "lines"  # 次に足すページにも使う
-                self.conf["paper"] = self.paper
+                if self.single:
+                    self.conf["openpaper"] = [self.single, self.paper]  # 呼んだ側が読む
+                else:
+                    self.conf["paper"] = self.paper
                 save_conf(self.conf)
                 self.page.dirty_jpg = bool(self.page.strokes)
                 if not self.single:
@@ -3345,6 +3429,94 @@ class Note:
             self.band_menu(at[1])
         elif at[0] == "part":
             self.part_tap(at[1])
+        elif at[0] == "image":
+            self.zoom_open(at[1])
+
+    # --- 画像を全画面で見て、書き込む
+    #
+    # 画像と、その上に書いてある線だけを大きくした 1 ページ（ZOOM）を、付箋ボードから 1 ページだけ開いたときと同じ形で出す。
+    # 戻るときに、書いた線を元の大きさにして画像のすぐ上に置き、画像と 1 つのグループにする
+
+    def image_at(self, x, y):
+        """(x, y) にある画像の番号（上にあるものから）。無ければ None"""
+        if self.zoom or self.sel or self.poly:
+            return None
+        for i in range(len(self.page.strokes) - 1, -1, -1):
+            col, pts = self.page.strokes[i]
+            if not inksvg.is_item(col) or inksvg.hidden(col):
+                continue
+            x0, y0, x1, y1 = inksvg.item_box(pts)
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return i if self.is_photo(col) else None
+        return None
+
+    def is_photo(self, col):
+        look = inksvg.look_of(col)
+        return look is not None and look[0] == "image" and inksvg.role_of(col) != "mosaic"
+
+    def zoom_open(self, i):
+        sts = self.page.strokes
+        col, pts = sts[i]
+        x0, y0, x1, y1 = inksvg.item_box(pts)
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            return
+        k = min(self.SW / (x1 - x0), (self.SH - self.top) / (y1 - y0))
+        ox, oy = (self.SW - (x1 - x0) * k) / 2, self.top + (self.SH - self.top - (y1 - y0) * k) / 2
+        move = lambda p: array("h", [inksvg._i16((v - (x0, y0, 0)[j % 3]) * k + (ox, oy, 0)[j % 3]) for j, v in enumerate(p)])
+        page, was = Page(ZOOM, self.SW, self.SH), {}
+        page.strokes = [((col & ~C_GROUP) | C_LOCK, move(pts))]
+        for st in sts[i + 1:]:
+            if inksvg.is_part(st[0]) or inksvg.hidden(st[0]):
+                continue
+            a, b, c, d = inksvg.item_box(st[1]) if inksvg.is_item(st[0]) else bbox(st[1])
+            if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and c - a <= (x1 - x0) * 1.1 and d - b <= (y1 - y0) * 1.1:
+                new = (st[0], move(st[1]))
+                was[id(new)] = st
+                page.strokes.append(new)
+        self.zoom = {"write": False, "ro": bool(self.form()), "img": sts[i], "was": was, "sts": list(page.strokes),
+                     "page": self.page, "undo": self.undo, "single": self.single, "local": self.local, "back": (x0, y0, k, ox, oy)}
+        self.single, self.local, self.page, self.undo = ZOOM, False, page, []
+        self.draw_all(flash=True)
+
+    def zoom_close(self, show=True):
+        z, page = self.zoom, self.page
+        self.poly_commit()
+        self.sel_clear()
+        self.zoom = None
+        self.single, self.local, self.page, self.undo = z["single"], z["local"], z["page"], z["undo"]
+        remove(ZOOM)
+        if [id(st) for st in page.strokes] != [id(st) for st in z["sts"]]:
+            self.zoom_back(z, page.strokes)
+        if show:
+            self.draw_all(flash=True)
+
+    def zoom_back(self, z, now):
+        """大きくして書いたもの now を、元のページに入れる"""
+        x0, y0, k, ox, oy = z["back"]
+        move = lambda p: array("h", [max(2, round(v / k)) if j % 3 == 2 else inksvg._i16((v - (ox, oy)[j % 3]) / k + (x0, y0)[j % 3]) for j, v in enumerate(p)])
+        old, img = self.page.strokes, z["img"]
+        gone = set(id(st) for st in z["was"].values())
+        put = [z["was"].get(id(st)) or (st[0], move(st[1])) for st in now if st[0] >> 16 != img[0] >> 16]
+        g = grp(img[0])
+        if not is_locked(img[0]) and put and not any(inksvg.is_part(c) and grp(c) == g for c, _p in old):
+            g = g or self.new_group([grp(c) for c, _p in put])
+            put = [((c & ~C_GROUP) | (g << 4), p) for c, p in put]
+            new = ((img[0] & ~C_GROUP) | (g << 4), img[1])
+        else:
+            new = img
+            if g:
+                put = [(c & ~C_GROUP, p) for c, p in put]
+        out = []
+        for st in old:
+            if st is img:
+                out.append(new)
+                out.extend(put)
+            elif id(st) not in gone:
+                out.append(st)
+        self.page.strokes = out
+        self.page.rewrite()
+        self.undo.append(("all", old))
+        self.touched = True
 
     def band_menu(self, k):
         """見出しを触ったときのメニュー"""
@@ -3931,33 +4103,31 @@ class Note:
             if self.checking is not None and time.ticks_diff(time.ticks_ms(), step_at) > 100:
                 step_at = time.ticks_ms()
                 self.check_step()
-                if self.checked and not (pen and pen.near) and not M5.Touch.getCount() and \
+                if self.checked and not self.zoom and not (pen and pen.near) and not M5.Touch.getCount() and \
                         not (self.sel or self.poly or self.shape or self.drag):
                     self.check_take()
-            if self.pc and not (pen and pen.near) and not M5.Touch.getCount() and not (self.shape or self.drag) and \
+            if self.pc and not self.zoom and not (pen and pen.near) and not M5.Touch.getCount() and not (self.shape or self.drag) and \
                     (time.ticks_diff(time.ticks_ms(), pc_at) > 100 or self.pc.busy()):
                 pc_at = time.ticks_ms()
                 self.pc_step()
-            if self.tapped is not None and self.cloud and self.checking is None and not (pen and pen.near) and \
+            if self.tapped is not None and not self.zoom and self.cloud and self.checking is None and not (pen and pen.near) and \
                     time.ticks_diff(time.ticks_ms(), self.tapped) > 2500:
                 self.send_page()
-            if self.want and self.checking is None and not (pen and pen.near):
+            if self.want and not self.zoom and self.checking is None and not (pen and pen.near):
                 self.sync_start()
             # ペンを近づけている間は、紙に触れた手のひらを押したことにしない
             down = M5.Touch.getCount() > 0 and not (pen and pen.near)
             if down and not last_touch:
                 x, y = M5.Touch.getX(), M5.Touch.getY()
-                if y < self.BAR:
-                    key = self.hit(x, y)
-                    if key:
-                        while M5.Touch.getCount() > 0:
-                            M5.update()
-                            time.sleep_ms(20)
+                if pen and (raw_touch or time.ticks_diff(time.ticks_ms(), near_at) <= 500):
+                    pass  # ペンを離す前から置いていた手か、離した直後の手
+                elif y < self.BAR:
+                    if self.hit(x, y):
+                        self.bar_touch(x, y)
                         down = False
-                        self.press(key)
                 elif not pen:
                     stroke = self.finger_draw(x, y)
-                elif not raw_touch and time.ticks_diff(time.ticks_ms(), near_at) > 500:
+                else:
                     self.finger_tap(x, y)
                     down = M5.Touch.getCount() > 0
             if pen and pen.near:
@@ -3985,6 +4155,11 @@ class Note:
         g = self.part_at(x, y)
         if g:
             self.part_tap(g)
+            return
+        i = self.image_at(x, y)
+        if i is not None:
+            self.sel_clear()
+            self.zoom_open(i)
 
     def pen_step(self, stroke):
         pen = self.pen
@@ -4010,7 +4185,10 @@ class Note:
         """ペンか指が (x, y) にある。段のあるページの、押すと動く所から始まったときは、動くまで線にしない（動かさずに離せば band_tap）。
         そのときの stroke は ["wait", 何か, 始めた時刻, 点の並び]"""
         if stroke is None:
-            at = self.band_at(x, y)
+            at = ("none",) if self.zoom and not self.zoom["write"] else self.band_at(x, y)
+            if not at and pressure is None and not er and self.tool in LINES:  # ペンの無い Kindle
+                i = self.image_at(x, y)
+                at = None if i is None else ("image", i)
             if at:
                 return ["wait", at, time.ticks_ms(), [(x, y, er, pressure)]]
         elif stroke[0] == "wait":
@@ -4038,7 +4216,7 @@ class Note:
         if stroke is None:
             if er:
                 self.sel_clear()
-            if not er and self.tool not in ("pen", "marker"):
+            if not er and self.tool not in LINES:
                 stroke = ["shape"]
                 self.shape_begin(x, y)
                 return stroke
@@ -4059,6 +4237,9 @@ class Note:
             return
         n = len(pts)
         col = self.line_col()
+        if self.edging():
+            self.edge_point(pts, x, y, pts[2] if n else r4)
+            return
         if n and col == self.mcol:
             r4 = pts[2]  # 蛍光ペンは、書き始めの太さのまま（SVG でも 1 本の線は 1 つの太さ）
         if n:
@@ -4069,6 +4250,51 @@ class Note:
         else:
             self.draw_st((col, array("h", [x, y, r4])), 4)
         pts.extend((x, y, r4))
+
+    # 縁取り: ふち（太い線）と中（細い線）の 2 本を 1 つのグループにする。続けて書いた分は、ふちを全部、中より下に置く
+    # （交わった所にふちの線が残らず、袋文字になる）
+
+    def edge_w(self):
+        return int(EDGE_MM * self.dpmm * 4) + 2
+
+    def edge_point(self, pts, x, y, r4):
+        n, w = len(pts), r4 + self.edge_w()
+        if n and (x - pts[n - 3]) ** 2 + (y - pts[n - 2]) ** 2 < 4:
+            return
+        pts.extend((x, y, r4))
+        self.draw_st((self.hcol, array("h", [pts[max(0, n - 3)], pts[max(0, n - 3) + 1], w, x, y, w])), 4)
+        k, far = n, (w / 2) ** 2  # いま引いたふちに隠れた、手前の中を引き直す
+        while k > 0 and (pts[k] - x) ** 2 + (pts[k + 1] - y) ** 2 < far:
+            k -= 3
+        self.draw_st((self.ecol, pts[k:]), 4)
+
+    def edge_end(self, pts):
+        w = self.edge_w()
+        halo = array("h", pts)
+        for k in range(2, len(halo), 3):
+            halo[k] += w
+        old, run, now = self.page.strokes, self.edge_run, time.ticks_ms()
+        g = run[1] if run and run[0] is self.page and time.ticks_diff(now, run[2]) < EDGE_JOIN and old and grp(old[-1][0]) == run[1] else 0
+        at = min([i for i, st in enumerate(old) if grp(st[0]) == g]) if g else len(old)
+        g = g or self.new_group()
+        self.edge_run = self.page, g, now
+        mark = g << 4
+        self.page.strokes = old[:at] + [(self.hcol | mark, halo)] + old[at:] + [(self.ecol | mark, pts)]
+        self.page.rewrite()
+        self.undo.append(("all", old))
+        x0, y0, x1, y1 = bbox(halo)
+        self.repaint(x0 - 2, y0 - 2, x1 + 2, y1 + 2, 3)
+
+    def with_halo(self, hits):
+        """消す線の番号に、その線のふち（ふちなら、その線）を足す"""
+        sts, own = self.page.strokes, {}
+        key = lambda st: (grp(st[0]), len(st[1]), st[1][0], st[1][1], st[1][-3], st[1][-2])
+        halos = [i for i, st in enumerate(sts) if inksvg.role_of(st[0]) == "halo"]
+        if not halos:
+            return hits
+        hit = set(key(sts[i]) for i in hits)
+        ks = set(key(sts[i]) for i in halos) & hit
+        return [i for i, st in enumerate(sts) if i in hits or not inksvg.is_item(st[0]) and not is_locked(st[0]) and key(st) in ks]
 
     def end_stroke(self, stroke):
         if stroke[0] == "wait":
@@ -4088,7 +4314,9 @@ class Note:
             self.finish_erase(stroke[3])
             return
         self.touched = True
-        if len(stroke[1]) >= 3:
+        if len(stroke[1]) >= 3 and self.edging():
+            self.edge_end(stroke[1])
+        elif len(stroke[1]) >= 3:
             st = (self.line_col(), stroke[1])
             form, marks = self.form(), self.marks()
             self.page.append(st)
@@ -4259,6 +4487,8 @@ def main():
         note.run()
     finally:
         try:
+            if note.zoom:
+                note.zoom_close(False)
             note.leave_page()
             if note.pc:  # 先に Bluetooth を返す（スマホ経由で送るかもしれない）
                 note.pc.close()
