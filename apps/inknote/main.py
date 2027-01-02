@@ -44,6 +44,7 @@ import pcclip
 import pclink
 import parts
 import blockrun
+from pensync import PenSync
 
 BLACK = 0x000000
 WHITE = 0xFFFFFF
@@ -458,7 +459,7 @@ def fit_affine(src, dst):
     return out
 
 
-class Pen:
+class Pen(PenSync):
     """ペンの入力を読み、画面（fb）のドットにする。"""
 
     def __init__(self, path, conf):
@@ -504,15 +505,21 @@ class Pen:
             return 1.0
         return min(1.0, max(0.0, (self.p - lo) / (hi - lo)))
 
+    def keys(self, touch, rubber, tip, side):
+        PenSync.keys(self, touch, rubber, tip, side)
+        self.near_tip, self.near_rubber = tip, rubber
+
     def read(self, timeout):
         """入力を 1 件読み、EV_SYN（1 回分そろった）なら True。無ければ None。"""
-        ev = kindle.ev_read(self.fd, timeout)
+        ev = self.ev(timeout)
         if ev is None:
             # 離れた知らせを取りこぼしても、2 秒何も来なければ離れたことにする（近いままだと指が効かない）
             if self.near and time.ticks_diff(time.ticks_ms(), self.last) > 2000:
                 self.near = self.near_tip = self.near_rubber = False
             return None
         self.last = time.ticks_ms()
+        if ev is True:  # 取りこぼしを直した
+            return True
         t, c, v = ev
         if t == EV_ABS:
             if c == ABS_X:
@@ -4085,20 +4092,30 @@ class Note:
         stroke = None  # 書いている線: [色, array, 消しゴムか, 消した線]
         last_touch = raw_touch = False
         near_at = time.ticks_ms() - 1000  # ペンが近くにあった時刻
-        step_at = pc_at = time.ticks_ms()
+        step_at = pc_at = saver_at = time.ticks_ms()
         while True:
             if pen:
                 got = False
                 r = pen.read(15 if stroke is None else 30)
+                t = time.ticks_ms()
                 while r is not None:
                     if r:
                         stroke = self.pen_step(stroke)
                         got = True
+                        if time.ticks_diff(time.ticks_ms(), t) > 200:  # 描くのが追いつかなくても、画面には出す
+                            break
                     r = pen.read(0)
                 if got:
                     self.flush()
                 if stroke is not None:
-                    continue
+                    if time.ticks_diff(time.ticks_ms(), saver_at) < 500:
+                        continue
+                    saver_at = time.ticks_ms()
+                    if not M5.in_saver():
+                        continue
+                    # 書いている途中でスリープした。線を終えて、下の M5.update で復帰を待つ
+                    pen.keys(False, False, False, False)
+                    stroke = self.pen_step(stroke)
             M5.update()
             if self.checking is not None and time.ticks_diff(time.ticks_ms(), step_at) > 100:
                 step_at = time.ticks_ms()

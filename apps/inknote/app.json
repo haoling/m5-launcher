@@ -1,7 +1,7 @@
 {
   "name": "手書きノート",
   "description": "ペン（Scribe）や指で書くノート",
-  "version": 20,
+  "version": 21,
   "devices": [
     "kindle"
   ],
