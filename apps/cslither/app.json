@@ -1,0 +1,10 @@
+{
+  "name": "カラースリザー",
+  "description": "Kindle Colorsoft 用: 「同じ色のマスは輪の同じ側」を手がかりに、線で 1 つの輪を作るパズル（120 問）",
+  "version": 1,
+  "devices": [
+    "kindle"
+  ],
+  "order": 41,
+  "kindle": {"needs": ["color"]}
+}

@@ -90,6 +90,8 @@ tools/
   make_futoshiki_images.py  不等号パズルのアイコンを作る
   make_slither_levels.py  スリザーリンクのステージ（apps/slither/levels.bin）を作る
   make_slither_images.py  スリザーリンクのアイコンを作る
+  make_cslither_stages.py  カラースリザーリンクのステージ（apps/cslither/stages.txt）を作る（node が要る。tools/cslither/ を使う）
+  make_cslither_icon.py  カラースリザーリンクのアイコンを作る
   make_hashi_stages.py  橋かけのステージ（apps/hashi/stages.txt）を作る
   make_hashi_images.py  橋かけのアイコンを作る
 sdcard/config/     microSD に置く設定ファイルの例
@@ -776,6 +778,10 @@ python3 tools/make_slither_levels.py
 
 `--counts 5:80,6:80,7:100,8:80,10:60`（大きさ:面数）と `--seed` で、面の数と並びを変えられます。同じ seed なら同じステージができます（CPU の数だけ並べて作り、全部で 1 分くらい）。アイコンは `tools/make_slither_images.py` で作り直せます。
 
+## カラースリザーリンク（`apps/cslither`、Kindle Colorsoft 用）
+
+スリザーリンクに「同じ色のマスは全部、輪の同じ側」という手がかりを足したパズルです（120 面）。アプリ同期は、カラーの画面の Kindle にだけ入れます。ルール・操作・作り直し方は [apps/cslither/README.md](apps/cslither/README.md) を見てください。
+
 ## 手書きノート（`apps/inknote`、Kindle 用）
 
 Kindle Scribe のペンで書くノートです。アプリ同期は、ペンのある Kindle（Scribe）とカラーの画面の Kindle（Colorsoft、指で書く）に入れます（`app.json` の `"kindle": {"needs": ["pen", "color"]}`。同期アプリが `/proc/bus/input/devices` のペンと、fb0 の色の深さで見分ける）。
@@ -881,6 +887,7 @@ Kindle Scribe のペンで書くノートです。アプリ同期は、ペンの
 /config/mines.json       マインスイーパの難しさと記録
 /config/blackjack.json   ブラックジャックのチップと賭ける額
 /config/slither.json     スリザーリンクの記録と途中の盤面
+/config/cslither.json    カラースリザーリンクの記録と途中の盤面
 /config/hashi.json       橋かけの進み具合（今のステージ・クリアしたステージ・途中の盤面）
 /gbprobe.log             Gadgetbridge 試験の記録
 /config/gbprobe.json     Gadgetbridge 試験の設定
