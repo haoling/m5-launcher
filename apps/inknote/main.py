@@ -1039,12 +1039,12 @@ class Note:
         self.drag = None
         # ほかのアプリ（付箋ボード）から 1 ページだけ開くとき: inknote.json の "open": {"path": ".ink のパス"}。
         # 読んだら取り除く。ページ送り・このページを消す・PC 用の画像・文書選びは出さず、[終了] で戻る
-        self.single = None
+        self.single = self.start = None  # start は、開いてすぐ全画面で出す画像の番号（付箋ボードで画像を触ったとき）
         op = self.conf.pop("open", None)
         if op is not None:
             save_conf(self.conf)
             if isinstance(op, dict) and op.get("path"):
-                self.single = op["path"]
+                self.single, self.start = op["path"], op.get("zoom")
                 if op.get("paper") in [k for k, _n in PAPERS]:  # 紙は、呼んだ側が付箋ごとに覚えている
                     self.paper = op["paper"]
         self.item_keys = {}  # 文字・画像の絵（見た目の番号と大きさ → _lcd.item_* の番号）
@@ -1170,6 +1170,12 @@ class Note:
                     if self.tool not in LINES:
                         self.tool = self.conf["tool"] = "pen"
             save_conf(self.conf)
+        i, self.start = self.start, None
+        if i is not None and 0 <= i < len(self.page.strokes) and self.is_photo(self.page.strokes[i][0]):
+            self.zoom_open(i)
+            if self.zoom:
+                self.zoom["exit"] = True  # ［戻る］で、呼んだアプリに戻る
+                return
         self.draw_all(flash=True)
         self.recount()
 
@@ -3055,7 +3061,7 @@ class Note:
         if key not in ("delsel", "undo", "menu"):
             self.sel_clear()
         if key == "quit":
-            if self.zoom:
+            if self.zoom and not self.zoom.get("exit"):
                 self.zoom_close()
                 return
             raise SystemExit(0)
