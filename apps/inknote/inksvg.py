@@ -27,7 +27,16 @@ import hashlib
 import json
 from array import array
 
-PAPER_STYLE = {"lines": "lined", "grid": "graph", "dots": "dotted", "plain": "plain"}
+import bands
+
+PAPER_STYLE = {"lines": "lined", "grid": "graph", "dots": "dotted", "plain": "plain", "diary": "diary"}
+DIARY = "ruled:5.7,6.5,24,5,86,1"  # 版 14 までの日記のページの紙（"diary"）
+
+
+def ruled(kind):
+    """数で決める紙なら bands.Paper、ほかは None"""
+    return bands.paper(DIARY if kind == "diary" else kind)
+
 XLINK = ' xmlns:xlink="http://www.w3.org/1999/xlink"'
 NS = 'xmlns="http://www.w3.org/2000/svg"' + XLINK + ' xmlns:ink="urn:ink-web:1"'
 BLACK, WHITE = "#000000", "#ffffff"
@@ -269,6 +278,8 @@ def page_info(raw):
         for k in PAPER_STYLE:
             if PAPER_STYLE[k] == kind:
                 out["paper"] = k
+        if bands.paper(kind):
+            out["paper"] = kind
         i = raw.find(b"<image", p[1], p[3])
         if i >= 0:
             im = _href(raw, i, _tag_end(raw, i), True)
@@ -279,11 +290,20 @@ def page_info(raw):
 def _paper(w, h, kind, bg, color=WHITE):
     """紙の <g>。模様はブラウザ版と同じ（罫線は 8 mm、方眼と点は 5 mm おき）"""
     out = ['<g ink:role="paper" ink:paper="%s"><rect width="%s" height="%s" fill="%s"/>' % (
-        "plain" if bg else PAPER_STYLE.get(kind, "lined"), _f(w), _f(h), _esc(color))]
+        "plain" if bg else kind if bands.paper(kind) else PAPER_STYLE.get(kind, "lined"), _f(w), _f(h), _esc(color))]
     if bg:
         return [("%s<image width=\"%s\" height=\"%s\" preserveAspectRatio=\"xMidYMid meet\" xlink:href=\"" % (
             out[0], _f(w), _f(h))).encode()] + _href_data(bg) + [b'"/></g>\n']
-    if kind != "plain":
+    r = ruled(kind)
+    if r:
+        thin, thick, xs = r.lines()
+        ends = _f(r.left), _f(r.right)
+        for color, w, d in (("#8a9099", "0.35", ["M%s %sH%s" % (ends[0], _f(y), ends[1]) for y in thin]),
+                            ("#222222", "1.1", ["M%s %sH%s" % (ends[0], _f(y), ends[1]) for y in thick]),
+                            ("#222222", "0.5", ["M%s %sV%s" % (_f(x), _f(y), _f(y + (bands.MM if i == 0 else -bands.MM))) for i, y in enumerate(thick) for x in xs])):
+            if d:
+                out.append('<path fill="none" stroke="%s" stroke-width="%s" d="%s"/>' % (color, w, "".join(d)))
+    elif kind != "plain":
         step = (5 if kind in ("grid", "dots") else 8) * 72 / 25.4
         ys = [_f(step * i) for i in range(1, int(h / step - 0.001) + 1)]
         xs = [_f(step * i) for i in range(1, int(w / step - 0.001) + 1)]
@@ -300,7 +320,8 @@ def _paper(w, h, kind, bg, color=WHITE):
 
 def new_page(geom, title, kind, bg=None):
     m = geom.scale()
-    w, h = geom.sw / m, (geom.sh - geom.top) / m
+    r = ruled(kind)
+    w, h = (r.right + 9 * bands.MM, r.top + r.row * r.n + 8.3 * bands.MM) if r else (geom.sw / m, (geom.sh - geom.top) / m)
     return b"".join([('<?xml version="1.0" encoding="UTF-8"?>\n<svg %s width="%spt" height="%spt" viewBox="0 0 %s %s">\n<title>%s</title>\n' % (
         NS, _f(w), _f(h), _f(w), _f(h), _esc(title))).encode()] + _paper(w, h, kind, bg) + [b"</svg>\n"])
 
@@ -585,6 +606,12 @@ def recolor(col, color):
     return (col & 0x7FFE) | _stroke_style(a)
 
 
+def color_of(col):
+    """いまの文字（線）の色"""
+    kind, a, _b = _style(col)
+    return dict(a).get("fill" if kind == "text" else "stroke")
+
+
 def _lum(color):
     c = _hex(color)
     try:
@@ -684,8 +711,8 @@ def with_shown(col, on):
     return (col & 0xFFFF) | (_add_style(_item_style(kind, a, body)) << 16)
 
 
-def with_text(st, text):
-    """文字の中身を変えたもの（左上の位置と、字の大きさはそのまま）。文字でなければ、そのまま"""
+def with_text(st, text, align=None):
+    """文字の中身を変えたもの（左上の位置と、字の大きさはそのまま。align が center・right なら、真ん中か右端をそのままに）。文字でなければ、そのまま"""
     col, pts = st
     kind, a, body = _style(col)
     if kind != "text" or body == text:
@@ -696,6 +723,8 @@ def with_text(st, text):
     w, h = measure(text, px, look["bold"], look["serif"])
     if "\n" not in body:
         h = y1 - y0
+    if align in ("center", "right"):
+        x0 += int((_x1 - x0 - w) / (2 if align == "center" else 1))
     return (col & 0xFFFF) | (_add_style(_item_style("text", a, text)) << 16), _frame(x0, y0, x0 + w, y0 + h, pts[2])
 
 

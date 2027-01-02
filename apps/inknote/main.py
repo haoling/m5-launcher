@@ -38,6 +38,7 @@ import M5
 import _lcd
 import inkstore
 import kindle
+import bands
 import inksvg
 import pcclip
 import pclink
@@ -50,6 +51,7 @@ WHITE = 0xFFFFFF
 NOTES = "/sd/notes"
 DEFAULT_DOC = "note"
 NEW_DOC = "/new"  # 文書の一覧の「＋ 新しいノート」
+TEMPLATES = (("日記", "diary"),)  # 新しい文書のひな形（templates/<名前>.svg）。並びの鍵は "/<名前>"
 INBOX_CONF = "/sd/config/inbox.json"
 CONF = "/sd/config/inknote.json"
 # クリップボード（アプリを閉じても残る。付箋ボードなど、ほかのアプリとも共有する）。形式は .ink と同じ
@@ -730,12 +732,226 @@ def bbox(pts):
 BLOCK_MS = 5000  # プログラムを 1 回動かしてよい時間
 
 
+def boxes(sts, only=None):
+    """ものを、まとまり（グループ。無いものは 1 つずつ）ごとに囲む四角 {鍵: [x0, y0, x1, y1, [線の番号]]}。only は、見るグループの番号"""
+    out = {}
+    for i, (col, pts) in enumerate(sts):
+        g = grp(col)
+        if inksvg.is_part(col) or only is not None and g not in only:
+            continue
+        a, b, c, d = extent(pts)
+        k = g or -i - 1
+        o = out.get(k)
+        if o is None:
+            out[k] = [a, b, c, d, [i]]
+        else:
+            o[0], o[1], o[2], o[3] = min(o[0], a), min(o[1], b), max(o[2], c), max(o[3], d)
+            o[4].append(i)
+    return out
+
+
+def is_image(col):
+    return inksvg.is_item(col) and inksvg.look_of(col)[0] == "image"
+
+
+def meets(a, b):
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+class Book:
+    """段のある文書を、bands.py の「ページの並び」に見せる。同じなかまは、いまのページと紙も大きさも同じページ。ページは、触られたときに読む。
+    commit で、変わったページを書く"""
+
+    def __init__(self, note):
+        self.n = note
+        self.m, self.top, self.pp = note.dscale(), note.top, note.ruled()
+        self.like = self.look(note.pages[note.cur])
+        self.e = [{"name": p} for p in note.pages]  # name、sts（元の線の並び）、bands（無ければ、まだ読んでいない）
+
+    def look(self, name):
+        i = self.n.info.get(name) or {}
+        return i.get("paper"), int(i.get("w") or 0), int(i.get("h") or 0)
+
+    def kind(self, i):
+        e = self.e[i]
+        return "bands" in e or self.look(e["name"]) == self.like
+
+    def __len__(self):
+        return len(self.e)
+
+    def __getitem__(self, i):
+        e = self.e[i]
+        if "bands" not in e:
+            if not self.kind(i):
+                return None
+            n = self.n
+            e["sts"] = n.page.strokes if i == n.cur else Page(n.file(e["name"], "ink"), n.SW, n.SH).strokes
+            self.read(e)
+        return e["bands"]
+
+    def __setitem__(self, i, bs):
+        self.e[i]["bands"] = bs
+
+    def insert(self, i, bs):
+        """ページ i - 1 のすぐ後ろに足す。紙・プログラムと、段の外の部品・ロックしたものを写す"""
+        names = [e["name"] for e in self.e]
+        src = self.e[i - 1]
+        name = "%03d" % (page_key(names[-1])[0] + 1) if i == len(names) else after(names[i - 1], names)
+        self.e.insert(i, {"name": name, "src": src.get("src", src["name"]), "bands": bs, "own": {}, "sts": self.outside(src)})
+
+    def outside(self, e):
+        """段の外の、部品とロックしたもの"""
+        gs = part_groups(e["sts"])
+        return [st for i, st in enumerate(e["sts"]) if i not in e["own"] and (is_locked(st[0]) or grp(st[0]) in gs)]
+
+    def read(self, e):
+        sts = e["sts"]
+        hs = self.n.heads(sts)
+        rows = [h["r"] for h in hs]
+        gs = part_groups(sts)
+        bs = [{"r": h["r"], "r0": h["r"], "c": 0, "min": h["min"], "add": h["add"], "into": h["into"], "g": h["g"], "box": h["box"], "st": [], "from": e}
+              for h in hs]
+        own, at = {}, {}
+        for g, (x0, y0, x1, y1, idx) in boxes(sts).items():
+            k = [h["g"] for h in hs].index(g) if any(h["g"] == g for h in hs) else \
+                self.pp.owner(rows, (y0 - self.top) / self.m, (y1 - self.top) / self.m)
+            if k < 0:  # いちばん上の段より上のものは、どの段のものでもない
+                continue
+            at[g] = k
+            for i in idx:
+                own[i] = bs[k]
+            if g == bs[k]["g"]:
+                continue
+            # 数えるのは、手で書いたものと写真と、見出しの外の部品。ロックした飾りは数えない
+            if not meets((x0, y0, x1, y1), bs[k]["box"]) if g in gs else any(not is_locked(sts[i][0]) or is_image(sts[i][0]) for i in idx):
+                bs[k]["c"] = max(bs[k]["c"], self.pp.reach(rows[k], (y1 - self.top) / self.m))
+        for i, (col, _p) in enumerate(sts):
+            if inksvg.is_part(col) and grp(col) in at:
+                own[i] = bs[at[grp(col)]]
+        for i in sorted(own):
+            own[i]["st"].append(i)
+        e["own"], e["bands"], e["was"] = own, bs, list(bs)
+
+    def copy_of(self, b):
+        """段 b の写し（部品とロックしたものだけ）"""
+        src = b["from"]["sts"]
+        gs = part_groups(src)
+        sts = [src[i] for i in b["st"] if is_locked(src[i][0]) or grp(src[i][0]) in gs]
+        d = dict(b, c=0, st=list(range(len(sts))))
+        d["from"] = {"sts": sts}
+        return d
+
+    def move(self, sts, b):
+        """段 b のもの sts を、いまの行へずらしたもの"""
+        h = self.pp.row * self.m
+        dy = int(b["r"] * h + 0.5) - int(b["r0"] * h + 0.5)
+        if not dy:
+            return list(sts)
+        out = []
+        for col, pts in sts:
+            if not inksvg.is_part(col):
+                pts = array("h", pts)
+                for i in range(1, len(pts), 3):
+                    pts[i] = max(-32768, min(32767, pts[i] + dy))
+            out.append((col, pts))
+        return out
+
+    def strokes(self, e):
+        """ページ e の、新しい線の並び"""
+        if "final" in e:
+            return e["final"]
+        here = set(id(b) for b in e["bands"])
+        out = []
+        for i, st in enumerate(e["sts"]):
+            b = e["own"].get(i)
+            if b is None or id(b) in here:
+                out += [st] if b is None else self.move([st], b)
+        used = set(grp(c) for c, _p in out)
+        for b in e["bands"]:
+            if b["from"] is not e:
+                remap = {}
+                src = b["from"]["sts"]
+                for col, pts in self.move([src[i] for i in b["st"]], b):
+                    g = grp(col)
+                    if g and g in used:
+                        if g not in remap:
+                            remap[g] = self.n.new_group(list(used) + list(remap.values()))
+                        col = col & ~C_GROUP | remap[g] << 4
+                    out.append((col, pts))
+                used |= set(grp(c) for c, _p in out)
+        return out
+
+    def moved(self, e):
+        return "was" not in e or "final" in e or len(e["was"]) != len(e["bands"]) or \
+            any(a is not b or a["r"] != a["r0"] for a, b in zip(e["was"], e["bands"]))
+
+    def empty(self, e, sts):
+        """段が無くなって、手で書いたものも残っていないページか"""
+        if "was" not in e or not e["was"] or e["bands"]:
+            return False
+        gs = part_groups(sts)
+        return all(is_locked(c) or inksvg.is_part(c) or grp(c) in gs for c, _p in sts)
+
+    def commit(self, cur):
+        """変わったページを書き、e[cur] のページを開く。いまのページだけが変わったのなら、その場で描き直す（「戻す」で戻る）。変わったら True"""
+        n = self.n
+        keep_styles()
+        todo = []
+        for e in self.e:
+            if "bands" in e and self.moved(e):
+                new = self.strokes(e)
+                todo.append((e, new if "final" in e else n.recounted(new, n.code_of(e.get("src", e["name"])))))
+        if not todo:
+            return False
+        n.touched = True
+        if len(todo) == 1 and todo[0][0]["name"] == n.pages[n.cur] and self.e[cur] is todo[0][0]:
+            old = n.page.strokes
+            if n.set_strokes(todo[0][1]):
+                n.undo.append(("all", old))
+                n.tapped = time.ticks_ms()
+            return True
+        n.leave_page()  # いまのページの、ここまでの分を書く
+        n.page = None
+        to = self.e[cur]["name"]
+        gone = [e["name"] for e, new in todo if e["name"] != to and self.empty(e, new)]
+        try:
+            # 足す方を先に書く。途中で止まっても、消えるより 2 か所に残る方がよい
+            for e, new in sorted(todo, key=lambda v: len(v[1]) < len(v[0]["sts"])):
+                if e["name"] in gone:
+                    continue
+                if "was" not in e:
+                    n.make_page(e["src"], e["name"], new)
+                    continue
+                pg = Page(n.file(e["name"], "ink"), 0, 0)
+                pg.sw, pg.sh, pg.strokes = n.SW, n.SH, new
+                pg.rewrite()
+                remove(pg.jpg())
+                n.xdirty.add(e["name"])
+            n.save_info()
+        except (OSError, MemoryError, ValueError) as err:
+            print("inknote: bands", repr(err))
+            n.notices.append("保存できませんでした。空きが足りないのかもしれません。")
+            gone = []
+        n.write_svgs()
+        for g in gone:
+            n.drop_page(g)
+        n.pages = n.list_pages()
+        n.open_page(n.pages.index(to) if to in n.pages else 0)
+        n.show_notices()
+        return True
+
+
+def part_groups(sts):
+    """部品のグループの番号"""
+    return set(grp(c) for c, _p in sts if inksvg.is_part(c))
+
+
 class Blocks(blockrun.Form):
     """ページのプログラムを動かす（部品 v 3）。中身は ink-web と同じ blockrun.py で、聞く箱と時間切れだけをここで足す"""
 
-    def __init__(self, code, ps, note):
+    def __init__(self, code, ps, note, before=None):
         self.ends = time.ticks_add(time.ticks_ms(), BLOCK_MS)
-        blockrun.Form.__init__(self, code, ps, BlockUi(note, self))
+        blockrun.Form.__init__(self, code, ps, BlockUi(note, self), before)
 
     def _turn(self):  # 繰り返しのたびに呼ばれる
         blockrun.Form._turn(self)
@@ -744,8 +960,15 @@ class Blocks(blockrun.Form):
 
     def tap(self, i):
         """i 番目を押す。(前のページの部品, 新しいページの部品か None)。やめたら None"""
+        return self._run(self.press(i))
+
+    def add(self, k):
+        """k 番目の段を足した。部品の並び。やめたら None"""
+        return self._run(self.added(k))
+
+    def _run(self, co):
         try:
-            self.press(i).send(None)  # 聞く関数はどれも答えが出るまで戻らないので、1 回で終わりまで動く
+            co.send(None)  # 聞く関数はどれも答えが出るまで戻らないので、1 回で終わりまで動く
         except StopIteration as e:
             return e.value
         raise blockrun.Trouble("動かせませんでした")
@@ -776,6 +999,9 @@ class BlockUi:
     async def pick(self, text, names):
         return self._ask(self.note.pick, text, names)
 
+    async def date(self, text, now):
+        return self._ask(self.note.pick_date, text, now)
+
 
 class Note:
     def __init__(self):
@@ -796,6 +1022,7 @@ class Note:
         self.width_i = int(self.conf.get("width", 0)) % len(WIDTHS)
         self.paper = self.conf.get("paper", "lines")
         self.eraser = False
+        self.opened = None  # いちばん後に開いた文書
         self.tool = self.conf.get("tool", "pen")
         self.marker_i = int(self.conf.get("marker", 3)) % len(COLORS)  # 蛍光ペンの色は、ペンの色と別に覚える
         self.mcol = inksvg.marker_col(COLORS[self.marker_i][1]) if INK2 else 0
@@ -868,7 +1095,7 @@ class Note:
         if not self.single:
             self.pc = pcclip.PcClips(pclink.my_name(self.pen is not None))
         self.buttons = []
-        self._form = self._prog = None
+        self._form = self._marks = self._prog = self._ruled = None
 
     # --- ページの出し入れ
 
@@ -931,6 +1158,12 @@ class Note:
             at = self.conf.get("at") or {}
             at[self.doc] = i
             self.conf["at"] = at
+            if self.opened != self.doc:  # 前に使った道具が残っていると、書けないように見えるので、段のある文書はペンから始める
+                self.opened = self.doc
+                if self.marks():
+                    self.eraser = False
+                    if self.tool not in ("pen", "marker"):
+                        self.tool = self.conf["tool"] = "pen"
             save_conf(self.conf)
         self.draw_all(flash=True)
         self.recount()
@@ -1095,18 +1328,13 @@ class Note:
         """ほかの端末の直しと合わさったページなら、部品の「変わるたびに」をもう一度動かす"""
         if not self.cloud or self.single or not self.cloud.late(self.doc, self.pages[self.cur]):
             return
-        ps = [p for p in self.parts_all() if p[2]["v"] == 3]
-        if not ps:
+        if not any(p[2]["v"] == 3 for p in self.parts_all()):
             self.parts_refresh()
             return
-        was = [p[2] for p in ps]
-        new = list(self.page.strokes)
         try:
-            vs = parts.changes(was, Blocks(self.program(), was, self).calc())
-            self.with_values(new, ps, vs)
-            if self.set_strokes(self.refreshed(new, self.now)):
+            if self.set_strokes(self.recounted(self.page.strokes, self.program())):
                 self.want = True
-        except (parts.Bad, blockrun.Trouble) as e:
+        except blockrun.Trouble as e:
             print("inknote: recount", e)
 
     def cloud_push(self):
@@ -1115,16 +1343,19 @@ class Note:
             self.check_stop()
             self.cloud.leave()
 
-    def new_doc(self):
-        """日付の名前の、新しい文書を作って移る"""
+    def today(self):
+        """Kindle の時間帯での日付 "2027-01-02"。分からなければ空"""
         tmp = "/tmp/inknote-date"
-        os.system("date +%%Y-%%m-%%d >%s 2>/dev/null" % tmp)  # Kindle の時間帯での日付
+        os.system("date +%%Y-%%m-%%d >%s 2>/dev/null" % tmp)
         try:
             with open(tmp) as f:
-                day = f.read().strip()
+                return f.read().strip()
         except OSError:
-            day = ""
-        day = day or "ノート"
+            return ""
+
+    def new_doc(self):
+        """日付の名前の、新しい文書を作って移る"""
+        day = self.today() or "ノート"
         name, k = day, 2
         while name in list_docs():
             name = "%s (%d)" % (day, k)
@@ -1289,6 +1520,8 @@ class Note:
     def paper_lines(self, x0, y0, x1, y1):
         """紙の模様を (x0, y0)-(x1, y1) の範囲だけ描く（スプライトのドット）。白黒だけ（A2 で出せる）。"""
         paper = self.page_paper()
+        if not self.single and self.ruled():
+            return self.ruled_lines(self.ruled(), x0, y0, x1, y1)
         step = int(self.dpmm * (5 if paper in ("grid", "dots") else 8))
         if paper == "plain" or step < 4:
             return
@@ -1387,6 +1620,8 @@ class Note:
                 self.draw_st((col, pts), mode)
         if INK2:
             _lcd.ink_clip()
+        if x1 >= self.edge():
+            self.draw_side()
         # 線は紙の外（上の帯）へもはみ出して描くので、帯を描き直す
         if y0 < self.top + 40:
             self.draw_bar()
@@ -1463,6 +1698,7 @@ class Note:
             for st in self.page.strokes:
                 self.draw_st(st, 1)
             self.draw_bar()
+            self.draw_side()
         finally:
             lcd._depth -= 1
             lcd._show(flash)
@@ -1533,7 +1769,7 @@ class Note:
         rr = r4 // 4
         form = self.form()
         for i, (col, pts) in enumerate(self.page.strokes):
-            if i in hits or is_locked(col) or inksvg.is_item(col) or form and grp(col):  # 文字と画像は、選択してから消す
+            if i in hits or is_locked(col) or inksvg.is_item(col) or form and grp(col) or self.kept(i):  # 文字と画像は、選択してから消す
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if x < bx0 - rr or x > bx1 + rr or y < by0 - rr or y > by1 + rr:
@@ -1898,7 +2134,7 @@ class Note:
         if not self.sel:
             return
         d = self.sel["drawn"]
-        self.sel = self._form = None
+        self.sel = self._form = self._marks = None
         if d:
             _lcd.snap_restore(d[0], d[1], d[2], d[3], 2)
         _lcd.snap_free()
@@ -1910,7 +2146,7 @@ class Note:
         rr = int(2.5 * self.dpmm)
         for i in range(len(self.page.strokes) - 1, -1, -1):
             col, pts = self.page.strokes[i]
-            if inksvg.is_item(col) or inksvg.hidden(col):
+            if inksvg.is_item(col) or inksvg.hidden(col) or self.kept(i):
                 continue
             bx0, by0, bx1, by1 = bbox(pts)
             if bx0 - rr <= x <= bx1 + rr and by0 - rr <= y <= by1 + rr and stroke_hit(pts, x, y, rr):
@@ -1921,7 +2157,7 @@ class Note:
         """(x, y) が枠の中にある、文字か画像の番号（上にあるものから）。無ければ None"""
         for i in range(len(self.page.strokes) - 1, -1, -1):
             col, pts = self.page.strokes[i]
-            if inksvg.is_item(col) and not inksvg.hidden(col):
+            if inksvg.is_item(col) and not inksvg.hidden(col) and not self.kept(i):
                 x0, y0, x1, y1 = inksvg.item_box(pts)
                 if x0 <= x <= x1 and y0 <= y <= y1:
                     return i
@@ -2073,7 +2309,7 @@ class Note:
             idx = []
             if len(poly) >= 3:
                 for i, (_c, pts) in enumerate(self.page.strokes):
-                    n = 0 if inksvg.hidden(_c) else len(pts) // 3
+                    n = 0 if inksvg.hidden(_c) or self.kept(i) else len(pts) // 3
                     inside = sum(1 for k in range(n) if point_in_poly(pts[k * 3], pts[k * 3 + 1], poly))
                     if n and inside * 10 >= n * 6:
                         idx.append(i)
@@ -2096,6 +2332,8 @@ class Note:
             self.page.rewrite()
             self.undo.append(("edit", changed))
         self.flush()
+        if self.marks() and any(is_image(self.page.strokes[i][0]) for i in self.sel["idx"]) and self.band_grow():
+            return
         self.sel_show(self.sel["idx"])
 
     def sel_delete(self):
@@ -2249,7 +2487,9 @@ class Note:
 
     def form(self):
         """部品のあるページなら (手書き欄の四角の並び, 触れる部品の [(グループの番号, 四角), ...])、無ければ None。
-        部品のあるページは、部品を触ることと、手書き欄に書くことだけができる（直すのは PC で）"""
+        部品のあるページは、部品を触ることと、手書き欄に書くことだけができる（直すのは PC で）。段のあるページは別（marks）"""
+        if self.marks():
+            return None
         sts = self.page.strokes
         f = self._form
         if f and f[0] is sts and f[1] == len(sts):
@@ -2274,16 +2514,7 @@ class Note:
     def program(self):
         """このページのプログラム（Python）。無ければ空。読めなければ blockrun.Trouble"""
         if self._prog is None or self._prog[0] is not self.page:
-            raw = None if self.single else inksvg.load(self.file(self.pages[self.cur], "svg"))
-            s = raw and inksvg.program(raw)
-            code = ""
-            if s:
-                try:
-                    d = json.loads(s)
-                    code = d["code"] if d["v"] == 3 else None
-                except (ValueError, KeyError, TypeError):
-                    code = None
-            self._prog = self.page, code if code is None or isinstance(code, str) else None
+            self._prog = self.page, self.load_code(self.pages[self.cur])
         if self._prog[1] is None:
             raise blockrun.Trouble("プログラムを読めません")
         return self._prog[1]
@@ -2364,7 +2595,7 @@ class Note:
         view = {p[0]: v for p, v in zip(ps, parts.views([p[2] for p in ps], now)) if v}
         for g, _i, p in ps:
             if p["v"] == 3:
-                view[g] = {"mark": p.get("value", 0) not in (0, "")}, {"v": blockrun.text_of(p), "label": blockrun.label_of(p)}
+                view[g] = {"mark": p.get("value", 0) not in (0, "")}, {"v": blockrun.text_of(p), "label": blockrun.label_of(p)}, blockrun.color_of(p), p.get("align")
         for i, (col, pts) in enumerate(old if view else ()):
             v = view.get(grp(col))
             k = v and inksvg.el_id(col)
@@ -2373,7 +2604,9 @@ class Note:
             if k in v[0]:
                 col = inksvg.with_shown(col, v[0][k])
             if k in v[1]:
-                col, pts = inksvg.with_text((col, pts), v[1][k])
+                col, pts = inksvg.with_text((col, pts), v[1][k], *v[3:])
+                if len(v) > 2 and v[2] and inksvg.color_of(col) != v[2]:
+                    col = inksvg.recolor(col, v[2])
             if (col, pts) != old[i]:
                 new[i] = (col, pts)
         return new
@@ -2381,6 +2614,11 @@ class Note:
     def with_values(self, sts, ps, vs):
         """部品 ps（parts_all）の値を vs（{番目: {鍵: 値}}）にする（sts を書き換える）"""
         for k, v in vs.items():
+            if v.get("tint") and "color" not in ps[k][2]:  # 初めて色を付ける: 元の色を覚える
+                for name in ("v", "label"):
+                    for col, _p in sts:
+                        if "color" not in v and grp(col) == ps[k][0] and inksvg.el_id(col) == name:
+                            v["color"] = inksvg.color_of(col)
             col, pts = sts[ps[k][1]]
             sts[ps[k][1]] = (inksvg.with_json(col, parts.with_values(inksvg.part_json(col), v)), pts)
 
@@ -2400,11 +2638,10 @@ class Note:
     def repaint_changed(self, old):
         """old から変わったものの所を描き直す"""
         keep = set(id(st) for st in old) & set(id(st) for st in self.page.strokes)
-        for sts in (old, self.page.strokes):
-            for st in sts:
-                if id(st) not in keep and not inksvg.hidden(st[0]):
-                    x0, y0, x1, y1 = self.sel_bbox_of([st])
-                    self.repaint(x0, y0, x1, y1, 2)
+        todo = [st for sts in (old, self.page.strokes) for st in sts if id(st) not in keep and not inksvg.hidden(st[0])]
+        for some in [todo] if len(todo) > 8 else [[st] for st in todo]:  # たくさんなら、まとめて 1 回で
+            x0, y0, x1, y1 = self.sel_bbox_of(some)
+            self.repaint(x0, y0, x1, y1, 2)
         self.flush()
 
     def part_tap(self, g):
@@ -2452,9 +2689,10 @@ class Note:
     def blocks_tap(self, ps, k, now):
         """v 3 の部品 ps[k] を押した後の (このページの線の並び, 次のページの線の並び)。無いものは None"""
         ps3 = [p for p in ps if p[2]["v"] == 3]
-        was = [p[2] for p in ps3]
+        was = self.banded(self.page.strokes, ps3)
         out = [None, None]
-        r = Blocks(self.program(), was, self).tap(ps3.index(ps[k]))
+        code = self.program()
+        r = Blocks(code, was, self, self.before(Book(self), self.cur, code) if self.marks() else None).tap(ps3.index(ps[k]))
         for i, vs in enumerate(r or ()):
             if vs:
                 out[i] = list(self.page.strokes)
@@ -2463,10 +2701,10 @@ class Note:
         if out[1]:
             if self.single:
                 raise blockrun.Trouble("1 ページだけ開いているので、次のページを作れません")
-            out[1] = self.copied(out[1])
+            out[1] = self.to_copy(out[1])
         return out
 
-    def copied(self, sts):
+    def to_copy(self, sts):
         """次のページに写すもの（部品とロックしたもの）"""
         gs = set(grp(c) for c, _p in sts if inksvg.is_part(c))
         return [st for st in sts if is_locked(st[0]) or grp(st[0]) in gs]
@@ -2478,30 +2716,16 @@ class Note:
         ps = self.parts_all(sts)
         new = list(sts)
         self.with_values(new, ps, parts.next_values([p[2] for p in ps], now))
-        return self.refreshed(self.copied(new), now)
+        return self.refreshed(self.to_copy(new), now)
 
     def add_next(self, sts):
-        """すぐ後ろに、大きさ・紙・敷いた画像が同じで、線が sts のページを足して開く"""
+        """すぐ後ろに、大きさ・紙・敷いた画像・プログラムが同じで、線が sts のページを足して開く"""
         name = self.pages[self.cur]
         new = "%03d" % (page_key(name)[0] + 1) if self.cur == len(self.pages) - 1 else after(name, self.pages)
         self.leave_page()  # いまのページの SVG を書く。それを元にする
         self.want = True
-        g = self.geom()
-        raw = inksvg.load(self.file(name, "svg"))
         try:
-            pg = Page(self.file(new, "ink"), self.SW, self.SH)
-            pg.strokes = sts
-            pg.rewrite()
-            if exists(self.file(name, "bg.jpg")):
-                copy_file(self.file(name, "bg.jpg"), self.file(new, "bg.jpg"))
-            self.info[new] = {"paper": self.page_paper()}
-            if raw is not None:
-                path = self.file(new, "svg")
-                inksvg.save(path, inksvg.update_page(inksvg.only_known(raw, g), sts, g))
-                os.rename(sd_path(path + ".new"), sd_path(path))
-                self.set_info(new, inksvg.load(path), sts)
-            else:
-                self.xdirty.add(new)
+            self.make_page(name, new, sts)
             self.save_info()
         except (OSError, MemoryError, ValueError) as e:
             print("inknote: next page", repr(e))
@@ -2509,12 +2733,30 @@ class Note:
             self.message("次のページを作れませんでした。")
             self.draw_all()
             return
-        raw = None
         self.pages.insert(self.cur + 1, new)
         self.open_page(self.cur + 1)
 
-    def box(self, text, rows, now=None):
-        """文と、ボタンの並び rows（[[(名前, 鍵), ...], ...]）の箱を出し、押したボタンの鍵を返す（箱の外は、待ち続ける）"""
+    def make_page(self, name, new, sts):
+        """ページ name と大きさ・紙・敷いた画像・プログラムが同じで、線が sts のページ new を書く（開かない）"""
+        g = self.geom()
+        raw = inksvg.load(self.file(name, "svg"))
+        pg = Page(self.file(new, "ink"), self.SW, self.SH)
+        pg.strokes = sts
+        pg.rewrite()
+        if exists(self.file(name, "bg.jpg")):
+            copy_file(self.file(name, "bg.jpg"), self.file(new, "bg.jpg"))
+        self.info[new] = dict((k, v) for k, v in (self.info.get(name) or {}).items() if k in ("paper", "w", "h"))
+        self.info[new].setdefault("paper", self.paper)
+        if raw is None:
+            self.xdirty.add(new)
+            return
+        path = self.file(new, "svg")
+        inksvg.save(path, inksvg.update_page(inksvg.only_known(raw, g), sts, g))
+        os.rename(sd_path(path + ".new"), sd_path(path))
+        self.set_info(new, inksvg.load(path), sts)
+
+    def box(self, text, rows, now=None, y0=None):
+        """y0（論理座標）に置く（無ければ真ん中に）。文と、ボタンの並び rows（[[(名前, 鍵), ...], ...]）の箱を出し、押したボタンの鍵を返す（箱の外は、待ち続ける）"""
         from launcher import gfx
 
         lcd = M5.Lcd
@@ -2523,7 +2765,7 @@ class Note:
         w, bh = min(560, self.W - 80), 84
         lines = gfx.wrap(text, w - 48)[:8]
         h = 32 + 36 * len(lines) + (60 if now is not None else 0) + 16 + bh * len(rows) + 16
-        x, y0 = (self.W - w) // 2, (self.H - h) // 2
+        x, y0 = (self.W - w) // 2, (self.H - h) // 2 if y0 is None else min(y0, self.H - h - 8)
         lcd.startWrite()
         lcd.fillRect(x - 4, y0 - 4, w + 8, h + 8, BLACK)
         lcd.fillRect(x, y0, w, h, WHITE)
@@ -2774,6 +3016,10 @@ class Note:
         elif key == "next":
             if self.cur < len(self.pages) - 1:
                 self.open_page(self.cur + 1)
+            elif self.marks():
+                self.band_add(True)
+            elif not self.single and self.ruled():
+                self.add_next([])
             elif self.page.strokes and not self.local:
                 self.pages.append("%03d" % (page_key(self.pages[-1])[0] + 1))
                 self.info[self.pages[-1]] = {"paper": self.page_paper()}
@@ -2819,6 +3065,7 @@ class Note:
             ([("paste", "貼り付け")] if self.clip_has() and not form else []) + \
             ([] if self.single else [("doc", "文書: %s（押すと選ぶ）" % self.doc)]) + \
             ([("sync", "いま同期する")] if self.cloud else []) + \
+            ([("band", "「%s」を足す" % (self.marks()["heads"][-1]["p"].get("name") or "段"))] if self.marks() else []) + \
             [("paper", "このページの紙: %s（押すと変わる）" % paper_name),
                  ("delete", "このページを消す"),
                  ("calib", "ペンの向き合わせ" if self.pen else "ペンの向き合わせ（ペン無し）"),
@@ -2827,7 +3074,7 @@ class Note:
                  ("close", "閉じる")]
         if self.single:
             items = [it for it in items if it[0] not in ("delete", "help", "pc")]
-        if form or self.local:
+        if form or self.local or not self.single and self.ruled():
             items = [it for it in items if it[0] != "paper"]
         x, w, ih = 60, self.W - 120, 84
         y0 = self.BAR + 20
@@ -2861,6 +3108,13 @@ class Note:
             if key == "doc":
                 self.draw_all()  # メニューを消してから一覧を出す
                 doc = self.pick_doc()
+                if doc and doc[0] == "/" and doc != NEW_DOC:
+                    for t in TEMPLATES:
+                        if doc == "/" + t[0]:
+                            import launcher
+
+                            self.new_from(t[0], "%s/templates/%s.svg" % (launcher.app_dir(), t[1]))
+                    return
                 if doc == NEW_DOC or doc and doc != self.doc:
                     if doc == NEW_DOC:
                         self.new_doc()
@@ -2890,8 +3144,12 @@ class Note:
                 self.open_page(self.cur)
                 self.show_notices()
                 return
+            if key == "band":
+                self.draw_all()
+                self.band_add()
+                return
             if key == "delete":
-                if form:
+                if form or self.marks():
                     self.draw_all()
                     if not self.confirm("このページを消しますか？"):
                         break
@@ -2911,6 +3169,416 @@ class Note:
                              "［コピー］を押すと、書き込んだものが PC のクリップボードに入ります。" % pcclip.KEEP)
                 break
             break
+        self.draw_all()
+
+    # --- 段（bands.py）のあるページ
+    #
+    # 部品のあるページでも、どこにでも全部の道具で書ける（form() は None）。部品と見出しは、選べず消えず、押して離すと動く
+
+    def ruled(self):
+        """いまのページの紙が、数で決める紙なら bands.Paper"""
+        k = self.page_paper()
+        if self._ruled is None or self._ruled[0] != k:
+            self._ruled = k, inksvg.ruled(k)
+        return self._ruled[1]
+
+    def dscale(self):
+        """いまのページの、1 ポイントのドット数"""
+        i = self.info.get(self.pages[self.cur]) or {}
+        return self.geom().scale(i.get("w") or 0, i.get("h") or 0)
+
+    def edge(self):
+        """書ける所の右端（ドット）。数で決める紙は、画面より細いことがある"""
+        w = not self.single and self.ruled() and (self.info.get(self.pages[self.cur]) or {}).get("w")
+        return min(self.SW - 1, int(w * self.dscale())) if w else self.SW - 1
+
+    def ruled_lines(self, p, x0, y0, x1, y1):
+        """数で決める紙の模様を (x0, y0)-(x1, y1) の範囲だけ描く。白黒だけ"""
+        m = self.dscale()
+        thin, thick, xs = p.lines()
+        a, b, t = int(p.left * m), int(p.right * m), int(bands.MM * m)
+
+        def fill(x, y, w, h):
+            l, u, r, d = max(x, x0), max(y, y0), min(x + w, x1 + 1), min(y + h, y1 + 1)
+            if l < r and u < d:
+                _lcd.ink_fill(l, u, r - l, d - u, BLACK, 3)
+
+        for y in thin:
+            y = self.top + int(y * m)
+            if y0 <= y <= y1:
+                for x in range(max(a, x0 - x0 % 4), min(b, x1) + 1, 4):
+                    if x >= x0:
+                        _lcd.ink_fill(x, y, 1, 1, BLACK, 3)
+        h, w = max(2, int(1.1 * m + 0.5)), max(1, int(0.5 * m + 0.5))
+        for i, y in enumerate(thick):
+            y = self.top + int(y * m)
+            fill(a, y - h // 2, b - a, h)
+            for x in xs:
+                fill(int(x * m) - w // 2, y if i == 0 else y - t, w, t)
+
+    def heads(self, sts, ps=None):
+        """線の並び sts の段（上から順）[{"g", "p"（部品）, "box"（見出しの四角）, "r", "min", "add", "into"}, ...]"""
+        pp = not self.single and not self.local and self.ruled()
+        out = []
+        for g, _i, p in (self.parts_all(sts) if ps is None else ps) if pp else ():
+            if p.get("kind") != "band":
+                continue
+            own = [st for st in sts if grp(st[0]) == g and not inksvg.is_part(st[0])]
+            own = [st for st in own if inksvg.el_id(st[0]) == "head"] or own
+            m = self.dscale()
+            b = extent(own[0][1])
+            out.append({"g": g, "p": p, "box": b, "r": pp.row_of((b[1] - self.top) / m), "min": max(1, int((b[3] - b[1]) / m / pp.row + 0.9)),
+                        "add": 6, "into": "top" if p.get("into") != "bottom" else "bottom"})
+            for k in ("min", "add"):
+                if isinstance(p.get(k), (int, float)) and p[k] >= 1:
+                    out[-1][k] = min(pp.n, int(p[k]))
+        out.sort(key=lambda h: h["r"])
+        return out
+
+    def banded(self, sts, ps):
+        """部品 ps（parts_all）を、blockrun に渡す形にする（段の番号 band を付ける）"""
+        hs = self.heads(sts, ps)
+        if not hs:
+            return [p[2] for p in ps]
+        gs = [h["g"] for h in hs]
+        rows = [h["r"] for h in hs]
+        bx = boxes(sts, set(p[0] for p in ps))
+        m, pp = self.dscale(), self.ruled()
+        out = []
+        for g, _i, p in ps:
+            k = gs.index(g) if g in gs else pp.owner(rows, (bx[g][1] - self.top) / m, (bx[g][3] - self.top) / m)
+            out.append(dict(p, band=k if k >= 0 else None))
+        return out
+
+    def marks(self):
+        """段のあるページなら {"heads": 段の並び, "taps": 押すとすぐ動く部品の [(グループの番号, 四角), ...],
+        "under": 段ごとの、見出しのメニューに出す部品の [(グループの番号, 名前), ...], "title": 段ごとの呼び名, "kept": 選べず消えないものの番号}"""
+        if self.page is None:
+            return None
+        sts = self.page.strokes
+        f = self._marks
+        if f and f[0] is sts and f[1] == len(sts):
+            return f[2]
+        r = None
+        ps = self.parts_all() if any(inksvg.is_part(c) for c, _p in sts) else ()
+        hs = self.heads(sts, ps) if ps else ()
+        if hs:
+            bx = boxes(sts)
+            run = self.banded(sts, ps)
+            live = self.live_blocks(dict((p[0], p[2]) for p in ps))
+            gs = set(p[0] for p in ps)
+            taps, under, title = [], [[] for _h in hs], [[] for _h in hs]
+            for (g, _i, p), q in zip(ps, run):
+                k = q["band"]
+                top = k is not None and p["kind"] != "band" and meets(bx[g], hs[k]["box"])
+                if top and p["kind"] == "text":
+                    title[k].append((bx[g][1], bx[g][0], blockrun.text_of(p)))
+                if g not in live:
+                    continue
+                if top:
+                    under[k].append((g, blockrun.label_of(p)))
+                else:
+                    taps.append((g, bx[g][:4]))
+            kept = set(i for i, (c, _p) in enumerate(sts) if grp(c) in gs)
+            for g, (x0, y0, x1, y1, idx) in bx.items():  # 見出しの中の、ロックしたもの
+                x, y = (x0 + x1) / 2, (y0 + y1) / 2
+                if g not in gs and any(h["box"][0] <= x <= h["box"][2] and h["box"][1] <= y <= h["box"][3] for h in hs):
+                    kept |= set(i for i in idx if is_locked(sts[i][0]))
+            r = {"heads": hs, "taps": taps, "under": under, "kept": kept,
+                 "title": [" ".join([v[2] for v in sorted(t) if v[2]]) or h["p"].get("name") or "段" for t, h in zip(title, hs)]}
+        self._marks = [sts, len(sts), r]
+        return r
+
+    def kept(self, i):
+        """段のあるページの i 番目が、部品か見出しか（選べず、消えない）"""
+        r = self.marks()
+        return r is not None and i in r["kept"]
+
+    def draw_side(self):
+        """数で決める紙の右の空いた所: 紙の縁と、［＋ 段］"""
+        self.side = None
+        e = self.edge()
+        if e >= self.SW - 1:
+            return
+        lcd = M5.Lcd
+        x = int(e / self.S) + 1
+        lcd.fillRect(x, self.BAR, 2, self.H - self.BAR, BLACK)
+        w = min(190, self.W - x - 24)
+        r = self.marks()
+        if w < 110 or not r:
+            return
+        bx, by, bh = x + 2 + (self.W - x - 2 - w) // 2, self.BAR + 24, 72
+        lcd.fillRect(bx, by, w, bh, BLACK)
+        lcd.fillRect(bx + 2, by + 2, w - 4, bh - 4, WHITE)
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setTextColor(BLACK)
+        s = "＋ " + (r["heads"][-1]["p"].get("name") or "段")
+        while lcd.textWidth(s) > w - 12 and len(s) > 3:
+            s = s[:-1]
+        lcd.drawCenterString(s, bx + w // 2, by + (bh - 24) // 2)
+        lcd.setTextColor(BLACK, WHITE)
+        self.side = bx, by, w, bh
+
+    def band_at(self, x, y):
+        """(x, y)（ドット）を押して離したら動くもの: ("add",)、("band", 番目)、("part", グループの番号)、("none",)（紙の外）。無ければ None"""
+        if y < self.top or self.single or self.local or not self.ruled():
+            return None
+        if self.sel:
+            a, b, c, d = self.sel["box"]
+            p = 12 * self.dpmm
+            if a - p <= x <= c + p and b - p <= y <= d + p:
+                return None
+        if x > self.edge():
+            s = self.side
+            lx, ly = x / self.S, y / self.S
+            return ("add",) if s and s[0] - 4 <= lx < s[0] + s[2] + 4 and s[1] - 4 <= ly < s[1] + s[3] + 4 else ("none",)
+        r = self.marks()
+        for m in (0, 2.5 * self.dpmm) if r else ():  # 指は太いので、外側も当たりにする
+            for g, b in reversed(r["taps"]):
+                if b[0] - m <= x <= b[2] + m and b[1] - m <= y <= b[3] + m:
+                    return "part", g
+            for k, h in enumerate(r["heads"]) if not m else ():
+                b = h["box"]
+                if b[0] <= x <= b[2] and b[1] <= y <= b[3]:
+                    return "band", k
+        return None
+
+    def band_tap(self, at):
+        self.poly_commit()
+        self.sel_clear()
+        if at[0] == "add":
+            self.band_add()
+        elif at[0] == "band":
+            self.band_menu(at[1])
+        elif at[0] == "part":
+            self.part_tap(at[1])
+
+    def band_menu(self, k):
+        """見出しを触ったときのメニュー"""
+        while True:
+            r = self.marks()
+            b = Book(self)
+            i, n = self.cur, self.ruled().n
+            pg = b[i]
+            last, h, title = k == len(pg) - 1, r["heads"][k], r["title"][k]
+            todo = [(name, g) for g, name in r["under"][k]]
+            top = h["into"] == "top"
+            rows = [todo[j:j + 2] for j in range(0, len(todo), 2)] + \
+                ([] if last else [([("行を減らす", "less")] if bands.can_less(pg, k, n) else []) + [("行を増やす", "more")]]) + \
+                [([("前のページへ", "pull")] if k == 0 and bands.can_pull(b, i, n) else []) +
+                 ([("ここから次のページへ" if top and not last else "次のページへ", "push")] if k or not top and not last else []),
+                 [("この段を消す", "drop"), ("閉じる", None)]]
+            rows = [v for v in rows if v]
+            y = h["box"][1] / self.S
+            high = 72 + 84 * len(rows) + 36
+            r = self.box(title + ("" if last else "　%d 行" % bands.span(pg, k, n)), rows,
+                         y0=self.H - high - 20 if y < self.H // 2 - 60 else self.BAR + 12)
+            if r == "less":
+                bands.less(b, i, k)
+                b.commit(i)
+            elif r == "more":
+                self.band_more(k)
+            else:
+                break
+            if self.cur != i or k >= len((self.marks() or {"heads": ()})["heads"]):
+                self.draw_all()
+                return
+        self.draw_all()
+        if r == "push":
+            self.band_push(k, True)
+        elif r == "pull":
+            bands.pull(b, i, n)
+            b.commit(i - 1)
+        elif r == "drop":
+            self.band_drop(b, k, title)
+        elif r is not None:
+            self.part_tap(r)
+
+    def band_more(self, k):
+        """段 k を 1 行増やす。下の段が入らなければ、次のページへ移すかを聞いて、移したらもう一度"""
+        while True:
+            b = Book(self)
+            b[self.cur]
+            j = bands.more(b, self.cur, k, self.ruled().n)
+            if j < 0:
+                b.commit(self.cur)
+                return
+            if not self.band_full(j):
+                return
+
+    def band_full(self, j):
+        """段 j が入らないと知らせる。次のページへ移したら True"""
+        r = self.marks()
+        self.draw_all()
+        ok = self.box("下の段が入りません。", [[("「%s」%s次のページへ移す" % (r["title"][j], "から" if r["heads"][j]["into"] == "top" else "を"), True)],
+                                     [("やめる", False)]])
+        self.draw_all()
+        return ok and self.band_push(j, False)
+
+    def band_push(self, k, follow):
+        """段 k を次のページへ移す。follow なら、移した先を開く。移したら True"""
+        i, n = self.cur, self.ruled().n
+        b = Book(self)
+        b[i]
+        if not bands.push(b, i, k, n):
+            ok = self.box("次のページに入りきりません。", [[("間に新しいページを足す", True)], [("やめる", False)]])
+            self.draw_all()
+            if not ok:
+                return False
+            bands.push(b, i, k, n, True)
+        b.commit(i + 1 if follow else i)
+        return True
+
+    def band_drop(self, b, k, title):
+        i, n = self.cur, self.ruled().n
+        pg = b[i]
+        loose = [j for j in pg[k]["st"] if j not in self.marks()["kept"]]
+        if len(pg) == 1 and not any(b[j] for j in range(len(b)) if j != i):  # 文書の最後の 1 つの段
+            if loose and self.confirm("%s は、ただ 1 つの段なので残します。書いたものだけ消しますか？" % title):
+                self.draw_all()
+                self.sel_delete_now(loose)
+            elif not loose:
+                self.message("ただ 1 つの段なので、消せません。")
+                self.draw_all()
+            else:
+                self.draw_all()
+            return
+        ok = not loose or self.confirm("%s を消しますか？書いたものも消えます。" % title)
+        if loose:
+            self.draw_all()
+        if not ok:
+            return
+        bands.drop(b, i, k, n)
+        b.commit(i if b[i] or not b.empty(b.e[i], b.strokes(b.e[i])) else i - 1 if i else 1)  # 空になったページは無くなるので、隣を開く
+
+    def band_grow(self):
+        """動かした写真が次の段に掛かっていたら、後ろの段を下げる。描き直したら True"""
+        done = False
+        while True:
+            b = Book(self)
+            b[self.cur]
+            j = bands.grow(b, self.cur, self.ruled().n)
+            if j < 0:
+                if b.moved(b.e[self.cur]):
+                    self.sel_clear()
+                    done = b.commit(self.cur)
+                return done
+            self.sel_clear()
+            done = True
+            if not self.band_full(j):
+                return True
+
+    def band_add(self, fresh=False):
+        """文書の最後の段を写して、その後ろに足し、そのページを開く。fresh なら新しいページに"""
+        b = Book(self)
+        i = len(b) - 1
+        while i >= 0 and not b[i]:
+            i -= 1
+        if i < 0:
+            return
+        new = b.copy_of(b[i][-1])
+        i = bands.add(b, i, new, self.ruled().n, fresh)
+        self.asked = False
+        if not self.band_start(b, i, len(b[i]) - 1):
+            self.draw_all()
+            return
+        if self.asked:  # 聞いた箱を消す
+            self.draw_all()
+        b.commit(i)
+
+    def band_start(self, b, i, k):
+        """足した段（b[i] の k 番目）の「段が足されたとき」を動かす。やめたら False"""
+        e = b.e[i]
+        sts = list(b.strokes(e))
+        code = self.code_of(e.get("src", e["name"]))
+        ps = [p for p in self.parts_all(sts) if p[2]["v"] == 3]
+        was = self.banded(sts, ps)
+        try:
+            if code is None:
+                raise blockrun.Trouble("プログラムを読めません")
+            out = Blocks(code, was, self, self.before(b, i, code)).add(k)
+            if out is None:
+                return False
+            self.with_values(sts, ps, parts.changes(was, out))
+        except blockrun.Trouble as err:
+            print("inknote: added", err)
+            self.message("段を足せませんでした。\n%s" % err)
+            return False
+        e["final"] = self.refreshed(sts, self.now)
+        return True
+
+    def before(self, b, i, code):
+        """前のページの部品（「前の段」で使う）"""
+        if i < 1 or "前の段" not in code or not b[i - 1]:
+            return None
+        sts = b.e[i - 1]["sts"]
+        return self.banded(sts, [p for p in self.parts_all(sts) if p[2]["v"] == 3])
+
+    def code_of(self, name):
+        """ページ name のプログラム。無ければ空、読めなければ None"""
+        if name == self.pages[self.cur] and self.page is not None:
+            try:
+                return self.program()
+            except blockrun.Trouble:
+                return None
+        return self.load_code(name)
+
+    def load_code(self, name):
+        raw = None if self.single else inksvg.load(self.file(name, "svg"))
+        s = raw and inksvg.program(raw)
+        if not s:
+            return ""
+        try:
+            d = json.loads(s)
+            return d["code"] if d["v"] == 3 and isinstance(d["code"], str) else None
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def recounted(self, sts, code):
+        """「変わるたびに」を動かした後の、線の並び"""
+        ps = [p for p in self.parts_all(sts) if p[2]["v"] == 3] if code else ()
+        if not ps:
+            return sts
+        was = self.banded(sts, ps)
+        try:
+            vs = parts.changes(was, Blocks(code, was, self).calc())
+        except blockrun.Trouble as e:
+            print("inknote: recount", e)
+            return sts
+        new = list(sts)
+        self.with_values(new, ps, vs)
+        return self.refreshed(new, self.now)
+
+    def pick_date(self, text, d):
+        """日付（"yyyy/MM/dd"）を選んでもらう。やめたら None"""
+        n = first = blockrun._read(d)
+        while True:
+            y, m, dd = blockrun._date(n)
+            r = self.box("%s\n%d年 %d月%d日（%s）" % (text, y, m, dd, blockrun.WEEK[(n + 3) % 7]),
+                         [[("1 週間前", -7), ("前の日", -1), ("次の日", 1), ("1 週間後", 7)], [("今日", "now")], [("やめる", None), ("決める", "ok")]])
+            if r is None:
+                return None
+            if r == "ok":
+                return "%04d/%02d/%02d" % (y, m, dd)
+            n = (blockrun._read(self.today().replace("-", "/")) or first) if r == "now" else n + r
+
+    def new_from(self, name, path):
+        """ひな形 path から、新しい文書を作って開く"""
+        base, k = name, 2
+        while name in list_docs():
+            name = "%s (%d)" % (base, k)
+            k += 1
+        self.set_doc(name)
+        copy_file(path, self.file("001", "svg"))
+        self.set_doc(name)
+        self.open_page(0)
+        if self.marks():
+            b = Book(self)
+            b[0]
+            if self.band_start(b, 0, 0):
+                b.commit(0)
+                self.undo = []
+        self.want = True
         self.draw_all()
 
     # --- PC の切り抜き（pcclip.py）
@@ -3062,7 +3730,9 @@ class Note:
     def pick_doc(self):
         """文書の一覧を出して選んでもらう。選んだ名前か NEW_DOC か None（やめた）"""
         lcd = M5.Lcd
-        docs = [NEW_DOC] + list_docs()
+        new = dict([("/" + t[0], "＋ 新しい" + t[0]) for t in TEMPLATES], **{NEW_DOC: "＋ 新しいノート", DEFAULT_DOC: "ノート"})
+        docs = list_docs()
+        docs = [NEW_DOC] + ["/" + t[0] for t in TEMPLATES if t[0] not in docs] + docs  # もう作ったひな形は出さない
         x, w, ih = 60, self.W - 120, 72
         y0 = self.BAR + 20
         per = max(1, (self.H - y0 - 40) // ih - 1)  # 1 行は「前へ・次へ・やめる」
@@ -3079,7 +3749,7 @@ class Note:
                 yy = y0 + i * ih
                 if i:
                     lcd.fillRect(x + 12, yy, w - 24, 2, BLACK)
-                label = ("● " if d == self.doc else "") + {NEW_DOC: "＋ 新しいノート", DEFAULT_DOC: "ノート"}.get(d, d)
+                label = ("● " if d == self.doc else "") + new.get(d, d)
                 lcd.drawString(label, x + 24, yy + (ih - 24) // 2)
             yy = y0 + len(shown) * ih
             lcd.fillRect(x, yy, w, 2, BLACK)
@@ -3129,17 +3799,23 @@ class Note:
             self.open_page(self.cur)
             return
         self.want = True
-        p.strokes = []
+        last = len(self.pages) == 1 and self.marks()
+        p.strokes = [st for i, st in enumerate(p.strokes) if i in last["kept"] or is_locked(st[0])] if last else []  # 段は残す
         p.rewrite()
         if len(self.pages) > 1:
             self.drop_page(self.pages.pop(self.cur))
             self.page = None
             self.open_page(min(self.cur, len(self.pages) - 1))
         else:
-            if not self.single:
+            if not self.single and not last:
                 self.xfresh.add(self.pages[self.cur])
             self.undo = []
             self.draw_all(flash=True)
+
+    def wait_up(self):
+        while M5.Touch.getCount() > 0:
+            M5.update()
+            time.sleep_ms(20)
 
     def wait_tap(self):
         """指（かペン）で触って離すのを待ち、触った所（論理座標）を返す。"""
@@ -3318,7 +3994,12 @@ class Note:
                     dx * dx + dy * dy > (3 * self.dpmm) ** 2:
                 return
             M5.update()
-        g = self.part_at(int(x * self.S), int(y * self.S))
+        x, y = int(x * self.S), int(y * self.S)
+        at = self.band_at(x, y)
+        if at:
+            self.band_tap(at)
+            return
+        g = self.part_at(x, y)
         if g:
             self.part_tap(g)
 
@@ -3340,29 +4021,54 @@ class Note:
                         pen.read(50)
                     self.press(key)
                 return None
-        er = self.eraser or pen.rubber or pen.side
+        return self.step(stroke, x, max(y, self.top), self.eraser or pen.rubber or pen.side, pen.pressure())
+
+    def step(self, stroke, x, y, er, pressure):
+        """ペンか指が (x, y) にある。段のあるページの、押すと動く所から始まったときは、動くまで線にしない（動かさずに離せば band_tap）。
+        そのときの stroke は ["wait", 何か, 始めた時刻, 点の並び]"""
+        if stroke is None:
+            at = self.band_at(x, y)
+            if at:
+                return ["wait", at, time.ticks_ms(), [(x, y, er, pressure)]]
+        elif stroke[0] == "wait":
+            pts = stroke[3]
+            if pts is None:
+                return stroke
+            pts.append((x, y, er, pressure))
+            if (x - pts[0][0]) ** 2 + (y - pts[0][1]) ** 2 > ((1.5 if pressure is not None else 3) * self.dpmm) ** 2:
+                if stroke[1][0] in ("add", "none"):  # 紙の外
+                    stroke[3] = None
+                    return stroke
+                stroke = None
+                for v in pts:
+                    stroke = self.write(stroke, *v)
+            elif len(pts) > 200:
+                del pts[1:-1]
+            return stroke
+        return self.write(stroke, x, y, er, pressure)
+
+    def write(self, stroke, x, y, er, pressure):
         if self.form():
             if stroke is None:
                 self.sel_clear()
-            return self.form_step(stroke, x, max(y, self.top), er, pen.pressure())
+            return self.form_step(stroke, x, y, er, pressure)
         if stroke is None:
             if er:
                 self.sel_clear()
             if not er and self.tool not in ("pen", "marker"):
                 stroke = ["shape"]
-                self.shape_begin(x, max(y, self.top))
+                self.shape_begin(x, y)
                 return stroke
             stroke = [1 if er else 0, array("h"), er, {}]
-        if y < self.top:
-            y = self.top
         if stroke[0] == "shape":
             self.shape_move(x, y)
             return stroke
-        self.add_point(stroke, x, y, pen.pressure())
+        self.add_point(stroke, x, y, pressure)
         return stroke
 
     def add_point(self, stroke, x, y, pressure):
         pts = stroke[1]
+        x = min(x, self.edge())
         r4 = self.radius4(pressure, stroke[2])
         if stroke[2]:
             self.erase_at(x, y, r4, stroke[3])
@@ -3382,6 +4088,10 @@ class Note:
         pts.extend((x, y, r4))
 
     def end_stroke(self, stroke):
+        if stroke[0] == "wait":
+            if stroke[3] and time.ticks_diff(time.ticks_ms(), stroke[2]) < 1000:
+                self.band_tap(stroke[1])
+            return
         if stroke[0] == "idle":
             _i, x, y, t, moved = stroke
             g = 0 if moved or time.ticks_diff(time.ticks_ms(), t) > 1000 else self.part_at(x, y)
@@ -3397,41 +4107,24 @@ class Note:
         self.touched = True
         if len(stroke[1]) >= 3:
             st = (self.line_col(), stroke[1])
-            form = self.form()
+            form, marks = self.form(), self.marks()
             self.page.append(st)
             if form:
                 self._form[1] += 1  # 部品は変わっていない
+            if marks:
+                self._marks[1] += 1
             self.undo.append(("add", st))
 
     def finger_draw(self, x, y):
         """ペンの無い Kindle: 指で書く（論理座標を画面のドットにする）。"""
-        if self.form():
-            self.sel_clear()
-            stroke = None
-            while M5.Touch.getCount() > 0:
-                x, y = int(M5.Touch.getX() * self.S), int(M5.Touch.getY() * self.S)
-                stroke = self.form_step(stroke, x, max(self.top, y), self.eraser, None)
-                self.flush()
-                M5.update()
-            if stroke:
-                self.end_stroke(stroke)
-            return None
-        stroke = [1 if self.eraser else 0, array("h"), self.eraser, {}]
-        if self.eraser:
-            self.sel_clear()
-        if not self.eraser and self.tool not in ("pen", "marker"):
-            stroke = ["shape"]
-            self.shape_begin(int(x * self.S), max(self.top, int(y * self.S)))
+        stroke = None
         while M5.Touch.getCount() > 0:
-            x, y = M5.Touch.getX(), M5.Touch.getY()
-            sx, sy = int(x * self.S), max(self.top, int(y * self.S))
-            if stroke[0] == "shape":
-                self.shape_move(sx, sy)
-            else:
-                self.add_point(stroke, sx, sy, None)
+            x, y = int(M5.Touch.getX() * self.S), int(M5.Touch.getY() * self.S)
+            stroke = self.step(stroke, x, max(self.top, y), self.eraser, None)
             self.flush()
             M5.update()
-        self.end_stroke(stroke)
+        if stroke:
+            self.end_stroke(stroke)
         return None
 
     def demo(self):
