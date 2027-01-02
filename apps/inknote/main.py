@@ -11,6 +11,8 @@
 #
 # - [細] は線の太さ（細 → 中 → 太）。[消] はペン先を消しゴムにする（もう一度押すと戻る）。[戻す] は書いた・消したを 1 つ戻す
 # - [▶] で最後のページから進むと、新しいページを足す（いまのページが白紙なら足さない）
+# - [紙↑] で紙を画面の半分だけ上へずらす（もう一度で戻る。指で紙を上・下へ大きくなぞってもよい）。下の方の行も、
+#   手を画面に置いたまま書ける。ずらしても、線の座標は変わらない（Sheet）
 # - [≡] のメニュー: 文書を選ぶ、紙の種類、ページを消す、ペンの向き合わせ、PC で見るには
 # - 文書は /sd/notes/ の下のフォルダ（ふつうのノートは /sd/notes/note）。ページは <文書>/NNN.ink（線の点の並び）に、
 #   書くたびに足していく。ページを離れるとき・終わるときに <文書>/NNN.jpg（画像）も書くので、ファイルサーバーアプリで
@@ -732,6 +734,73 @@ def bbox(pts):
     return b
 
 
+class Sheet:
+    """紙への描き方。紙を上へずらしている間（dy < 0）は、紙のドットを画面のドットに直して _lcd に渡す。返す範囲は紙のドット。
+    ずらしていないときは、そのまま渡す。上の帯や箱など、紙と一緒に動かないものは _lcd・M5.Lcd で描く"""
+
+    dy = 0  # 紙の上端から何ドット上へずらしているか（負）
+    top = w = h = 0  # 紙の上端と、画面の大きさ（ドット）
+    box = None  # ずらしている間の ink_clip の範囲（紙のドット）
+
+    def _clip(self):
+        x, y, w, h = self.box or (0, 0, self.w, self.h)
+        a, b = max(self.top, y + self.dy), min(self.h, y + h) + self.dy
+        _lcd.ink_clip(x, a, w, max(0, b - a))
+
+    def _back(self, r):
+        _lcd.ink_clip()
+        return r and (r[0], r[1] - self.dy, r[2], r[3])
+
+    def _pts(self, pts):
+        dy, out = self.dy, array("h", pts)
+        for i in range(1, len(out), 3):
+            out[i] += dy
+        self._clip()
+        return out
+
+    def ink(self, pts, *a):
+        return self._back(_lcd.ink(self._pts(pts), *a)) if self.dy else _lcd.ink(pts, *a)
+
+    def ink2(self, pts, *a):
+        return self._back(_lcd.ink2(self._pts(pts), *a)) if self.dy else _lcd.ink2(pts, *a)
+
+    def item_draw(self, key, x, y, *a):
+        if not self.dy:
+            return _lcd.item_draw(key, x, y, *a)
+        self._clip()
+        return self._back(_lcd.item_draw(key, x, y + self.dy, *a))
+
+    def ink_fill(self, x, y, w, h, *a):
+        if self.dy:
+            b = min(self.h, y + h) + self.dy
+            y = max(self.top, y + self.dy)
+            h = b - y
+            if h <= 0:
+                return
+        _lcd.ink_fill(x, y, w, h, *a)
+
+    def ink_clip(self, *a):
+        if self.dy:
+            self.box = a or None
+        else:
+            _lcd.ink_clip(*a)
+
+    def snap_restore(self, x, y, w, h, *a):
+        if self.dy:
+            b = min(self.h, y + h) + self.dy
+            y = max(self.top, y + self.dy)
+            h = b - y
+            if h <= 0:
+                return True
+        return _lcd.snap_restore(x, y, w, h, *a)
+
+    def jpg_draw(self, key, sx, sy, sw, sh, x, y, w, h):
+        _lcd.jpg_draw(key, sx, sy, sw, sh, x, y + self.dy, w, h)
+
+
+sheet = Sheet()
+
+
 # ---------------------------------------------------------------- ノート
 
 
@@ -1021,6 +1090,8 @@ class Note:
         self.dpmm = _dpi / 25.4 * (self.SW / sw_)  # スプライトの 1 mm のドット数
         self.BAR = 64  # 上の帯の高さ（論理座標）
         self.top = int(self.BAR * self.S) + 2  # 紙の上端（スプライトのドット）
+        sheet.dy, sheet.box, sheet.top, sheet.w, sheet.h = 0, None, self.top, self.SW, self.SH
+        self.up_at = None  # 紙を上へずらしているページ
         self.conf = load_conf()
         if not load_styles():  # 表が無ければ、どの文書も SVG から読み直す
             for d in list_docs():
@@ -1158,11 +1229,15 @@ class Note:
         _lcd.snap_free()
         self.poly = []
         self.poly_box = None
-        self.leave_page()
+        self.leave_page(False)
         if time.time() - self.synced > 10:  # ページをめくったとき、ほかの直しも見る
             self.want = True
         self.cur = i
         self.page = Page(self.page_path(i), self.SW, self.SH)
+        if self.up_at == self.page_path(i):  # 同じページを読み直したときは、ずらしたまま
+            sheet.dy = -((self.SH - self.top) // 32 * 16)
+        else:
+            sheet.dy, self.up_at = 0, None
         if self.page.strokes and not self.single and not self.local and not exists(self.page.jpg()):
             self.page.dirty_jpg = True  # SVG から読み込んだページ（画像がまだ無い）
         self.undo = []
@@ -1186,16 +1261,26 @@ class Note:
         self.draw_all(flash=True)
         self.recount()
 
-    def leave_page(self):
+    def leave_page(self, back=True):
+        """back は、このあとも同じ画面を見せるか"""
         p = self.page
         if self.local:  # 切り抜きは .ink と .bg.jpg だけ。画像も SVG も作らない
             return
         if p is not None and p.dirty_jpg and p.strokes and not self.single:
+            dy = sheet.dy
+            if dy:  # 画像にするのは、ずらしていない紙
+                self.flush()
+                sheet.dy = 0
+                self.draw_all(None)
             try:
                 _lcd.save_jpg(sd_path(p.jpg()), 0, self.top, self.SW, self.SH - self.top, 85)
             except (OSError, AttributeError) as e:
                 print("inknote: jpg", e)
             p.dirty_jpg = False
+            if dy and back:
+                sheet.dy = dy
+                self.draw_all(None)
+                _lcd.clear_dirty()  # 画面に出ているものと同じ
         if p is not None and p.dirty_x and not self.single:
             p.dirty_x = False
             self.xdirty.add(self.pages[self.cur])
@@ -1214,7 +1299,7 @@ class Note:
 
     def move_page(self, old, new):
         """ページの名前を変える"""
-        for ext in ("ink", "jpg", "bg.jpg", "svg"):
+        for ext in ("ink", "jpg", "bg.jpg", "svg", "memo"):
             if exists(self.file(old, ext)):
                 os.rename(sd_path(self.file(old, ext)), sd_path(self.file(new, ext)))
         if old in self.info:
@@ -1233,7 +1318,7 @@ class Note:
         self.doc, self.dir, self.info = was
 
     def drop_page(self, name):
-        for ext in ("ink", "jpg", "bg.jpg", "svg"):
+        for ext in ("ink", "jpg", "bg.jpg", "svg", "memo"):
             remove(self.file(name, ext))
         self.info.pop(name, None)
         self.save_info()
@@ -1418,6 +1503,10 @@ class Note:
         i.update(stamp=self.stamp(name), at=int(time.time()), ink=bool(strokes), img=list(inksvg.items_used(strokes)))
         self.info[name] = i
 
+    def memo(self, name, sts):
+        """線の XML と点の対応の控え（NNN.memo）。sts は .ink にある線"""
+        return inksvg.Memo(sd_path(self.file(name, "memo")), sts)
+
     def write_svgs(self):
         """変わったページ（xdirty）を SVG に書く"""
         g = self.geom()
@@ -1439,9 +1528,11 @@ class Note:
                     now = inksvg.page_info(raw)
                     if now["bg"] != bg or not bg and now["paper"] != kind:
                         raw = inksvg.set_paper(raw, kind, bg)
-                inksvg.save(path, inksvg.update_page(raw, sts, g))
+                memo = self.memo(n, sts)
+                inksvg.save(path, inksvg.update_page(raw, sts, g, memo))
                 raw = None
                 os.rename(sd_path(path + ".new"), sd_path(path))
+                memo.save()
                 self.set_info(n, inksvg.load(path), sts)
         except (OSError, MemoryError, ValueError) as e:
             print("inknote: svg write", repr(e))
@@ -1479,8 +1570,10 @@ class Note:
             if raw is None:
                 self.notices.append("「%s」のページ %s の SVG を読めませんでした。" % (self.doc, name))
                 continue
-            sts = inksvg.strokes(raw, self.geom())
             old = Page(self.file(name, "ink"), self.SW, self.SH).strokes
+            memo = self.memo(name, old)
+            sts = inksvg.strokes(raw, self.geom(), memo)
+            memo.save()
             if self.stale(name) and old and not same_strokes(old, sts, -1 if i else 0xFFFF):  # 控えが無いときは、見た目の番号は比べない
                 # Kindle の側にも、SVG に入っていない直しがある。Kindle の方を、すぐ後ろのページにする
                 new = after(name, names)
@@ -1551,17 +1644,18 @@ class Note:
             while y <= y1:
                 x = x_first
                 while x <= x1:
-                    _lcd.ink(array("h", [x, y, 5]), BLACK, 3)
+                    sheet.ink(array("h", [x, y, 7]), BLACK, 3)
                     x += step
                 y += step
             return
-        # 罫線・方眼: 細い点線（1 ドットの点を 3 ドットおき）。点を _lcd.ink_fill で 1 本ずつ塗ると遅いので、
+        # 罫線・方眼: 細い点線（2 ドット塗って 2 ドットあける。1 ドット塗って 3 ドットあけると薄くて見えにくい）。
+        # 点を _lcd.ink_fill で 1 本ずつ塗ると遅いので、
         # 横線は短い塗りの繰り返し、縦線（方眼）も同じ
         y = y_first
         while y <= y1:
             x = x0 - x0 % 4
             while x <= x1:
-                _lcd.ink_fill(x, y, 1, 1, BLACK, 3)
+                sheet.ink_fill(x, y, 2, 1, BLACK, 3)
                 x += 4
             y += step
         if paper == "grid":
@@ -1571,7 +1665,7 @@ class Note:
                 y -= y % 4
                 while y <= y1:
                     if y >= self.top:
-                        _lcd.ink_fill(x, y, 1, 1, BLACK, 3)
+                        sheet.ink_fill(x, y, 1, 2, BLACK, 3)
                     y += 4
                 x += step
 
@@ -1582,7 +1676,7 @@ class Note:
         if look is None or not INK2:
             if look and (look[0] != "stroke" or look[1]["hide"]):
                 return (0, 0, 0, 0)
-            return _lcd.ink(pts, ink_color(col), mode)
+            return sheet.ink(pts, ink_color(col), mode)
         kind, a, body = look
         if a["hide"] or kind == "text" and not body.strip():
             return (0, 0, 0, 0)
@@ -1591,8 +1685,8 @@ class Note:
             if marker:
                 lum, al = lum + (255 - lum) * (255 - al) // 255, 255
             if a["fill"]:
-                _lcd.ink2(pts, 255 if a["flum"] >= 250 else scale_shade(a["flum"], marker), mode, al, -a["fill"], marker)
-            return _lcd.ink2(pts, 255 if col & C_WHITE else scale_shade(lum, marker), mode, al, 0, marker)
+                sheet.ink2(pts, 255 if a["flum"] >= 250 else scale_shade(a["flum"], marker), mode, al, -a["fill"], marker)
+            return sheet.ink2(pts, 255 if col & C_WHITE else scale_shade(lum, marker), mode, al, 0, marker)
         x0, y0, x1, y1 = inksvg.item_box(pts)
         if kind == "text":
             px = inksvg.text_px(body, pts)
@@ -1617,9 +1711,9 @@ class Note:
                 if not ok:
                     self.item_bad.add(key)
         if ok:
-            return _lcd.item_draw(key, x0, y0, al, mode)
+            return sheet.item_draw(key, x0, y0, al, mode)
         r4 = max(4, int(self.dpmm * 0.6))
-        return _lcd.ink(array("h", [x0, y0, r4, x1, y0, r4, x1, y1, r4, x0, y1, r4, x0, y0, r4]), BLACK, mode)
+        return sheet.ink(array("h", [x0, y0, r4, x1, y0, r4, x1, y1, r4, x0, y1, r4, x0, y0, r4]), BLACK, mode)
 
     def repaint(self, x0, y0, x1, y1, mode=3):
         """紙の (x0, y0)-(x1, y1) を描き直す（線を消した・戻したとき）。"""
@@ -1628,16 +1722,16 @@ class Note:
         if x0 > x1 or y0 > y1:
             return
         if INK2:
-            _lcd.ink_clip(x0, y0, x1 - x0 + 1, y1 - y0 + 1)  # 外にはみ出して描くと、上にあるものを隠してしまう
-        if not (self.has_bg and _lcd.snap_restore(x0, y0, x1 - x0 + 1, y1 - y0 + 1, mode, 1)):
-            _lcd.ink_fill(x0, y0, x1 - x0 + 1, y1 - y0 + 1, WHITE, mode)
+            sheet.ink_clip(x0, y0, x1 - x0 + 1, y1 - y0 + 1)  # 外にはみ出して描くと、上にあるものを隠してしまう
+        if not (self.has_bg and sheet.snap_restore(x0, y0, x1 - x0 + 1, y1 - y0 + 1, mode, 1)):
+            sheet.ink_fill(x0, y0, x1 - x0 + 1, y1 - y0 + 1, WHITE, mode)
             self.paper_lines(x0, y0, x1, y1)
         for col, pts in self.page.strokes:
             bx0, by0, bx1, by1 = bbox(pts)
             if bx1 >= x0 and bx0 <= x1 and by1 >= y0 and by0 <= y1:
                 self.draw_st((col, pts), mode)
         if INK2:
-            _lcd.ink_clip()
+            sheet.ink_clip()
         if x1 >= self.edge():
             self.draw_side()
         # 線は紙の外（上の帯）へもはみ出して描くので、帯を描き直す
@@ -1652,7 +1746,7 @@ class Note:
         lcd.setFont(lcd.FONTS.EFontJA24)
         lcd.setTextSize(1)
         lcd.setTextColor(BLACK, WHITE)
-        bw, gap, by, bh = 60, 6, 8, self.BAR - 18
+        bw, gap, by, bh = 54, 5, 8, self.BAR - 18
         self.buttons = []
 
         def btn(x, label, key, on=False, bw=bw):
@@ -1667,6 +1761,8 @@ class Note:
         x = gap
         if self.thin:  # 縮めているとき。切り抜きが届いていたら、白黒を逆にして知らせる
             btn(x, "＞", "wide", bool(self.pc and self.pc.offer))
+            if INK2 and not (self.zoom and not self.zoom["write"]):
+                btn(x + bw + gap, "紙↓" if sheet.dy else "紙↑", "shift", bool(sheet.dy))
             lcd.setTextColor(BLACK, WHITE)
             return
         btn(x, "＜", "thin")
@@ -1688,7 +1784,7 @@ class Note:
             label = "同期中" if self.checking else "未同期" if self.unsure else "%d / %d" % (self.cur + 1, n)
             self.unsure = False  # 次に帯を描き直すまで
             lcd.setTextColor(BLACK, WHITE)
-            lw = bw + 44
+            lw = bw + 50
             if self.local:
                 done = self.copy_t is not None
                 btn(x, "コピー済" if done else "コピー", "copy", done, lw)
@@ -1705,13 +1801,15 @@ class Note:
         right = [("操作" if self.sel else "≡", "menu", False), ("戻す", "undo", False),
                  ("削除", "delsel", False) if self.sel and not self.sel_locked() else ("消", "eraser", self.eraser),
                  (self.tool_label(), "tools", False), ("残像", "clean", False)]
+        if INK2:
+            right.append(("紙↓" if sheet.dy else "紙↑", "shift", bool(sheet.dy)))
         form = None if self.sel else self.form()
         if form and not form[0]:  # 書ける所が無い
-            right = right[:2] + right[4:]
+            right = right[:2] + right[4:5]
         x = W - gap
         for label, key, on in right:
             x -= bw
-            if x < (2 * (bw + gap) if self.single else 4 * (bw + gap) + 110):
+            if x < (2 * (bw + gap) if self.single else 4 * (bw + gap) + lw):
                 break
             btn(x, label, key, on)
             x -= gap
@@ -1724,14 +1822,24 @@ class Note:
             lcd.fillScreen(WHITE)
             self.has_bg = self.draw_bg()
             if not self.has_bg:
-                self.paper_lines(0, self.top, self.SW - 1, self.SH - 1)
+                self.paper_lines(0, self.top - sheet.dy, self.SW - 1, self.SH - 1)
             for st in self.page.strokes:
-                self.draw_st(st, 1)
+                if not sheet.dy or bbox(st[1])[3] + sheet.dy >= self.top:
+                    self.draw_st(st, 1)
+            if sheet.dy:  # 紙の下端。その下は、手を置く所
+                _lcd.ink_fill(0, self.SH + sheet.dy, self.SW, 3, BLACK, 1)
             self.draw_bar()
             self.draw_side()
         finally:
             lcd._depth -= 1
-            lcd._show(flash)
+            if flash is not None:
+                lcd._show(flash)
+
+    def shift(self, up):
+        """紙を画面の半分だけ上へずらす（up）か、戻す。下の方の行を、画面の真ん中で書けるように"""
+        sheet.dy = -((self.SH - self.top) // 32 * 16) if up else 0  # 16 の倍数: 濃さの模様（場所で決まる）が変わらないように
+        self.up_at = self.page_path(self.cur) if up else None
+        self.draw_all(flash=True)
 
     def bg_rect(self, ow, oh):
         """敷く画像（元の大きさ ow x oh）を置く所 (x, y, w, h)。紙の書き込める所に縦横比を保って収め、真ん中に置く。
@@ -1763,13 +1871,13 @@ class Note:
                 x, y, w, h = self.bg_rect(w, h)
                 if not INK2 or not _lcd.item_img(-1, data, w, h):
                     raise ValueError("image")
-                _lcd.item_draw(-1, x, y, 255, 1)
+                sheet.item_draw(-1, x, y, 255, 1)
                 _lcd.snap_save(1)
                 return True
             _w, _h, ow, oh = _lcd.jpg_load(BG_KEY, data, self.SW, self.SH - self.top)
             del data
             x, y, w, h = self.bg_rect(ow, oh)
-            _lcd.jpg_draw(BG_KEY, 0, 0, ow, oh, x, y, w, h)
+            sheet.jpg_draw(BG_KEY, 0, 0, ow, oh, x, y, w, h)
             _lcd.jpg_clear()
             _lcd.dither()
             _lcd.snap_save(1)
@@ -1816,7 +1924,7 @@ class Note:
                 big = array("h", pts)
                 for j in range(2, len(big), 3):
                     big[j] += 8
-                _lcd.ink(big, WHITE, 4)
+                sheet.ink(big, WHITE, 4)
 
     def finish_erase(self, hits):
         if not hits:
@@ -1989,7 +2097,7 @@ class Note:
 
     def undo_preview(self, box):
         if box:
-            _lcd.snap_restore(box[0], box[1], box[2], box[3], 4)
+            sheet.snap_restore(box[0], box[1], box[2], box[3], 4)
 
     def shape_begin(self, x, y):
         if self.tool == "select":
@@ -2128,33 +2236,33 @@ class Note:
         dash = int(2 * self.dpmm)
         x = x0
         while x < x1:
-            _lcd.ink_fill(x, y0, min(dash, x1 - x), th, BLACK, 4)
-            _lcd.ink_fill(x, y1 - th, min(dash, x1 - x), th, BLACK, 4)
+            sheet.ink_fill(x, y0, min(dash, x1 - x), th, BLACK, 4)
+            sheet.ink_fill(x, y1 - th, min(dash, x1 - x), th, BLACK, 4)
             x += dash * 2
         y = y0
         while y < y1:
-            _lcd.ink_fill(x0, y, th, min(dash, y1 - y), BLACK, 4)
-            _lcd.ink_fill(x1 - th, y, th, min(dash, y1 - y), BLACK, 4)
+            sheet.ink_fill(x0, y, th, min(dash, y1 - y), BLACK, 4)
+            sheet.ink_fill(x1 - th, y, th, min(dash, y1 - y), BLACK, 4)
             y += dash * 2
         hs, hr = self.sel_handles(box)
         if self.sel_locked():
             # ロック中は取っ手を出さず、左上に錠の印
             lx, ly = x0 + int(3 * self.dpmm), y0 - int(1 * self.dpmm)
-            _lcd.ink_fill(int(lx - hr * 0.6), int(ly - hr * 0.2), int(hr * 1.2), int(hr), BLACK, 4)
+            sheet.ink_fill(int(lx - hr * 0.6), int(ly - hr * 0.2), int(hr * 1.2), int(hr), BLACK, 4)
             loop = self.lines_to_arrays([_circle_pts(lx, ly - hr * 0.2, hr * 0.4, hr * 0.5, 20)[10:]])
             for a in loop:
-                _lcd.ink(a, BLACK, 4)
+                sheet.ink(a, BLACK, 4)
             pad = int(hr + th * 2)
             return (x0 - pad, int(ly - hr) - pad, x1 - x0 + 2 * pad, y1 - int(ly - hr) + 2 * pad)
         sx, sy = hs["scale"]
-        _lcd.ink_fill(int(sx - hr), int(sy - hr), int(2 * hr), int(2 * hr), BLACK, 4)
-        _lcd.ink_fill(int(sx - hr + th * 2), int(sy - hr + th * 2), int(2 * hr - th * 4), int(2 * hr - th * 4), WHITE, 4)
+        sheet.ink_fill(int(sx - hr), int(sy - hr), int(2 * hr), int(2 * hr), BLACK, 4)
+        sheet.ink_fill(int(sx - hr + th * 2), int(sy - hr + th * 2), int(2 * hr - th * 4), int(2 * hr - th * 4), WHITE, 4)
         rx, ry = hs["rotate"]
         ring = self.lines_to_arrays([_circle_pts(rx, ry, hr * 0.8, hr * 0.8, 24)])
         for a in ring:
-            _lcd.ink(a, BLACK, 4)
-        _lcd.ink(array("h", [int(rx), int(ry), int(hr * 0.8 * 4), int(rx), int(y0), 4]), BLACK, 4)
-        _lcd.ink(array("h", [int(rx), int(ry), int(hr * 0.5 * 4)]), BLACK, 4)
+            sheet.ink(a, BLACK, 4)
+        sheet.ink(array("h", [int(rx), int(ry), int(hr * 0.8 * 4), int(rx), int(y0), 4]), BLACK, 4)
+        sheet.ink(array("h", [int(rx), int(ry), int(hr * 0.5 * 4)]), BLACK, 4)
         pad = int(hr + th * 2)
         top = min(y0, int(ry - hr)) - pad
         return (x0 - pad, top, x1 - x0 + 2 * pad + int(hr), y1 + int(hr) + 2 * pad - top)
@@ -2177,7 +2285,7 @@ class Note:
         d = self.sel["drawn"]
         self.sel = self._form = self._marks = None
         if d:
-            _lcd.snap_restore(d[0], d[1], d[2], d[3], 2)
+            sheet.snap_restore(d[0], d[1], d[2], d[3], 2)
         _lcd.snap_free()
         self.bar_now()
         self.flush()
@@ -2220,7 +2328,7 @@ class Note:
                 return
             if mode:
                 # 選んだ線を消した画面を控えにする
-                _lcd.snap_restore(*sel["drawn"], 4)
+                sheet.snap_restore(*sel["drawn"], 4)
                 old = [self.page.strokes[i] for i in sel["idx"]]
                 keep = self.page.strokes
                 self.page.strokes = [st for j, st in enumerate(keep) if j not in sel["idx"]]
@@ -2333,10 +2441,10 @@ class Note:
         xf = self.sel_xform(d)
         self.undo_preview(d["box"])
         if INK2:
-            _lcd.ink_clip(0, self.top, self.SW, self.SH - self.top)
+            sheet.ink_clip(0, self.top, self.SW, self.SH - self.top)
         d["box"] = self.draw_preview([self.xform_st(st, xf) for st in d["old"]])
         if INK2:
-            _lcd.ink_clip()
+            sheet.ink_clip()
         self.flush()
 
     def sel_end(self):
@@ -3050,15 +3158,16 @@ class Note:
         return None
 
     def bar_touch(self, x, y):
-        """指が帯に触れた。離したら、そこのボタンを押す。縮めた帯の「＞」だけは、長押しで開く（手のひらで開かないように）"""
+        """指が帯に触れた。離したら、そこのボタンを押す。縮めた帯のボタンだけは、長押しで動く（手のひらで動かないように）"""
         key, t = self.hit(x, y), time.ticks_ms()
+        hold = self.thin
         while M5.Touch.getCount() > 0:
-            if key == "wide" and time.ticks_diff(time.ticks_ms(), t) > HOLD:
+            if key and hold and time.ticks_diff(time.ticks_ms(), t) > HOLD:
                 self.press(key)
                 key = None
             M5.update()
             time.sleep_ms(20)
-        if key and key != "wide":
+        if key and not hold:
             self.press(key)
 
     def press(self, key):
@@ -3079,6 +3188,9 @@ class Note:
             return
         if key == "clean":
             self.draw_all(flash=True)
+            return
+        if key == "shift":
+            self.shift(not sheet.dy)
             return
         if key == "zwrite":
             self.zoom["write"] = True
@@ -3285,14 +3397,14 @@ class Note:
         def fill(x, y, w, h):
             l, u, r, d = max(x, x0), max(y, y0), min(x + w, x1 + 1), min(y + h, y1 + 1)
             if l < r and u < d:
-                _lcd.ink_fill(l, u, r - l, d - u, BLACK, 3)
+                sheet.ink_fill(l, u, r - l, d - u, BLACK, 3)
 
         for y in thin:
             y = self.top + int(y * m)
             if y0 <= y <= y1:
                 for x in range(max(a, x0 - x0 % 4), min(b, x1) + 1, 4):
                     if x >= x0:
-                        _lcd.ink_fill(x, y, 1, 1, BLACK, 3)
+                        sheet.ink_fill(x, y, 2, 1, BLACK, 3)
         h, w = max(2, int(1.1 * m + 0.5)), max(1, int(0.5 * m + 0.5))
         for i, y in enumerate(thick):
             y = self.top + int(y * m)
@@ -3414,7 +3526,7 @@ class Note:
                 return None
         if x > self.edge():
             s = self.side
-            lx, ly = x / self.S, y / self.S
+            lx, ly = x / self.S, (y + sheet.dy) / self.S  # ［＋］は、紙をずらしても動かない
             return ("add",) if s and s[0] - 4 <= lx < s[0] + s[2] + 4 and s[1] - 4 <= ly < s[1] + s[3] + 4 else ("none",)
         r = self.marks()
         for m in (0, 2.5 * self.dpmm) if r else ():  # 指は太いので、外側も当たりにする
@@ -3472,17 +3584,30 @@ class Note:
         move = lambda p: array("h", [inksvg._i16((v - (x0, y0, 0)[j % 3]) * k + (ox, oy, 0)[j % 3]) for j, v in enumerate(p)])
         page, was = Page(ZOOM, self.SW, self.SH), {}
         page.strokes = [((col & ~C_GROUP) | C_LOCK, move(pts))]
+        # 画像と 1 つのまとまりになっている線は、ここでは 1 本ずつ選べるようにする（戻るとき、zoom_back がまとめ直す）。
+        # 縁取りだけは、ふちと中を 1 組にしておく
+        mine = grp(col)
+        ends = lambda p: (len(p), p[0], p[1], p[-3], p[-2])
+        halos, gs = {}, [grp(c) for c, _p in sts]
+        for c, p in sts[i + 1:] if mine else ():
+            if grp(c) == mine and inksvg.role_of(c) == "halo" and ends(p) not in halos:
+                halos[ends(p)] = self.new_group(gs)
+                gs.append(halos[ends(p)])
         for st in sts[i + 1:]:
             if inksvg.is_part(st[0]) or inksvg.hidden(st[0]):
                 continue
             a, b, c, d = inksvg.item_box(st[1]) if inksvg.is_item(st[0]) else bbox(st[1])
             if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and c - a <= (x1 - x0) * 1.1 and d - b <= (y1 - y0) * 1.1:
-                new = (st[0], move(st[1]))
+                c = st[0]
+                if mine and grp(c) == mine:
+                    c = c & ~C_GROUP | (0 if inksvg.is_item(c) else halos.get(ends(st[1]), 0)) << 4
+                new = (c, move(st[1]))
                 was[id(new)] = st
                 page.strokes.append(new)
         self.zoom = {"write": False, "ro": bool(self.form()), "img": sts[i], "was": was, "sts": list(page.strokes),
                      "page": self.page, "undo": self.undo, "single": self.single, "local": self.local, "back": (x0, y0, k, ox, oy)}
         self.single, self.local, self.page, self.undo = ZOOM, False, page, []
+        self.zoom["up"], sheet.dy = sheet.dy, 0
         self.draw_all(flash=True)
 
     def zoom_close(self, show=True):
@@ -3491,6 +3616,7 @@ class Note:
         self.sel_clear()
         self.zoom = None
         self.single, self.local, self.page, self.undo = z["single"], z["local"], z["page"], z["undo"]
+        sheet.dy = z["up"]
         remove(ZOOM)
         if [id(st) for st in page.strokes] != [id(st) for st in z["sts"]]:
             self.zoom_back(z, page.strokes)
@@ -3541,7 +3667,7 @@ class Note:
                  ([("ここから次のページへ" if top and not last else "次のページへ", "push")] if k or not top and not last else []),
                  [("この段を消す", "drop"), ("閉じる", None)]]
             rows = [v for v in rows if v]
-            y = h["box"][1] / self.S
+            y = (h["box"][1] + sheet.dy) / self.S
             high = 72 + 84 * len(rows) + 36
             r = self.box(title + ("" if last else "　%d 行" % bands.span(pg, k, n)), rows,
                          y0=self.H - high - 20 if y < self.H // 2 - 60 else self.BAR + 12)
@@ -4157,14 +4283,25 @@ class Note:
     def finger_tap(self, x, y):
         """ペンのある Kindle: 紙を指で短く触ったときだけ、そこの部品を動かす。手のひらは、長い・動く・ペンが近づく、で見分ける"""
         t = time.ticks_ms()
+        far = False
+        dx = dy = 0
         while M5.Touch.getCount() > 0:
             dx, dy = (M5.Touch.getX() - x) * self.S, (M5.Touch.getY() - y) * self.S
             self.pen.read(10)
-            if self.pen.near or M5.Touch.getCount() > 1 or time.ticks_diff(time.ticks_ms(), t) > 700 or \
-                    dx * dx + dy * dy > (3 * self.dpmm) ** 2:
+            far = far or dx * dx + dy * dy > (3 * self.dpmm) ** 2
+            if self.pen.near or M5.Touch.getCount() > 1 or time.ticks_diff(time.ticks_ms(), t) > 700:
                 return
             M5.update()
-        x, y = int(x * self.S), int(y * self.S)
+        if far:  # 紙を上か下へなぞった: 紙をずらす・戻す
+            up = dy < 0
+            if INK2 and abs(dy) > 25 * self.dpmm and abs(dy) > 3 * abs(dx) and up != bool(sheet.dy) and not (self.zoom and not self.zoom["write"]):
+                self.poly_commit()
+                self.sel_clear()
+                self.shift(up)
+            return
+        x, y = int(x * self.S), int(y * self.S) - sheet.dy
+        if y >= self.SH:
+            return
         at = self.band_at(x, y)
         if at:
             self.band_tap(at)
@@ -4196,13 +4333,13 @@ class Note:
                         pen.read(50)
                     self.press(key)
                 return None
-        return self.step(stroke, x, max(y, self.top), self.eraser or pen.rubber or pen.side, pen.pressure())
+        return self.step(stroke, x, max(y, self.top) - sheet.dy, self.eraser or pen.rubber or pen.side, pen.pressure())
 
     def step(self, stroke, x, y, er, pressure):
-        """ペンか指が (x, y) にある。段のあるページの、押すと動く所から始まったときは、動くまで線にしない（動かさずに離せば band_tap）。
+        """ペンか指が、紙の (x, y)（ドット）にある。段のあるページの、押すと動く所から始まったときは、動くまで線にしない（動かさずに離せば band_tap）。
         そのときの stroke は ["wait", 何か, 始めた時刻, 点の並び]"""
         if stroke is None:
-            at = ("none",) if self.zoom and not self.zoom["write"] else self.band_at(x, y)
+            at = ("none",) if self.zoom and not self.zoom["write"] or y >= self.SH else self.band_at(x, y)
             if not at and pressure is None and not er and self.tool in LINES:  # ペンの無い Kindle
                 i = self.image_at(x, y)
                 at = None if i is None else ("image", i)
@@ -4223,6 +4360,7 @@ class Note:
             elif len(pts) > 200:
                 del pts[1:-1]
             return stroke
+        y = min(y, self.SH - 1)  # 紙をずらしているときは、紙の下端より下がある
         return self.write(stroke, x, y, er, pressure)
 
     def write(self, stroke, x, y, er, pressure):
@@ -4348,7 +4486,7 @@ class Note:
         stroke = None
         while M5.Touch.getCount() > 0:
             x, y = int(M5.Touch.getX() * self.S), int(M5.Touch.getY() * self.S)
-            stroke = self.step(stroke, x, max(self.top, y), self.eraser, None)
+            stroke = self.step(stroke, x, max(self.top, y) - sheet.dy, self.eraser, None)
             self.flush()
             M5.update()
         if stroke:
@@ -4506,7 +4644,7 @@ def main():
         try:
             if note.zoom:
                 note.zoom_close(False)
-            note.leave_page()
+            note.leave_page(False)
             if note.pc:  # 先に Bluetooth を返す（スマホ経由で送るかもしれない）
                 note.pc.close()
                 note.pc = None

@@ -25,6 +25,7 @@
 import binascii
 import hashlib
 import json
+import os
 from array import array
 
 import bands
@@ -831,8 +832,50 @@ def _path(d):
     return v
 
 
+def _read_fast(inner, m, top):
+    """いつもの形（_stroke_xml が書く、塗りの無い <g>）の点。違う形なら None。1 点ごとに <path> があるので、属性を分けずに読む"""
+    out = []
+    end = w0 = None
+    r = 0
+    for s in inner.split('<path stroke-width="'):
+        if end is None and not s:
+            end = ""
+            continue
+        w, _q, xy = s.partition('" d="M')
+        a, _q, b = xy.partition("L")
+        if b[-3:] != '"/>':
+            return None
+        b = b[:-3]
+        if not end:
+            v = a.split(" ")
+            if len(v) != 2:
+                return None
+            out = [round(float(v[0]) * m), round(float(v[1]) * m + top), 0]
+        elif a != end:
+            return None
+        if w != w0:
+            r, w0 = max(1, _i16(float(w) * m * 2)), w
+        out[-1] = r
+        v = b.split(" ")
+        if len(v) & 1:
+            return None
+        for i in range(0, len(v), 2):
+            out.append(round(float(v[i]) * m))
+            out.append(round(float(v[i + 1]) * m + top))
+            out.append(r)
+        end = v[-2] + " " + v[-1]
+    return array("h", out) if out and -32768 <= min(out) and max(out) <= 32767 else None
+
+
 def _read_stroke(pairs, inner, m, top):
     """線の (色の欄, 点)。inner は <g> の中身"""
+    if inner is not None:
+        try:
+            out = _read_fast(inner, m, top)
+        except ValueError:
+            out = None
+        if out:
+            return _stroke_style([(k, v) for k, v in pairs if k not in ("ink:group", "ink:locked", "d", "stroke-width")]), out
     d = dict(pairs)
     keep = [(k, v) for k, v in pairs if k not in ("ink:group", "ink:locked", "d", "stroke-width")]
     segs = []
@@ -909,11 +952,72 @@ def _frame(x0, y0, x1, y1, pad):
     return array("h", [x0, y0, pad, x1, y0, pad, x1, y1, pad, x0, y1, pad])
 
 
-def _scan(raw, geom, save=False):
+class Memo:
+    """線の XML と点の対応の控え。数の文字を読むのが遅い（大きいページで 10 秒かかる）ので、一度読んだ線は読み直さない。
+    ファイルには [XML のハッシュ 8 バイト, 線のハッシュ 8 バイト] を並べる。線そのものは .ink にあるものを使い、無ければ XML を読む"""
+
+    def __init__(self, path, sts):
+        self.path = path
+        self.geo = None
+        self.by = {}  # XML のハッシュ -> 線
+        self.was = None
+        try:
+            with open(path, "rb") as f:
+                raw = read_all(f)
+        except OSError:
+            return
+        n = raw.find(b"\n")
+        if n < 0 or (len(raw) - n - 1) % 16:
+            return
+        self.geo, self.was = raw[:n], raw
+        have = {}
+        for s in sts:
+            have[_line_key(s)] = s
+        for i in range(n + 1, len(raw), 16):
+            s = have.get(raw[i + 8:i + 16])
+            if s:
+                self.by[raw[i:i + 8]] = s
+
+    def start(self, m, top):
+        """紙の大きさか端末が変わったら、控えは使えない"""
+        geo = ("1 %r %r" % (m, top)).encode()
+        if geo != self.geo:
+            self.geo, self.by = geo, {}
+        self.used = {}
+
+    def get(self, xml):
+        k = hashlib.sha256(xml).digest()[:8]
+        s = self.by.get(k)
+        if s:
+            self.used[k] = s
+        return s
+
+    def put(self, xml, st):
+        k = hashlib.sha256(xml).digest()[:8]
+        self.by[k] = self.used[k] = st
+
+    def save(self):
+        raw = self.geo + b"\n" + b"".join([k + _line_key(s) for k, s in self.used.items()])
+        if raw == self.was:
+            return
+        with open(self.path + ".new", "wb") as f:
+            f.write(raw)
+        os.rename(self.path + ".new", self.path)
+
+
+def _line_key(st):
+    col, pts = st
+    sid = col >> 16
+    return hashlib.sha256(b"%d " % (col & 0xFFFF) + (STYLES[sid - 1].encode() if 0 < sid <= len(STYLES) else b"") + bytes(pts)).digest()[:8]
+
+
+def _scan(raw, geom, save=False, memo=None):
     """ページの線・文字・画像。(1 ポイントのドット数, [(線, 始まり, 終わり), ...], {画像の番号: href})。
     save なら画像の中身を put_blob に渡す"""
     _a, j, w, h = _root(raw)
     m, top = geom.scale(w, h), geom.top
+    if memo:
+        memo.start(m, top)
     out = []
     bodies = {}
     for name, a, te, z, e in _elements(raw, j):
@@ -921,6 +1025,11 @@ def _scan(raw, geom, save=False):
             if raw.find(b'ink:role="part"', a, te) < 0 or z < 0:
                 continue
         elif name not in ("path", "g", "text", "image") or raw.find(b'ink:t="', a, te) < 0:
+            continue
+        line = memo and name in ("path", "g")
+        st = line and memo.get(raw[a:e])
+        if st:
+            out.append((st, a, e))
             continue
         try:
             if name == "image":
@@ -959,21 +1068,23 @@ def _scan(raw, geom, save=False):
         if is_item(col) != (name in ("text", "image", "metadata")):
             continue  # 見た目の表がいっぱい
         col |= (g << 4 if 0 < g < 2048 else 0) | (2 if d.get("ink:locked") == "1" else 0)
+        if line:
+            memo.put(raw[a:e], (col, pts))
         out.append(((col, pts), a, e))
     return m, out, bodies
 
 
-def strokes(raw, geom):
+def strokes(raw, geom, memo=None):
     """ページの線（文字・画像も）。中に入っている画像は put_blob に渡す"""
-    return [s[0] for s in _scan(raw, geom, True)[1]]
+    return [s[0] for s in _scan(raw, geom, True, memo)[1]]
 
 
-def update_page(raw, sts, geom):
+def update_page(raw, sts, geom, memo=None):
     """ページの線・文字・画像を sts に合わせる。同じものは元の XML のまま残し、無くなったものを抜き、新しいものを足す。
     返すものは、順につなげて書く bytes と memoryview の並び"""
     if items_used(sts):
         raw = with_xlink(raw)
-    m, old, bodies = _scan(raw, geom)
+    m, old, bodies = _scan(raw, geom, False, memo)
     mv = memoryview(raw)
     # 順に照らし合わせる。変わらないものを目印に、そのあいだの、無くなったものの場所へ新しいものを入れる
     # （動かしただけなら同じ場所で書き直すことになり、重なりの順が変わらない）。余りは前の目印のすぐ後ろ、
@@ -991,9 +1102,16 @@ def update_page(raw, sts, geom):
             out.append(mv[at:e])
         at = max(at, e)
 
+    def add():
+        st = new.pop(0)
+        x = _xml(st, m, geom.top, bodies)
+        if memo and not is_item(st[0]):
+            memo.put(x[0], st)
+        out.extend(x)
+
     def put():
         while new:
-            out.extend(_xml(new.pop(0), m, geom.top, bodies))
+            add()
 
     def gap(q):
         """old[p:q]（無くなったもの）を new（新しいもの）に置き換える"""
@@ -1001,7 +1119,7 @@ def update_page(raw, sts, geom):
         for _st, a, b in old[p:q]:
             upto(a)
             if new:
-                out.extend(_xml(new.pop(0), m, geom.top, bodies))
+                add()
             at = b
         if new and q < len(old):
             if p == q:
