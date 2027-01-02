@@ -38,6 +38,7 @@ import M5
 import _lcd
 import inkstore
 import kindle
+import diary
 import inksvg
 import pcclip
 import pclink
@@ -49,6 +50,7 @@ WHITE = 0xFFFFFF
 NOTES = "/sd/notes"
 DEFAULT_DOC = "note"
 NEW_DOC = "/new"  # 文書の一覧の「＋ 新しいノート」
+NEW_DIARY = "/diary"  # 「＋ 新しい日記」
 INBOX_CONF = "/sd/config/inbox.json"
 CONF = "/sd/config/inknote.json"
 # クリップボード（アプリを閉じても残る。付箋ボードなど、ほかのアプリとも共有する）。形式は .ink と同じ
@@ -723,6 +725,181 @@ def bbox(pts):
 BLOCK_MS = 5000  # プログラムを 1 回動かしてよい時間
 
 
+def diary_days(sts, m, top):
+    """日記のページの [(日, 始まりの行), ...]。上から順"""
+    out = []
+    for col, pts in sts:
+        k = inksvg.el_id(col) if inksvg.is_item(col) else None
+        if k and k.startswith("day:"):
+            out.append((k[4:], diary.row_of((inksvg.item_box(pts)[1] - top) / m)))
+    return sorted(out, key=lambda v: v[1])
+
+
+def diary_mark(col):
+    """日記の日付・曜日・年の文字か（選べない）"""
+    k = inksvg.el_id(col) if is_locked(col) and inksvg.is_item(col) else None
+    return bool(k) and (k == "year" or k.startswith("day:") or k.startswith("week:"))
+
+
+class Book:
+    """日記の文書を、diary.py の「ページの並び」に見せる。ページは、触られたときに読む。commit で、変わったページを書く"""
+
+    def __init__(self, note):
+        self.n = note
+        self.m, self.top = note.dscale(), note.top
+        self.e = [{"name": p} for p in note.pages]  # name、sts（元の線の並び）、days（無ければ、まだ読んでいない）
+
+    def kind(self, i):
+        e = self.e[i]
+        return "days" in e or (self.n.paper if e["name"] not in self.n.info else self.n.info[e["name"]].get("paper")) == "diary"
+
+    def __len__(self):
+        return len(self.e)
+
+    def __getitem__(self, i):
+        e = self.e[i]
+        if "days" not in e:
+            if not self.kind(i):
+                return None
+            n = self.n
+            e["sts"] = n.page.strokes if i == n.cur else Page(n.file(e["name"], "ink"), n.SW, n.SH).strokes
+            self.read(e)
+        return e["days"]
+
+    def __setitem__(self, i, days):
+        self.e[i]["days"] = days
+
+    def insert(self, i, days):
+        names = [e["name"] for e in self.e]
+        name = "%03d" % (page_key(names[-1])[0] + 1) if i == len(names) else after(names[i - 1], names)
+        self.e.insert(i, {"name": name, "sts": [], "days": days, "own": {}})
+
+    def read(self, e):
+        at = diary_days(e["sts"], self.m, self.top)
+        rows = [r for _d, r in at]
+        days = [{"d": d, "r": r, "c": 0, "r0": r, "st": [], "from": e} for d, r in at]
+        box = {}
+        for i, (col, pts) in enumerate(e["sts"]):  # グループは、全部を囲む四角で
+            if inksvg.is_part(col):
+                continue
+            k = grp(col) or -i - 1
+            _a, y0, _b, y1 = extent(pts)
+            a = box.setdefault(k, [y0, y1, []])
+            a[0], a[1] = min(a[0], y0), max(a[1], y1)
+            a[2].append(i)
+        e["own"] = own = {}
+        for y0, y1, idx in box.values():
+            k = diary.owner(rows, (y0 - self.top) / self.m, (y1 - self.top) / self.m)
+            if inksvg.el_id(e["sts"][idx[0]][0]) == "year":
+                continue
+            if k < 0:  # いちばん上の日より上のものは、どの日のものでもない
+                continue
+            for i in idx:
+                own[i] = days[k]
+                days[k]["st"].append(i)
+            if not (inksvg.el_id(e["sts"][idx[0]][0]) or "").startswith(("day:", "week:")):
+                days[k]["c"] = max(days[k]["c"], diary.reach(rows[k], (y1 - self.top) / self.m))
+        e["days"] = days
+        e["was"] = list(days)
+
+    def moved(self):
+        for e in self.e:
+            if "days" in e and ("was" not in e or len(e["was"]) != len(e["days"]) or
+                                any(a is not b or a["r"] != a["r0"] for a, b in zip(e["was"], e["days"]))):
+                return True
+        return False
+
+    def move(self, sts, day):
+        """日 day のもの sts を、いまの行へずらしたもの"""
+        h = diary.ROW * self.m
+        dy = int(day["r"] * h + 0.5) - int(day["r0"] * h + 0.5)
+        out = []
+        for col, pts in sts:
+            if dy and not inksvg.is_part(col):
+                pts = array("h", pts)
+                for i in range(1, len(pts), 3):
+                    pts[i] = max(-32768, min(32767, pts[i] + dy))
+            out.append((col, pts))
+        return out
+
+    def strokes(self, e):
+        """ページ e の、新しい線の並び"""
+        here = set(id(d) for d in e["days"])
+        marks = lambda d, day: [inksvg.text_item(t, self.m, self.top) for t in diary.texts(d, day["r"])]
+        out = []
+        for i, st in enumerate(e["sts"]):
+            k = inksvg.el_id(st[0]) if inksvg.is_item(st[0]) else None
+            day = e["own"].get(i)
+            if k == "year" or day and (id(day) not in here or "new" in day and k and k.startswith(("day:", "week:"))):
+                continue
+            out += [st] if day is None else self.move([st], day)
+        used = set(grp(c) for c, _p in out)
+        for day in e["days"]:
+            if "from" not in day:
+                out += marks(day["d"], day)
+            elif day["from"] is not e:
+                remap = {}
+                src = day["from"]["sts"]
+                for col, pts in self.move([src[i] for i in day["st"]], day):
+                    g = grp(col)
+                    if g and g in used:
+                        if g not in remap:
+                            remap[g] = self.n.new_group(list(used) + list(remap.values()))
+                        col = col & ~0x7FF0 | remap[g] << 4
+                    out.append((col, pts))
+                used |= set(grp(c) for c, _p in out)
+            if "new" in day:
+                out += marks(day["new"], day)
+        if e["days"]:
+            d = e["days"][0]
+            year = inksvg.text_item(diary.year_text(d.get("new", d["d"])), self.m, self.top)
+            old = [st for st in e["sts"] if inksvg.is_item(st[0]) and inksvg.el_id(st[0]) == "year"]
+            out.insert(0, old[0] if old and old[0][0] >> 16 == year[0] >> 16 else year)
+        return out
+
+    def commit(self, cur):
+        """変わったページを書き、e[cur] のページを開く。いまのページだけが変わったのなら、その場で描き直す（「戻す」で戻る）。変わったら True"""
+        n = self.n
+        keep_styles()
+        todo = [(e, self.strokes(e)) for e in self.e if "days" in e]
+        todo = [(e, new) for e, new in todo if "was" not in e or new != e["sts"]]
+        if not todo:
+            return False
+        n.touched = True
+        if len(todo) == 1 and todo[0][0]["name"] == n.pages[n.cur] and self.e[cur] is todo[0][0]:
+            old = n.page.strokes
+            if n.set_strokes(todo[0][1]):
+                n.undo.append(("all", old))
+                n.tapped = time.ticks_ms()
+            return True
+        n.leave_page()  # いまのページの、ここまでの分を書く
+        n.page = None
+        to = self.e[cur]["name"]
+        try:
+            # 足す方を先に書く。途中で止まっても、消えるより 2 か所に残る方がよい
+            for e, new in sorted(todo, key=lambda v: len(v[1]) < len(v[0]["sts"])):
+                if "was" in e and not new and len(self.e) > 1 and e["name"] != to:
+                    continue
+                pg = Page(n.file(e["name"], "ink"), 0, 0)
+                pg.sw, pg.sh, pg.strokes = n.SW, n.SH, new
+                pg.rewrite()
+                remove(pg.jpg())
+                n.info.setdefault(e["name"], {})["paper"] = "diary"
+                n.xdirty.add(e["name"])
+            n.save_info()
+        except OSError as err:
+            print("inknote: diary", repr(err))
+            n.notices.append("保存できませんでした。空きが足りないのかもしれません。")
+        n.write_svgs()
+        gone = [e["name"] for e, new in todo if "was" in e and not new and e["name"] != to]
+        for g in gone:
+            n.drop_page(g)
+        n.pages = [e["name"] for e in self.e if e["name"] not in gone]
+        n.open_page(n.pages.index(to))
+        n.show_notices()
+        return True
+
+
 class Blocks(blockrun.Form):
     """ページのプログラムを動かす（部品 v 3）。中身は ink-web と同じ blockrun.py で、聞く箱と時間切れだけをここで足す"""
 
@@ -1108,16 +1285,19 @@ class Note:
             self.check_stop()
             self.cloud.leave()
 
-    def new_doc(self):
-        """日付の名前の、新しい文書を作って移る"""
+    def today(self):
+        """Kindle の時間帯での日付 "2027-01-02"。分からなければ空"""
         tmp = "/tmp/inknote-date"
-        os.system("date +%%Y-%%m-%%d >%s 2>/dev/null" % tmp)  # Kindle の時間帯での日付
+        os.system("date +%%Y-%%m-%%d >%s 2>/dev/null" % tmp)
         try:
             with open(tmp) as f:
-                day = f.read().strip()
+                return f.read().strip()
         except OSError:
-            day = ""
-        day = day or "ノート"
+            return ""
+
+    def new_doc(self):
+        """日付の名前の、新しい文書を作って移る"""
+        day = self.today() or "ノート"
         name, k = day, 2
         while name in list_docs():
             name = "%s (%d)" % (day, k)
@@ -1282,6 +1462,8 @@ class Note:
     def paper_lines(self, x0, y0, x1, y1):
         """紙の模様を (x0, y0)-(x1, y1) の範囲だけ描く（スプライトのドット）。白黒だけ（A2 で出せる）。"""
         paper = self.page_paper()
+        if paper == "diary":
+            return self.diary_lines(x0, y0, x1, y1)
         step = int(self.dpmm * (5 if paper in ("grid", "dots") else 8))
         if paper == "plain" or step < 4:
             return
@@ -1380,6 +1562,8 @@ class Note:
                 self.draw_st((col, pts), mode)
         if INK2:
             _lcd.ink_clip()
+        if x1 >= self.edge():
+            self.draw_side()
         # 線は紙の外（上の帯）へもはみ出して描くので、帯を描き直す
         if y0 < self.top + 40:
             self.draw_bar()
@@ -1456,6 +1640,7 @@ class Note:
             for st in self.page.strokes:
                 self.draw_st(st, 1)
             self.draw_bar()
+            self.draw_side()
         finally:
             lcd._depth -= 1
             lcd._show(flash)
@@ -1914,7 +2099,7 @@ class Note:
         """(x, y) が枠の中にある、文字か画像の番号（上にあるものから）。無ければ None"""
         for i in range(len(self.page.strokes) - 1, -1, -1):
             col, pts = self.page.strokes[i]
-            if inksvg.is_item(col) and not inksvg.hidden(col):
+            if inksvg.is_item(col) and not inksvg.hidden(col) and not diary_mark(col):
                 x0, y0, x1, y1 = inksvg.item_box(pts)
                 if x0 <= x <= x1 and y0 <= y <= y1:
                     return i
@@ -2066,7 +2251,7 @@ class Note:
             idx = []
             if len(poly) >= 3:
                 for i, (_c, pts) in enumerate(self.page.strokes):
-                    n = 0 if inksvg.hidden(_c) else len(pts) // 3
+                    n = 0 if inksvg.hidden(_c) or diary_mark(_c) else len(pts) // 3
                     inside = sum(1 for k in range(n) if point_in_poly(pts[k * 3], pts[k * 3 + 1], poly))
                     if n and inside * 10 >= n * 6:
                         idx.append(i)
@@ -2089,6 +2274,9 @@ class Note:
             self.page.rewrite()
             self.undo.append(("edit", changed))
         self.flush()
+        if self.is_diary() and any(inksvg.is_item(self.page.strokes[i][0]) and inksvg.look_of(self.page.strokes[i][0])[0] == "image"
+                                   for i in self.sel["idx"]) and self.diary_grow():
+            return
         self.sel_show(self.sel["idx"])
 
     def sel_delete(self):
@@ -2506,8 +2694,8 @@ class Note:
         self.pages.insert(self.cur + 1, new)
         self.open_page(self.cur + 1)
 
-    def box(self, text, rows, now=None):
-        """文と、ボタンの並び rows（[[(名前, 鍵), ...], ...]）の箱を出し、押したボタンの鍵を返す（箱の外は、待ち続ける）"""
+    def box(self, text, rows, now=None, y0=None):
+        """y0（論理座標）に置く（無ければ真ん中に）。文と、ボタンの並び rows（[[(名前, 鍵), ...], ...]）の箱を出し、押したボタンの鍵を返す（箱の外は、待ち続ける）"""
         from launcher import gfx
 
         lcd = M5.Lcd
@@ -2516,7 +2704,7 @@ class Note:
         w, bh = min(560, self.W - 80), 84
         lines = gfx.wrap(text, w - 48)[:8]
         h = 32 + 36 * len(lines) + (60 if now is not None else 0) + 16 + bh * len(rows) + 16
-        x, y0 = (self.W - w) // 2, (self.H - h) // 2
+        x, y0 = (self.W - w) // 2, (self.H - h) // 2 if y0 is None else min(y0, self.H - h - 8)
         lcd.startWrite()
         lcd.fillRect(x - 4, y0 - 4, w + 8, h + 8, BLACK)
         lcd.fillRect(x, y0, w, h, WHITE)
@@ -2767,6 +2955,8 @@ class Note:
         elif key == "next":
             if self.cur < len(self.pages) - 1:
                 self.open_page(self.cur + 1)
+            elif self.is_diary():
+                self.diary_add(True)
             elif self.page.strokes and not self.local:
                 self.pages.append("%03d" % (page_key(self.pages[-1])[0] + 1))
                 self.info[self.pages[-1]] = {"paper": self.page_paper()}
@@ -2820,7 +3010,7 @@ class Note:
                  ("close", "閉じる")]
         if self.single:
             items = [it for it in items if it[0] not in ("delete", "help", "pc")]
-        if form or self.local:
+        if form or self.local or self.is_diary():
             items = [it for it in items if it[0] != "paper"]
         x, w, ih = 60, self.W - 120, 84
         y0 = self.BAR + 20
@@ -2854,6 +3044,9 @@ class Note:
             if key == "doc":
                 self.draw_all()  # メニューを消してから一覧を出す
                 doc = self.pick_doc()
+                if doc == NEW_DIARY:
+                    self.new_diary()
+                    return
                 if doc == NEW_DOC or doc and doc != self.doc:
                     if doc == NEW_DOC:
                         self.new_doc()
@@ -2905,6 +3098,195 @@ class Note:
                 break
             break
         self.draw_all()
+
+    # --- 日記（diary.py）
+
+    def is_diary(self):
+        return bool(self.pages) and not self.single and not self.local and self.page_paper() == "diary"
+
+    def dscale(self):
+        """日記の紙の、1 ポイントのドット数"""
+        return self.geom().scale(diary.W, diary.H)
+
+    def edge(self):
+        """書ける所の右端（ドット）。日記の紙は画面より細い"""
+        return min(self.SW - 1, int(diary.W * self.dscale())) if self.is_diary() else self.SW - 1
+
+    def diary_lines(self, x0, y0, x1, y1):
+        """日記の紙の模様を (x0, y0)-(x1, y1) の範囲だけ描く。白黒だけ"""
+        m = self.dscale()
+        thin, thick, xs, t = diary.lines()
+        a, b = int(diary.LEFT * m), int(diary.RIGHT * m)
+
+        def fill(x, y, w, h):
+            l, u, r, d = max(x, x0), max(y, y0), min(x + w, x1 + 1), min(y + h, y1 + 1)
+            if l < r and u < d:
+                _lcd.ink_fill(l, u, r - l, d - u, BLACK, 3)
+
+        for y in thin:
+            y = self.top + int(y * m)
+            if y0 <= y <= y1:
+                for x in range(max(a, x0 - x0 % 4), min(b, x1) + 1, 4):
+                    if x >= x0:
+                        _lcd.ink_fill(x, y, 1, 1, BLACK, 3)
+        h, w = max(2, int(1.1 * m + 0.5)), max(1, int(0.5 * m + 0.5))
+        for i, y in enumerate(thick):
+            y = self.top + int(y * m)
+            fill(a, y - h // 2, b - a, h)
+            for x in xs:
+                fill(int(x * m) - w // 2, y if i == 0 else y - int(t * m), w, int(t * m))
+
+    def draw_side(self):
+        """日記の紙の右の空いた所: 紙の縁と、［＋ 次の日］"""
+        self.side = None
+        if not self.is_diary():
+            return
+        lcd = M5.Lcd
+        x = int(self.edge() / self.S) + 1
+        lcd.fillRect(x, self.BAR, 2, self.H - self.BAR, BLACK)
+        w = min(190, self.W - x - 24)
+        if w < 110:
+            return
+        bx, by, bh = x + 2 + (self.W - x - 2 - w) // 2, self.BAR + 24, 72
+        lcd.fillRect(bx, by, w, bh, BLACK)
+        lcd.fillRect(bx + 2, by + 2, w - 4, bh - 4, WHITE)
+        lcd.setFont(lcd.FONTS.EFontJA24)
+        lcd.setTextColor(BLACK)
+        lcd.drawCenterString("＋ 次の日", bx + w // 2, by + (bh - 24) // 2)
+        lcd.setTextColor(BLACK, WHITE)
+        self.side = bx, by, w, bh
+
+    def diary_at(self, x, y):
+        """日記のページで、書く所でない (x, y)（ドット）か: 日の番号（0 から）か、"add"、"none"（紙の外）。書いてよい所なら None"""
+        if y < self.top or not self.is_diary():
+            return None
+        if self.sel:
+            a, b, c, d = self.sel["box"]
+            p = 12 * self.dpmm
+            if a - p <= x <= c + p and b - p <= y <= d + p:
+                return None
+        if x > self.edge():
+            s = self.side
+            lx, ly = x / self.S, y / self.S
+            return ("add",) if s and s[0] - 4 <= lx < s[0] + s[2] + 4 and s[1] - 4 <= ly < s[1] + s[3] + 4 else ("none",)
+        m = self.dscale()
+        if x > diary.COL * m:
+            return None
+        u = ((y - self.top) / m - diary.TOP) / diary.ROW
+        for d, r in diary_days(self.page.strokes, m, self.top):
+            if r <= u < r + diary.LEAST:
+                return ("day", d)
+        return None
+
+    def diary_tap(self, x, y):
+        at = self.diary_at(x, y)
+        self.poly_commit()
+        self.sel_clear()
+        if at and at[0] == "add":
+            self.diary_add()
+        elif at and at[0] == "day":
+            self.diary_menu(at[1])
+
+    def diary_grow(self):
+        """動かした写真が次の日に掛かっていたら、後ろの日を下げる。下げたら True"""
+        b = Book(self)
+        if not b[self.cur]:
+            return False
+        diary.grow(b, self.cur)
+        if not b.moved():
+            return False
+        self.sel_clear()
+        return b.commit(self.cur)
+
+    def diary_menu(self, d):
+        """日付を触ったときのメニュー"""
+        if self.form():
+            self.message("部品のあるページの日付は、PC のブラウザ版で直してください。")
+            self.draw_all()
+            return
+        while True:
+            b = Book(self)
+            i = self.cur
+            k = [x["d"] for x in b[i] or ()].index(d)
+            pg = b[i]
+            last = k == len(pg) - 1
+            rows = ([] if last else [([("行を減らす", "less")] if diary.can_less(pg, k) else []) + [("行を増やす", "more")]]) + \
+                [([("前のページへ", "pull")] if k == 0 and diary.can_pull(b, i) else []) + ([("次のページへ" if last else "ここから次のページへ", "push")] if k else []),
+                 [("日付を変える", "date"), ("この日を消す", "drop")], [("閉じる", None)]]
+            rows = [v for v in rows if v]
+            y = int((self.top / self.S) + (diary.TOP + diary.ROW * pg[k]["r"]) * self.dscale() / self.S)
+            high = 72 + 84 * len(rows) + 36
+            r = self.box(diary.label(d) + ("" if last else "　%d 行" % diary.span(pg, k)), rows,
+                         y0=self.H - high - 20 if y < self.H // 2 - 60 else self.BAR + 12)
+            if r in ("more", "less"):
+                getattr(diary, r)(b, i, k)
+                b.commit(i)
+                if self.cur == i and d in [x[0] for x in diary_days(self.page.strokes, self.dscale(), self.top)]:
+                    continue
+                self.draw_all()
+                return
+            break
+        if r == "push":
+            diary.push(b, i, k)
+            b.commit(i + 1)
+        elif r == "pull":
+            diary.pull(b, i)
+            b.commit(i - 1)
+        elif r == "drop":
+            self.draw_all()
+            if len(pg[k]["st"]) <= 2 or self.confirm("%sを消しますか？書いたものも消えます。" % diary.label(d)):
+                diary.drop(b, i, k)
+                b.commit(i if b[i] or len(b) == 1 else i - 1 if i else 1)  # 空になったページは無くなるので、隣を開く
+        elif r == "date":
+            self.draw_all()
+            n = self.pick_date(d)
+            if n and n != d:
+                pg[k]["new"] = n
+                b.commit(i)
+        self.draw_all()
+
+    def pick_date(self, d):
+        n = diary.to_n(d)
+        while True:
+            r = self.box(diary.label(diary.to_d(n)) + "　%d年" % diary.ymd(n)[0],
+                         [[("1 週間前", -7), ("前の日", -1), ("次の日", 1), ("1 週間後", 7)], [("今日", "now")], [("やめる", None), ("決める", "ok")]])
+            if r is None:
+                return None
+            if r == "ok":
+                return diary.to_d(n)
+            n = diary.to_n(self.today() or d) if r == "now" else max(1, n + r)
+
+    def diary_add(self, fresh=False):
+        """文書の最後の日の後ろに、次の日を足して、そのページを開く。fresh なら新しいページに"""
+        b = Book(self)
+        i = max([k for k, n in enumerate(self.pages) if b.kind(k)])
+        now = self.today()
+        j = i
+        while j >= 0 and not b[j]:
+            j -= 1
+        if j < 0:
+            d = now or "2027-01-01"
+        else:
+            n = max([diary.to_n(x["d"]) for x in b[j]])
+            d = diary.to_d(n + 1)
+            if now and diary.to_n(now) > n + 1:
+                d = self.box("どの日を足しますか？", [[(diary.label(d), d)], [("今日 " + diary.label(now), now)], [("やめる", None)]])
+                if d is None:
+                    self.draw_all()
+                    return
+        b.commit(diary.add(b, i, d, fresh))
+        self.draw_all()
+
+    def new_diary(self):
+        """新しい日記を作って、今日の日付から始める"""
+        name, k = "日記", 2
+        while name in list_docs():
+            name = "日記 (%d)" % k
+            k += 1
+        self.set_doc(name)
+        self.info[self.pages[0]] = {"paper": "diary"}
+        self.open_page(0)
+        self.diary_add()
 
     # --- PC の切り抜き（pcclip.py）
 
@@ -3055,7 +3437,7 @@ class Note:
     def pick_doc(self):
         """文書の一覧を出して選んでもらう。選んだ名前か NEW_DOC か None（やめた）"""
         lcd = M5.Lcd
-        docs = [NEW_DOC] + list_docs()
+        docs = [NEW_DOC, NEW_DIARY] + list_docs()
         x, w, ih = 60, self.W - 120, 72
         y0 = self.BAR + 20
         per = max(1, (self.H - y0 - 40) // ih - 1)  # 1 行は「前へ・次へ・やめる」
@@ -3072,7 +3454,7 @@ class Note:
                 yy = y0 + i * ih
                 if i:
                     lcd.fillRect(x + 12, yy, w - 24, 2, BLACK)
-                label = ("● " if d == self.doc else "") + {NEW_DOC: "＋ 新しいノート", DEFAULT_DOC: "ノート"}.get(d, d)
+                label = ("● " if d == self.doc else "") + {NEW_DOC: "＋ 新しいノート", NEW_DIARY: "＋ 新しい日記（日付ごとに区切る）", DEFAULT_DOC: "ノート"}.get(d, d)
                 lcd.drawString(label, x + 24, yy + (ih - 24) // 2)
             yy = y0 + len(shown) * ih
             lcd.fillRect(x, yy, w, 2, BLACK)
@@ -3133,6 +3515,11 @@ class Note:
                 self.xfresh.add(self.pages[self.cur])
             self.undo = []
             self.draw_all(flash=True)
+
+    def wait_up(self):
+        while M5.Touch.getCount() > 0:
+            M5.update()
+            time.sleep_ms(20)
 
     def wait_tap(self):
         """指（かペン）で触って離すのを待ち、触った所（論理座標）を返す。"""
@@ -3301,7 +3688,11 @@ class Note:
                     dx * dx + dy * dy > (3 * self.dpmm) ** 2:
                 return
             M5.update()
-        g = self.part_at(int(x * self.S), int(y * self.S))
+        x, y = int(x * self.S), int(y * self.S)
+        if self.diary_at(x, y):
+            self.diary_tap(x, y)
+            return
+        g = self.part_at(x, y)
         if g:
             self.part_tap(g)
 
@@ -3322,6 +3713,15 @@ class Note:
                     while pen.touch:
                         pen.read(50)
                     self.press(key)
+                return None
+            if self.diary_at(x, y):
+                t, far = time.ticks_ms(), False
+                while pen.touch:
+                    if pen.read(50):
+                        q = _lcd.view_xy(*pen.fb()) or (x, y)
+                        far = far or (q[0] - x) ** 2 + (q[1] - y) ** 2 > (3 * self.dpmm) ** 2
+                if not far and time.ticks_diff(time.ticks_ms(), t) < 1000:
+                    self.diary_tap(x, y)
                 return None
         er = self.eraser or pen.rubber or pen.side
         if self.form():
@@ -3346,6 +3746,7 @@ class Note:
 
     def add_point(self, stroke, x, y, pressure):
         pts = stroke[1]
+        x = min(x, self.edge())
         r4 = self.radius4(pressure, stroke[2])
         if stroke[2]:
             self.erase_at(x, y, r4, stroke[3])
@@ -3398,6 +3799,11 @@ class Note:
                 M5.update()
             if stroke:
                 self.end_stroke(stroke)
+            return None
+        sx, sy = int(x * self.S), int(y * self.S)
+        if self.diary_at(sx, sy):
+            self.wait_up()
+            self.diary_tap(sx, sy)
             return None
         stroke = [1 if self.eraser else 0, array("h"), self.eraser, {}]
         if self.eraser:

@@ -27,7 +27,9 @@ import hashlib
 import json
 from array import array
 
-PAPER_STYLE = {"lines": "lined", "grid": "graph", "dots": "dotted", "plain": "plain"}
+import diary
+
+PAPER_STYLE = {"lines": "lined", "grid": "graph", "dots": "dotted", "plain": "plain", "diary": "diary"}
 XLINK = ' xmlns:xlink="http://www.w3.org/1999/xlink"'
 NS = 'xmlns="http://www.w3.org/2000/svg"' + XLINK + ' xmlns:ink="urn:ink-web:1"'
 BLACK, WHITE = "#000000", "#ffffff"
@@ -283,7 +285,14 @@ def _paper(w, h, kind, bg, color=WHITE):
     if bg:
         return [("%s<image width=\"%s\" height=\"%s\" preserveAspectRatio=\"xMidYMid meet\" xlink:href=\"" % (
             out[0], _f(w), _f(h))).encode()] + _href_data(bg) + [b'"/></g>\n']
-    if kind != "plain":
+    if kind == "diary":
+        thin, thick, xs, t = diary.lines()
+        ends = _f(diary.LEFT), _f(diary.RIGHT)
+        for color, w, d in (("#8a9099", "0.35", ["M%s %sH%s" % (ends[0], _f(y), ends[1]) for y in thin]),
+                            (diary.INK, "1.1", ["M%s %sH%s" % (ends[0], _f(y), ends[1]) for y in thick]),
+                            (diary.INK, "0.5", ["M%s %sV%s" % (_f(x), _f(y), _f(y + (t if i == 0 else -t))) for i, y in enumerate(thick) for x in xs])):
+            out.append('<path fill="none" stroke="%s" stroke-width="%s" d="%s"/>' % (color, w, "".join(d)))
+    elif kind != "plain":
         step = (5 if kind in ("grid", "dots") else 8) * 72 / 25.4
         ys = [_f(step * i) for i in range(1, int(h / step - 0.001) + 1)]
         xs = [_f(step * i) for i in range(1, int(w / step - 0.001) + 1)]
@@ -300,7 +309,7 @@ def _paper(w, h, kind, bg, color=WHITE):
 
 def new_page(geom, title, kind, bg=None):
     m = geom.scale()
-    w, h = geom.sw / m, (geom.sh - geom.top) / m
+    w, h = (diary.W, diary.H) if kind == "diary" else (geom.sw / m, (geom.sh - geom.top) / m)
     return b"".join([('<?xml version="1.0" encoding="UTF-8"?>\n<svg %s width="%spt" height="%spt" viewBox="0 0 %s %s">\n<title>%s</title>\n' % (
         NS, _f(w), _f(h), _f(w), _f(h), _esc(title))).encode()] + _paper(w, h, kind, bg) + [b"</svg>\n"])
 
@@ -862,6 +871,14 @@ def _read_text(pairs, inner, m, top):
     x, y = at[0] * m, (at[1] - TEXT_BASE * size) * m + top
     w, h = measure(body, size * m, look["bold"], look["serif"])
     return col, _frame(x, y, x + w, y + h, int(size * m * TEXT_HALO * 2) + 12 if look["halo"] >= 0 else 4)
+
+
+def text_item(t, m, top):
+    """ロックした文字。t は diary.texts の 1 つ (ink:id, 文字, x, 字の足 y, 大きさ, 色)"""
+    a = (("ink:t", "text"), ("ink:id", t[0]), ("font-family", "'Rounded Mplus 1c', sans-serif"), ("font-size", _f(t[4])), ("font-weight", "500"),
+         ("fill", t[5]))
+    col, pts = _read_text(a, '<tspan x="%s" y="%s">%s</tspan>' % (_f(t[2]), _f(t[3]), _esc(t[1])), m, top)
+    return col | ITEM | 2, pts
 
 
 def _frame(x0, y0, x1, y1, pad):
