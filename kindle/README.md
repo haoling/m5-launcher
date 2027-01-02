@@ -29,7 +29,7 @@ ssh root@<Kindle の IP> sh /mnt/us/m5kindle/run.sh
 
 ## M5Paper 用のアプリを動かす
 
-`runtime/` が、アプリから見える `M5` と `launcher` の代わりです。アプリの `main.py` は書き換えずに動きます（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く）で確認）。
+`runtime/` が、アプリから見える `M5` と `launcher` の代わりです。アプリの `main.py` は書き換えずに動きます（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・カラースリザーリンク（Colorsoft だけ）・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く）で確認）。
 
 - `M5.Lcd`: C 拡張 `_lcd`（`cmodules/kindle/lcd.cpp`）が、M5GFX のスプライトに Kindle の画面の細かさで描き、FBInk で出す（Oasis は 1.75 倍、左右に 159 ドットの余白。下の「画面の細かさと字体」）
   - startWrite〜endWrite の外で描いたものは、次の `M5.update()` でまとめて出す
@@ -78,7 +78,7 @@ M5 ランチャー（`runtime/home.py`）が画面を占有します。「Kindle
 
 ## 配り方と同期
 
-- 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く））
+- 配るアプリは、`apps/<id>/app.json` の `devices` に `"kindle"` があるものだけ（今は橋かけ・不等号パズル・ひるよる・クイーン置き・マインスイーパ・スリザーリンク・カラースリザーリンク（Colorsoft だけ）・ブラックジャック・リーダー（EPUB・テキストを直接読む。本は `m5kindle/sd/books/` に置く））
 - 実行環境は Pages の `kindle/` に載せる（CI の `kindle` ジョブが `build.sh` で micropython を作り、`tools/build_site.py --kindle-bin` が `kindle/files.txt` と中身を並べる）
 - 同期アプリは `runtime/sync/main.py`（`sh run.sh sync`、ランチャーでは「アプリの同期」）。実行環境を新しくし、アプリを入れ替え、名前・並び順を `installed.json` に書く。実行環境が変わったら、ランチャーが自分を読み直す。消えたアプリはファイルを消す（進み具合 `sd/` は残す）。取ってくるのは Kindle の `curl`（静的リンクの micropython は HTTPS と名前解決ができないため）
 - ほかの配信元から入れたアプリ（`installed.json` で `"src"` を持つもの）は、同期アプリは消さない。そのうち `"kindle": {"sync": "<ファイル>"}` を持つものは、公開のアプリを入れた後に `sync(ctx)` を呼ぶ（`ctx` は同期アプリの関数一式。画面への出し方・取り方・確かめ方を共通にできる）。非公開のアプリを別の配信元から足すための口
